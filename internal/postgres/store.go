@@ -22,93 +22,30 @@ var _ db.Store = (*Store)(nil)
 // When allowInsecure is true, non-loopback connections without
 // TLS produce a warning instead of failing.
 func NewStore(
-	ctx context.Context, pgURL, schema string, allowInsecure bool,
+	pgURL, schema string, allowInsecure bool,
 ) (*Store, error) {
-	pg, err := Open(ctx, pgURL, schema, allowInsecure)
+	pg, err := Open(pgURL, schema, allowInsecure)
 	if err != nil {
 		return nil, err
 	}
-	if err = RejectHostedPush(ctx, pg); err != nil {
+	if err = RejectHostedPush(context.Background(), pg); err != nil {
 		pg.Close()
 		if errors.Is(err, ErrHostedProjectionOwned) {
 			return nil, errors.New("hosted schema requires raw_tenant and the hosted read adapter")
 		}
 		return nil, err
 	}
-	cockroach, encoding, err := pgEngine(ctx, pg)
-	if err != nil {
-		pg.Close()
-		return nil, err
-	}
-	return &Store{pg: pg, ownedDB: pg, cockroach: cockroach, serverEncoding: encoding}, nil
-}
-
-// servePoolConns is the most connections a serving pool opens. Page requests
-// run in parallel, so serving needs more than the default pool of 5. The pool
-// keeps all of them idle after a burst; with fewer idle slots, database/sql
-// closes the excess connections at once and the next burst reconnects.
-const servePoolConns = 15
-
-// sizeServePool sizes a serving pool to servePoolConns, or to the role's
-// connection limit when that is lower, so a page request waits for a
-// connection instead of failing with SQLSTATE 53300. CockroachDB has no
-// role connection limits in pg_roles, so it is not queried.
-func sizeServePool(ctx context.Context, pg *sql.DB, cockroach bool) error {
-	limit := servePoolConns
-	if !cockroach {
-		var roleLimit int
-		if err := pg.QueryRowContext(ctx,
-			`SELECT rolconnlimit FROM pg_catalog.pg_roles WHERE rolname = session_user`,
-		).Scan(&roleLimit); err != nil {
-			return fmt.Errorf("reading the role connection limit: %w", err)
-		}
-		if roleLimit > 0 && roleLimit < limit {
-			limit = roleLimit
-		}
-	}
-	pg.SetMaxOpenConns(limit)
-	pg.SetMaxIdleConns(limit)
-	return nil
-}
-
-// NewHostedServeStore opens a HostedStore whose pool is sized for `pg serve`.
-// Other callers use NewHostedStore and keep the default pool.
-func NewHostedServeStore(ctx context.Context, pgURL, schema, tenant string, allowInsecure bool) (*HostedStore, error) {
-	h, err := NewHostedStore(ctx, pgURL, schema, tenant, allowInsecure)
-	if err != nil {
-		return nil, err
-	}
-	if err := sizeServePool(ctx, h.DB(), h.physical.cockroach); err != nil {
-		_ = h.Close()
-		return nil, err
-	}
-	return h, nil
-}
-
-// pgEngine reports whether pg is CockroachDB, else its server encoding.
-func pgEngine(ctx context.Context, pg hostedQuerier) (bool, string, error) {
-	version, err := sessionVersionColumnPG(ctx, pg)
-	if err != nil {
-		return false, "", err
-	}
-	if version == "crdb_internal_mvcc_timestamp" {
-		return true, "", nil
-	}
-	var encoding string
-	if err := pg.QueryRowContext(ctx, `SELECT current_setting('server_encoding')`).Scan(&encoding); err != nil {
-		return false, "", fmt.Errorf("reading server encoding: %w", err)
-	}
-	return false, encoding, nil
+	return &Store{pg: pg}, nil
 }
 
 // NewHostedStore opens the read adapter with the same fixed tenant boundary as
 // custody. It fails before serving queries if the runtime role or schema is unsafe.
-func NewHostedStore(ctx context.Context, pgURL, schema, tenant string, allowInsecure bool) (*HostedStore, error) {
-	pg, err := OpenHosted(ctx, pgURL, schema, tenant, allowInsecure)
+func NewHostedStore(pgURL, schema, tenant string, allowInsecure bool) (*HostedStore, error) {
+	pg, err := OpenHosted(pgURL, schema, tenant, allowInsecure)
 	if err != nil {
 		return nil, err
 	}
-	h, err := newHostedAdapter(ctx, pg, tenant)
+	h, err := newHostedAdapter(pg, tenant)
 	if err != nil {
 		pg.Close()
 		return nil, err
@@ -117,53 +54,26 @@ func NewHostedStore(ctx context.Context, pgURL, schema, tenant string, allowInse
 }
 
 // DB returns the underlying *sql.DB for operations that need
-// direct access (e.g. schema compatibility checks), or nil for a borrowed view.
-func (s *Store) DB() *sql.DB {
-	if s.readTx != nil {
-		return nil
-	}
-	if s.ownedDB != nil {
-		return s.ownedDB
-	}
-	// Preserve directly constructed stores used by internal callers and tests.
-	pool, _ := s.pg.(*sql.DB)
-	return pool
-}
+// direct access (e.g. schema compatibility checks).
+func (s *Store) DB() *sql.DB { return s.pg }
 
 // Close closes the underlying database connection.
 func (s *Store) Close() error {
-	if pool := s.DB(); pool != nil {
-		queue := &s.runtimeState().frustrationSaves
-		queue.mu.Lock()
-		queue.closed = true
-		if queue.cancel != nil {
-			queue.cancel()
-		}
-		queue.mu.Unlock()
-		queue.wg.Wait()
-		s.saveActivityInputs()
-		var cacheErr error
-		if s.usageCache != nil {
-			cacheErr = s.usageCache.Close()
-		}
-		return errors.Join(cacheErr, pool.Close())
-	}
-	return nil
+	return s.pg.Close()
 }
 
 func (s *Store) SetCustomPricing(p map[string]config.CustomModelRate) {
-	s.runtimeState().pricingMu.Lock()
-	defer s.runtimeState().pricingMu.Unlock()
-	s.runtimeState().customPricing = p
-	s.runtimeState().pricingGeneration++
+	s.pricingMu.Lock()
+	defer s.pricingMu.Unlock()
+	s.customPricing = p
 	s.forgetPricingLoad()
 }
 
 // SetCursorSecret sets the HMAC key used for cursor signing.
 func (s *Store) SetCursorSecret(secret []byte) {
-	s.runtimeState().cursorMu.Lock()
-	defer s.runtimeState().cursorMu.Unlock()
-	s.runtimeState().cursorSecret = append([]byte(nil), secret...)
+	s.cursorMu.Lock()
+	defer s.cursorMu.Unlock()
+	s.cursorSecret = append([]byte(nil), secret...)
 }
 
 // ReadOnly returns true because PG serve still treats the remote
@@ -174,15 +84,15 @@ func (s *Store) ReadOnly() bool { return true }
 // InsightGenerationAvailable reports whether startup proved this PG role can
 // persist generated insights.
 func (s *Store) InsightGenerationAvailable() bool {
-	s.runtimeState().insightCapabilityMu.RLock()
-	defer s.runtimeState().insightCapabilityMu.RUnlock()
-	return s.runtimeState().insightGenerationAvailable
+	s.insightCapabilityMu.RLock()
+	defer s.insightCapabilityMu.RUnlock()
+	return s.insightGenerationAvailable
 }
 
 func (s *Store) setInsightGenerationAvailable(available bool) {
-	s.runtimeState().insightCapabilityMu.Lock()
-	defer s.runtimeState().insightCapabilityMu.Unlock()
-	s.runtimeState().insightGenerationAvailable = available
+	s.insightCapabilityMu.Lock()
+	defer s.insightCapabilityMu.Unlock()
+	s.insightGenerationAvailable = available
 }
 
 // DetectInsightGenerationAvailability probes whether this PG connection can
@@ -191,7 +101,7 @@ func (s *Store) setInsightGenerationAvailable(available bool) {
 func (s *Store) DetectInsightGenerationAvailability(
 	ctx context.Context,
 ) error {
-	tx, err := s.beginTx(ctx, nil)
+	tx, err := s.pg.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf(
 			"beginning insight generation capability probe: %w",
@@ -227,25 +137,22 @@ func probeInsightGenerationAvailabilityTx(
 	return true, nil
 }
 
-const sessionVersionColumns = `message_count, updated_at`
-
-type sessionVersionRow struct {
-	count     int
-	updatedAt time.Time
-}
-
-func (v *sessionVersionRow) fields() []any { return []any{&v.count, &v.updatedAt} }
-func (v *sessionVersionRow) version() int64 {
-	return db.SessionVersionMarker(FormatISO8601(v.updatedAt))
-}
-
-// GetSessionVersion returns the message count and a compact version marker.
-func (s *Store) GetSessionVersion(ctx context.Context, id string) (int, int64, bool) {
-	var v sessionVersionRow
-	if err := s.pg.QueryRowContext(ctx, "SELECT "+sessionVersionColumns+" FROM sessions WHERE id = $1", id).Scan(v.fields()...); err != nil {
+// GetSessionVersion returns the message count and a compact version
+// marker for SSE change detection.
+func (s *Store) GetSessionVersion(ctx context.Context,
+	id string,
+) (int, int64, bool) {
+	var count int
+	var updatedAt time.Time
+	err := s.pg.QueryRowContext(ctx,
+		`SELECT message_count, COALESCE(updated_at, created_at)
+		 FROM sessions WHERE id = $1`,
+		id,
+	).Scan(&count, &updatedAt)
+	if err != nil {
 		return 0, 0, false
 	}
-	return v.count, v.version(), true
+	return count, db.SessionVersionMarker(FormatISO8601(updatedAt)), true
 }
 
 const maxPGInsights = 500
@@ -458,7 +365,7 @@ func (s *Store) RenameSession(ctx context.Context,
 		`UPDATE sessions
 		 SET display_name = $2,
 		     updated_at = NOW()
-		 WHERE id = $1 AND deleted_at IS NULL`,
+		 WHERE id = $1 AND deleted_at IS NULL AND NOT rollout_hidden`,
 		id, displayName,
 	)
 	if err != nil {
@@ -474,7 +381,7 @@ func (s *Store) SoftDeleteSession(ctx context.Context, id string) error {
 		 SET deleted_at = NOW(),
 		     deletion_cause = NULL,
 		     updated_at = NOW()
-		 WHERE id = $1 AND deleted_at IS NULL`,
+		 WHERE id = $1 AND deleted_at IS NULL AND NOT rollout_hidden`,
 		id,
 	)
 	if err != nil {
@@ -505,7 +412,7 @@ func (s *Store) SoftDeleteSessions(ctx context.Context, ids []string) (int, erro
 			     deletion_cause = NULL,
 			     updated_at = NOW()
 			 WHERE id IN (`+strings.Join(placeholders, ",")+
-				`) AND deleted_at IS NULL`,
+				`) AND deleted_at IS NULL AND NOT rollout_hidden`,
 			pb.args...,
 		)
 		if err != nil {
@@ -527,7 +434,7 @@ func (s *Store) RestoreSession(ctx context.Context, id string) (int64, error) {
 }
 
 func (s *Store) restoreSession(ctx context.Context, id string) (int64, error) {
-	tx, err := s.beginTx(ctx, nil)
+	tx, err := s.pg.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, mapPGWriteError("begin restore transaction", err)
 	}
@@ -548,9 +455,9 @@ func (s *Store) restoreSession(ctx context.Context, id string) (int64, error) {
 func restorePGSessionTx(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE sessions
 		SET deleted_at = NULL, deletion_cause = NULL,
-			data_version = CASE WHEN EXISTS (SELECT 1 FROM image_text WHERE session_id = $1) THEN GREATEST($2::int, $3::int) ELSE $2::int END, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NOT NULL`,
-		id, max(db.CurrentDataVersion()-1, 0), db.ImageTextDataVersion)
+			data_version = $2, updated_at = NOW()
+		WHERE id = $1 AND deleted_at IS NOT NULL AND NOT rollout_hidden`,
+		id, max(db.CurrentDataVersion()-1, 0))
 	if err != nil {
 		return 0, err
 	}
@@ -563,7 +470,7 @@ func restorePGSessionTx(ctx context.Context, tx *sql.Tx, id string) (int64, erro
 			SET trash_includes_codex_pages = FALSE, updated_at = NOW()
 			FROM sessions candidate
 			WHERE candidate.id = $1 AND candidate.provenance_kind = 'legacy'
-				AND scope.provenance_kind = 'legacy' AND scope.trash_includes_codex_pages
+				AND scope.provenance_kind = 'legacy' AND NOT scope.rollout_hidden AND scope.trash_includes_codex_pages
 				AND scope.agent = candidate.agent
 				AND (scope.id = candidate.id OR (left(right(candidate.id, 37), 1) = '_'
 					AND scope.id = left(candidate.id, -37)))
@@ -583,7 +490,7 @@ func (s *Store) DeleteSessionIfTrashed(ctx context.Context,
 }
 
 func (s *Store) deleteSessionIfTrashed(ctx context.Context, id string) (int64, error) {
-	tx, err := s.beginTx(ctx, nil)
+	tx, err := s.pg.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, mapPGWriteError(
 			"begin delete-if-trashed tx for "+id,
@@ -594,7 +501,7 @@ func (s *Store) deleteSessionIfTrashed(ctx context.Context, id string) (int64, e
 
 	sessionIDs, excludedIDs, scopedIDs, err := readPGTrashedSessionExclusions(
 		ctx, tx,
-		"s.id = $1 AND s.deleted_at IS NOT NULL",
+		"s.id = $1 AND s.deleted_at IS NOT NULL AND NOT s.rollout_hidden",
 		id,
 	)
 	if err != nil {
@@ -620,7 +527,7 @@ func (s *Store) deleteSessionIfTrashed(ctx context.Context, id string) (int64, e
 			"deleting trashed session "+id, err,
 		)
 	}
-	if err := deletePGExcludedTrashedSessionRows(ctx, tx, excludedIDs); err != nil {
+	if err := deletePGExcludedSessionRows(ctx, tx, excludedIDs); err != nil {
 		return 0, mapPGWriteError(
 			"purging excluded session aliases for "+id, err,
 		)
@@ -640,7 +547,7 @@ func (s *Store) ListTrashedSessions(
 ) ([]db.Session, error) {
 	rows, err := s.pg.QueryContext(ctx,
 		"SELECT "+pgSessionCols+
-			" FROM sessions WHERE deleted_at IS NOT NULL"+
+			" FROM sessions WHERE deleted_at IS NOT NULL AND NOT rollout_hidden"+
 			" ORDER BY deleted_at DESC LIMIT 500",
 	)
 	if err != nil {
@@ -660,13 +567,19 @@ func (s *Store) emptyTrash(ctx context.Context, legacyOnly bool) (int, error) {
 }
 
 func (s *Store) emptyTrashOnce(ctx context.Context, legacyOnly bool) (int, error) {
-	tx, err := s.beginTx(ctx, nil)
+	tx, err := s.pg.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, mapPGWriteError("begin empty-trash tx", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	where := "s.deleted_at IS NOT NULL"
+	if legacyOnly {
+		if err := lockRawRolloutShared(ctx, tx); err != nil {
+			return 0, err
+		}
+	}
+
+	where := "s.deleted_at IS NOT NULL AND NOT s.rollout_hidden"
 	if legacyOnly {
 		where += " AND s.provenance_kind='legacy'"
 	}
@@ -694,7 +607,7 @@ func (s *Store) emptyTrashOnce(ctx context.Context, legacyOnly bool) (int, error
 	if legacyOnly {
 		err = deleteLegacyExcludedSessionRows(ctx, tx, excludedIDs)
 	} else {
-		err = deletePGExcludedTrashedSessionRows(ctx, tx, excludedIDs)
+		err = deletePGExcludedSessionRows(ctx, tx, excludedIDs)
 	}
 	if err != nil {
 		return 0, mapPGWriteError("purging excluded trashed session aliases", err)
@@ -708,13 +621,16 @@ func (s *Store) emptyTrashOnce(ctx context.Context, legacyOnly bool) (int, error
 func readPGTrashedSessionExclusions(
 	ctx context.Context, tx *sql.Tx, where string, args ...any,
 ) ([]string, []string, []string, error) {
+	if err := lockRawRolloutShared(ctx, tx); err != nil {
+		return nil, nil, nil, err
+	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT s.id, sa.alias_id, rsa.session_id, rsaa.alias_id, s.trash_includes_codex_pages
 		 FROM sessions s
-		 LEFT JOIN session_aliases sa ON sa.session_id = s.id
-		 LEFT JOIN session_aliases rsa ON rsa.alias_id = s.id
-		 LEFT JOIN session_aliases rsaa ON rsaa.session_id = rsa.session_id
-		 WHERE `+where+`
+		 LEFT JOIN session_aliases sa ON sa.session_id = s.id AND NOT EXISTS(SELECT 1 FROM sessions p WHERE p.id=sa.alias_id AND p.rollout_hidden)
+		 LEFT JOIN session_aliases rsa ON rsa.alias_id = s.id AND NOT EXISTS(SELECT 1 FROM sessions p WHERE p.id=rsa.session_id AND p.rollout_hidden)
+		 LEFT JOIN session_aliases rsaa ON rsaa.session_id = rsa.session_id AND NOT EXISTS(SELECT 1 FROM sessions p WHERE p.id=rsaa.alias_id AND p.rollout_hidden)
+		 WHERE NOT s.rollout_hidden AND `+where+`
 		 FOR UPDATE OF s`,
 		args...,
 	)
@@ -772,7 +688,7 @@ func readPGTrashedSessionExclusions(
 	}
 	rows.Close()
 	if len(scopedIDs) > 0 {
-		children, err := tx.QueryContext(ctx, `SELECT candidate.id FROM sessions candidate
+		children, err := tx.QueryContext(ctx, `SELECT candidate.id,scope.id,candidate.rollout_hidden FROM sessions candidate
 			JOIN sessions scope ON scope.id = left(candidate.id, -37)
 			WHERE candidate.provenance_kind = 'legacy' AND left(right(candidate.id, 37), 1) = '_'
 				AND scope.id = ANY($1) AND scope.agent = candidate.agent
@@ -782,26 +698,42 @@ func readPGTrashedSessionExclusions(
 			return nil, nil, nil, err
 		}
 		defer children.Close()
+		blocked := map[string]bool{}
+		pageScopes := map[string]string{}
 		for children.Next() {
-			var id string
-			if err := children.Scan(&id); err != nil {
+			var id, scope string
+			var hidden bool
+			if err := children.Scan(&id, &scope, &hidden); err != nil {
 				return nil, nil, nil, err
 			}
+			if hidden {
+				blocked[scope] = true
+				continue
+			}
+			pageScopes[id] = scope
+			addExcludedID(id)
 			if _, ok := sessionSeen[id]; !ok {
 				sessionIDs = append(sessionIDs, id)
 			}
-			// The owned thread exclusion covers this page. EmptyTrash may
-			// also have selected it above; neither path should turn inherited
-			// scope into a global exact-ID exclusion.
-			delete(excludedSeen, id)
 		}
 		if err := children.Err(); err != nil {
 			return nil, nil, nil, err
+		}
+		// A broad exclusion would also suppress protected pages on later pushes.
+		// Keep exact exclusions for purged pages when that thread scope is unsafe.
+		scopedIDs = slices.DeleteFunc(scopedIDs, func(id string) bool { return blocked[id] })
+		for id, scope := range pageScopes {
+			if !blocked[scope] {
+				delete(excludedSeen, id)
+			}
 		}
 		excludedIDs = slices.DeleteFunc(excludedIDs, func(id string) bool {
 			_, keep := excludedSeen[id]
 			return !keep
 		})
+	}
+	if err := checkPGProtectedSessionExclusions(ctx, tx, excludedIDs); err != nil {
+		return nil, nil, nil, err
 	}
 	return sessionIDs, excludedIDs, scopedIDs, nil
 }
@@ -812,24 +744,9 @@ func deletePGTrashedSessionRows(
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	var hasCommitLinks bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('commit_links') IS NOT NULL`).Scan(&hasCommitLinks); err != nil {
-		return 0, err
-	}
-	if hasCommitLinks {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM commit_links
-			WHERE session_id = ANY($1) AND call_index <> -1`, ids); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE commit_links
-			SET retained=TRUE,turn_ordinal=NULL,turn_text=''
-			WHERE session_id = ANY($1) AND call_index = -1`, ids); err != nil {
-			return 0, err
-		}
-	}
 	res, err := tx.ExecContext(ctx,
 		`DELETE FROM sessions
-		 WHERE id = ANY($1)`,
+		 WHERE id = ANY($1) AND NOT rollout_hidden`,
 		ids,
 	)
 	if err != nil {
@@ -840,19 +757,4 @@ func deletePGTrashedSessionRows(
 		return 0, err
 	}
 	return n, nil
-}
-
-func deletePGExcludedTrashedSessionRows(ctx context.Context, tx *sql.Tx, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	var hasCommitLinks bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('commit_links') IS NOT NULL`).Scan(&hasCommitLinks); err != nil {
-		return err
-	}
-	if hasCommitLinks {
-		return deletePGExcludedSessionRows(ctx, tx, ids)
-	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ANY($1)`, ids)
-	return err
 }

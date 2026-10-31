@@ -288,8 +288,7 @@ func (c *emptyTrashProbeConn) ExecContext(
 	defer c.state.mu.Unlock()
 
 	switch {
-	case strings.HasPrefix(strings.TrimSpace(normalized), "delete from commit_links"),
-		strings.Contains(normalized, "update commit_links"):
+	case strings.Contains(normalized, "pg_advisory_xact_lock_shared"):
 		return driver.RowsAffected(0), nil
 	case strings.Contains(normalized, "set deleted_at = deleted_at"):
 		return driver.RowsAffected(c.state.trashedCountLocked()), nil
@@ -312,11 +311,9 @@ func (c *emptyTrashProbeConn) QueryContext(
 	_ context.Context, query string, args []driver.NamedValue,
 ) (driver.Rows, error) {
 	normalized := strings.ToLower(query)
-	if normalized == "select to_regclass('commit_links') is not null" {
-		return &emptyTrashProbeRows{
-			columns: []string{"exists"},
-			values:  [][]driver.Value{{true}},
-		}, nil
+	if strings.Contains(normalized, "from sessions s left join session_aliases a") &&
+		strings.Contains(normalized, "s.rollout_hidden") {
+		return &emptyTrashProbeRows{}, nil
 	}
 	if !strings.Contains(normalized, "left join session_aliases") ||
 		!strings.Contains(normalized, "for update of s") {

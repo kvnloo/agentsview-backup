@@ -159,8 +159,9 @@ evidence; they do not establish whether a tool helped the task.
   [hooks reference](https://code.claude.com/docs/en/hooks#pretooluse-input)
   describes `file_path` as an absolute path for Read, Write, and Edit. The
   checked-in `claude/valid_session.jsonl` fixture exercises the transcript's
-  `tool_use.input.file_path` shape; reporting sync retains this structured
-  path for repository attribution.
+  `tool_use.input.file_path` shape; reporting sync retains this structured path
+  for repository attribution.
+- **Launched runs (checked 2026-11-27):** The [CLI reference](https://code.claude.com/docs/en/cli-reference) documents `-p`, `--session-id`, and the resume and continue flags. A Bash `tool_use` and its `tool_result` can identify a one-shot run when the command passes its UUID or the result contains a supported session event. The parser records the ID on that same call; output from later calls is not used.
 
 - **Modified-time refresh without a write (observed 2026-11-15):** On a machine
   running Claude Code 2.1.325, four transcripts of open sessions received new
@@ -805,6 +806,8 @@ fixtures retain this field; missing identities remain source-local.
   `internal/parser/cowork_paths.go`, and `internal/parser/cowork_provider.go`.
 
 ## Codex (`codex`)
+
+- **Launched runs (checked 2026-11-27):** The pinned [exec event schema](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/exec/src/exec_events.rs) defines the `thread.started` event and its `thread_id`. The parser uses an ID from the starting shell call or its own result and keeps that ID on the original call. Output from later polling or log-search calls does not establish a link.
 
 - **Reasoning, compaction, and usage repeats (checked 2026-11-11 at
   `87b7bdbf2efb9cb6fb15d821ef535061012c0138`):** The pinned

@@ -723,7 +723,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // names and trim the replayed prefix. Re-parse Claude sources in place;
 // source and session identities are unchanged.)
 // (195: derive push links from retained tool calls.)
-const dataVersion = 195
+// (196: identify launched sessions from shell calls.)
+const dataVersion = 196
 
 const archiveOnlyVersionBase = 1 << 20
 

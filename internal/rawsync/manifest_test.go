@@ -106,7 +106,7 @@ func TestManifestV2CanonicalizesRootAliases(t *testing.T) {
 	identity, err := NewAuthIdentity("tenant-a", "device-a")
 	require.NoError(t, err)
 	manifest := validManifest()
-	manifest.SchemaVersion = ManifestSchemaVersion
+	manifest.SchemaVersion = aliasesManifestSchemaVersion
 	manifest.RootAliases = []string{"/configured/alias", "/canonical/root"}
 
 	canonical, err := ValidateAndCanonicalize(identity, manifest, DefaultManifestLimits())
@@ -126,7 +126,7 @@ func TestManifestV1RejectsRootAliases(t *testing.T) {
 	identity, err := NewAuthIdentity("tenant-a", "device-a")
 	require.NoError(t, err)
 	manifest := validManifest()
-	manifest.SchemaVersion = legacyManifestSchemaVersion
+	manifest.SchemaVersion = ManifestSchemaVersion
 	manifest.RootAliases = []string{"/canonical/root"}
 	_, err = ValidateAndCanonicalize(identity, manifest, DefaultManifestLimits())
 	assert.ErrorIs(t, err, ErrInvalid)
@@ -368,7 +368,7 @@ func TestValidateAndCanonicalizeCarriesEntryModTimeBackwardCompatibly(t *testing
 
 func validManifest() Manifest {
 	return Manifest{
-		SchemaVersion:    legacyManifestSchemaVersion,
+		SchemaVersion:    ManifestSchemaVersion,
 		Provider:         parser.AgentCodex,
 		ConfiguredRootID: "root-a",
 		SourceKey:        "sessions/demo.jsonl#main",

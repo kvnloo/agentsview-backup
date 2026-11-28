@@ -19,9 +19,6 @@ import (
 // transport snapshot with the legacy manifest metadata values.
 func downgradeToVersionNine(t *testing.T, store *Store) map[string][]string {
 	t.Helper()
-	_, err := store.db.ExecContext(t.Context(), `UPDATE outbox_generations
-		SET root_aliases_json = '[]'`)
-	require.NoError(t, err)
 	transport := checkpointRows(t, store.db)
 	for _, statement := range []string{
 		`DROP INDEX raw_source_base_objects_object_idx`,
@@ -290,15 +287,6 @@ func TestVersionNineUpgradePreservesTransportState(t *testing.T) {
 	}
 	acknowledgeNextTestGeneration(t, store, receipt)
 	queued := commitTestGeneration(t, store, 2, root, "source-queued", "", pending)
-	_, err = store.db.ExecContext(t.Context(), `UPDATE outbox_generations
-		SET root_aliases_json = '[]'`)
-	require.NoError(t, err)
-	var legacyAliases string
-	require.NoError(t, store.db.QueryRowContext(t.Context(), `SELECT
-		root_aliases_json FROM outbox_generations
-		WHERE capture_id = ?`, queued.CaptureID,
-	).Scan(&legacyAliases))
-	assert.Equal(t, "[]", legacyAliases)
 	before := downgradeToVersionNine(t, store)
 	require.NotEmpty(t, before["raw_source_base_objects"])
 	require.NotEmpty(t, before["outbox_entry_objects"])

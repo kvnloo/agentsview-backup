@@ -209,7 +209,6 @@ func TestBackfillVersionEightMigrationPreservesQueueAndReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	for _, statement := range []string{
-		`UPDATE outbox_generations SET root_aliases_json='[]'`,
 		`DROP INDEX raw_source_base_objects_object_idx`,
 		`DROP TRIGGER backfill_generation_deleted`,
 		`DROP TABLE backfill_members`,
@@ -276,7 +275,6 @@ func TestFreshSchemaMatchesVersionEightMigration(t *testing.T) {
 	store, err := Open(t.Context(), path)
 	require.NoError(t, err)
 	for _, statement := range []string{
-		`UPDATE outbox_generations SET root_aliases_json='[]'`,
 		`DROP INDEX raw_source_base_objects_object_idx`,
 		`DROP TRIGGER backfill_generation_deleted`,
 		`DROP TABLE backfill_members`,

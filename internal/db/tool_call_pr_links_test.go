@@ -36,6 +36,7 @@ func TestToolCallPRLinks(t *testing.T) {
 		{"escaped task URL", []db.ToolCall{{Category: "Task", InputJSON: `{"prompt":"Review https:\/\/github.com\/example\/repo\/pull\/42"}`}}, []int{42}},
 		{"escaped command continuations", []db.ToolCall{bash("Bash", `{"command":"g\\\nh p\\\nr view 42 -R example/repo"}`)}, []int{42}},
 		{"escaped CRLF command continuations", []db.ToolCall{bash("Bash", `{"command":"g\\\r\nh p\\\r\nr view 42 -R example/repo"}`)}, []int{42}},
+		{"plain text", []db.ToolCall{bash("shell", `gh pr view 42 -R example/repo`)}, []int{42}},
 		{"code mode exec", []db.ToolCall{bash("exec", `text(await tools.exec_command({cmd:"gh pr view 42 -R example/repo"}))`)}, []int{42}},
 		{"code mode escaped command", []db.ToolCall{bash("exec", `text(await tools.exec_command({cmd:"g\x68 pr view 42 -R example/repo"}))`)}, []int{42}},
 		{"code mode batch", []db.ToolCall{bash("exec", `await tools.exec_command({cmd:"gh pr view 42 -R example/repo"}); await tools.exec_command({cmd:'gh pr view 43 -R example/repo'})`)}, []int{42, 43}},

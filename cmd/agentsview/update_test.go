@@ -1,18 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/config"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/update"
 )
 
@@ -32,6 +36,7 @@ func TestPerformUpdateWithDaemonLifecycleRestartsStoppedDaemon(t *testing.T) {
 			assert.Equal(t, cfg.DataDir, got.DataDir)
 			return updateDaemonStopResult{
 				Stopped:          true,
+				Persistent:       true,
 				Host:             "127.0.0.1",
 				Port:             18080,
 				RequireAuth:      true,
@@ -49,6 +54,7 @@ func TestPerformUpdateWithDaemonLifecycleRestartsStoppedDaemon(t *testing.T) {
 			assert.Equal(t, 18080, stop.Port)
 			assert.True(t, stop.RequireAuth)
 			assert.True(t, stop.RequireAuthKnown)
+			assert.True(t, stop.Persistent)
 			return nil
 		},
 	)
@@ -187,6 +193,50 @@ func TestPerformUpdateWithDaemonLifecycleDoesNotRestartWhenNoneStopped(t *testin
 	assert.Equal(t, []string{"load", "stop", "perform"}, calls)
 }
 
+func TestPerformUpdateWithDaemonLifecycleDoesNotRestartManagedDaemon(t *testing.T) {
+	installErr := errors.New("install failed")
+	for _, tc := range []struct {
+		name       string
+		installErr error
+	}{
+		{"success", nil},
+		{"install failure", installErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			var output bytes.Buffer
+			ctx := context.WithValue(t.Context(), daemonProgressContextKey{}, &output)
+			err := performUpdateWithDaemonLifecycle(ctx, &update.UpdateInfo{}, nil,
+				func() (config.Config, error) {
+					calls = append(calls, "load")
+					return config.Config{DataDir: t.TempDir(), SavedNoDaemonAutostart: true}, nil
+				},
+				func(context.Context, config.Config) (updateDaemonStopResult, error) {
+					calls = append(calls, "stop")
+					return updateDaemonStopResult{Stopped: true}, nil
+				},
+				func(context.Context, *update.UpdateInfo, func(int64, int64)) error {
+					calls = append(calls, "perform")
+					return tc.installErr
+				},
+				func(context.Context, config.Config, updateDaemonStopResult) error {
+					calls = append(calls, "restart")
+					return errors.New("managed daemon must not restart automatically")
+				},
+			)
+			if tc.installErr != nil {
+				require.ErrorIs(t, err, tc.installErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []string{"load", "stop", "perform"}, calls)
+			assert.Equal(t, 1, strings.Count(output.String(), "daemon restart skipped"))
+			assert.Contains(t, output.String(), "agentsview daemon start")
+			assert.Contains(t, output.String(), "if no service manager is in use")
+		})
+	}
+}
+
 func TestRestartDaemonAfterUpdateArgsPreserveRuntimeBind(t *testing.T) {
 	args := restartDaemonAfterUpdateArgs(config.Config{}, updateDaemonStopResult{
 		Host:             "0.0.0.0",
@@ -227,10 +277,12 @@ func TestUpdateRestartPreservesPortChoice(t *testing.T) {
 			require.NoError(t, cmd.Flags().Parse([]string{"--port", strconv.Itoa(port)}))
 			cfg, err := config.LoadPFlags(cmd.Flags())
 			require.NoError(t, err)
-			first, _, err := prepareRunServeRuntimeConfig(cmd.Context(), cfg, 0, nil)
+			first, firstOpts, err := prepareRunServeRuntimeConfig(cmd.Context(), cfg, 0, nil)
 			require.NoError(t, err)
+			// The first daemon stops before the update restarts it.
+			require.NoError(t, firstOpts.Listener.Close())
 			require.Equal(t, "http://viewer.example.test:8080", first.PublicURL)
-			_, err = WriteDaemonRuntimeWithAuthAndNoSync(
+			_, err = WriteDaemonRuntimeWithAuthAndNoSync(nil,
 				dir, first.Host, first.Port, "test", first.PublicURL, false, false, false, new(port),
 			)
 			require.NoError(t, err)
@@ -255,12 +307,13 @@ func TestUpdateRestartPreservesPortChoice(t *testing.T) {
 			require.NoError(t, err)
 			restartPort, err := cmd.Flags().GetInt("restart-port")
 			require.NoError(t, err)
-			restarted, _, err := prepareRunServeRuntimeConfig(cmd.Context(), cfg, restartPort, nil)
+			restarted, restartedOpts, err := prepareRunServeRuntimeConfig(cmd.Context(), cfg, restartPort, nil)
 			if tt.occupied && !tt.ephemeral {
 				require.ErrorContains(t, err, "requested port")
 				return
 			}
 			require.NoError(t, err)
+			require.NoError(t, restartedOpts.Listener.Close())
 			assert.Equal(t, "http://viewer.example.test:8080", restarted.PublicURL)
 			assert.Equal(t, []string{"http://viewer.example.test:8080"}, restarted.PublicOrigins)
 			if tt.ephemeral {
@@ -416,6 +469,51 @@ func TestUpdateCheckGivesPackageManagerGuidance(t *testing.T) {
 			} else {
 				assert.NotContains(t, out, "manages this installation")
 			}
+		})
+	}
+}
+
+func TestRestartDaemonAfterUpdatePreservesLifetime(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(persistent), func(t *testing.T) {
+			dir := testDataDir(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			t.Setenv("AGENTSVIEW_TEST_REAL_CLI", "1")
+			t.Setenv("DO_NOT_TRACK", "1")
+			t.Setenv("AGENTSVIEW_DAEMON_IDLE_TIMEOUT", "0s")
+			var disabled []string
+			for _, def := range parser.Registry {
+				if def.FileBased || def.EnvVar != "" {
+					disabled = append(disabled, strconv.Quote(string(def.Type)))
+				}
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("disabled_agents = ["+strings.Join(disabled, ",")+"]\n"+"host = \"127.0.0.1\"\nport = 0\nno_browser = true\nno_sync = true\ndisable_update_check = true\n[vector]\nenabled = false\n"), 0o600))
+			cfg := config.Config{DataDir: dir}
+			t.Cleanup(func() {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+				defer cancel()
+				_, err := stopWritableDaemonsForUpdate(cleanupCtx, cfg)
+				assert.NoError(t, err)
+			})
+			args := []string{"serve", "--background", "--no-sync"}
+			out, err := exec.CommandContext(ctx, os.Args[0], args...).CombinedOutput()
+			require.NoError(t, err, string(out))
+			if persistent {
+				out, err = exec.CommandContext(ctx, os.Args[0], "daemon", "start").CombinedOutput()
+				require.NoError(t, err, string(out))
+			}
+			rt := FindWritableDaemonRuntime(t.Context(), dir)
+			require.NotNil(t, rt)
+			stopped, err := stopWritableDaemonsForUpdate(ctx, cfg)
+			require.NoError(t, err)
+			t.Setenv("AGENTSVIEW_DAEMON_IDLE_TIMEOUT", "2s")
+			require.NoError(t, restartDaemonAfterUpdate(ctx, cfg, stopped))
+			rt = FindWritableDaemonRuntime(t.Context(), dir)
+			require.NotNil(t, rt)
+			assert.Equal(t, persistent, rt.Persistent)
+			time.Sleep(5 * time.Second) //nolint:kennlint // sleeptest: the child process uses the real clock for its two-second idle exit.
+			assert.Equal(t, persistent, FindWritableDaemonRuntime(t.Context(), dir) != nil)
 		})
 	}
 }

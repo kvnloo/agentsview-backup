@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -115,8 +116,9 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 	sessionSearch, _, err := root.Find([]string{"session", "search"})
 	require.NoError(t, err)
 
-	semantic := &cliDiagnosticError{}
-	applyCLIRecovery(sessionSearch, db.ErrSemanticUnavailable, semantic)
+	cause := fmt.Errorf("%w: index missing", db.ErrSemanticUnavailable)
+	semantic := &cliDiagnosticError{err: cause}
+	applyCLIRecovery(sessionSearch, cause, semantic)
 	assert.Equal(t, "unavailable", semantic.kind)
 	assert.Contains(t, semantic.hint, "agentsview index embeddings build")
 	assert.Contains(t, semantic.hint, "agentsview session search --help")
@@ -137,7 +139,6 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 		reject string
 	}{
 		{name: "postgres", path: []string{"replica", "pg", "push"}, want: "AGENTSVIEW_PG_URL"},
-		{name: "duckdb", path: []string{"replica", "duckdb", "status"}, want: "AGENTSVIEW_DUCKDB_PATH"},
 		{name: "clickhouse", path: []string{"replica", "clickhouse", "status"}, want: "AGENTSVIEW_CLICKHOUSE_URL"},
 		{name: "raw sync", path: []string{"source", "raw", "status"}, want: "AGENTSVIEW_RAW_SYNC_URL"},
 		{name: "raw cleanup", path: []string{"source", "raw", "clean-uploads"}, want: "AGENTSVIEW_PG_URL", reject: "AGENTSVIEW_RAW_SYNC_URL"},
@@ -183,6 +184,18 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 		assert.NotContains(ht, commandRecoveryHint(child), "--host")
 		assert.Contains(ht, commandRecoveryHint(child), child.CommandPath()+" --help")
 	}, hegel.WithTestCases(1000))
+}
+
+func TestWriteCLIDiagnosticDeduplicatesSemanticAdvice(t *testing.T) {
+	cmd, _, err := newRootCommand().Find([]string{"session", "search"})
+	require.NoError(t, err)
+	cause := fmt.Errorf("%w: index missing", db.ErrSemanticUnavailable)
+	diagnostic := &cliDiagnosticError{err: cause}
+	applyCLIRecovery(cmd, cause, diagnostic)
+	var output bytes.Buffer
+	writeCLIDiagnostic(&output, diagnostic)
+	assert.Equal(t, 1, strings.Count(output.String(), "index embeddings build"))
+	assert.Contains(t, output.String(), "index missing")
 }
 
 func TestCLIRecoveryRemoteSentinelsHideURLSecrets(t *testing.T) {
@@ -238,4 +251,30 @@ func TestCLIRecoveryHiddenLineagesKeepProtocol(t *testing.T) {
 		assert.Equal(ht, 1, reportCLIError(err, &stderr))
 		assert.Equal(ht, "fatal: "+message+"\n", stderr.String())
 	}, hegel.WithTestCases(1000))
+}
+
+func TestCLIRecoveryWALCheckpointBusyNamesTheReader(t *testing.T) {
+	cmd, _, err := newRootCommand().Find([]string{"source", "sync"})
+	require.NoError(t, err)
+	_, daemonErr := consumeDaemonSyncEvents(daemonEventStream(strings.NewReader(
+		"event: error\n" +
+			`data: {"code":"archive_busy","error":"swap resync database: final wal checkpoint: wal checkpoint busy"}` +
+			"\n\n",
+	)))
+	require.ErrorIs(t, daemonErr, db.ErrWALCheckpointBusy)
+	for name, cause := range map[string]error{
+		"local": fmt.Errorf("local sync: full resync not installed, archive unchanged: final wal checkpoint: %w",
+			db.ErrWALCheckpointBusy),
+		"daemon": fmt.Errorf("daemon sync: %w", daemonErr),
+	} {
+		t.Run(name, func(t *testing.T) {
+			diagnostic := &cliDiagnosticError{err: cause}
+			applyCLIRecovery(cmd, cause, diagnostic)
+			var output bytes.Buffer
+			writeCLIDiagnostic(&output, diagnostic)
+			assert.Contains(t, output.String(), "another connection holds a read transaction on the archive")
+			assert.Contains(t, output.String(), "close other programs reading sessions.db")
+			assert.NotContains(t, output.String(), "remote_hosts")
+		})
+	}
 }

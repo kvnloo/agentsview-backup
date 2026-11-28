@@ -19,17 +19,18 @@ func OpenPreparedTestDB(path string) (*DB, error) {
 		writer.Close()
 		return nil, fmt.Errorf("configuring prepared test wal: %w", err)
 	}
-	if err := installCJKFTSTriggers(writer); err != nil {
+	if err := installCJKFTSTriggers(writer, false); err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("configuring prepared test CJK FTS: %w", err)
 	}
 
 	db := &DB{
 		path: path, usageCache: newUsageCacheManager(path),
-		activityKept: newActivityKeptMemo(),
+		usageKept:         newDailyUsageMemo(),
+		activityKept:      newActivityKeptMemo(),
+		sessionStatsFacts: newSessionStatsFactsMemo(),
 	}
-	reader := sql.OpenDB(&archiveReaderConnector{dsn: makeDSN(path, true), reads: &db.reads})
-	reader.SetMaxOpenConns(4)
+	reader := db.openReader(path)
 	db.usageCache.attachArchive(db)
 	db.writer.Store(writer)
 	db.reader.Store(reader)

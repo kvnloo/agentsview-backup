@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -24,6 +25,15 @@ import (
 	"go.kenn.io/agentsview/internal/update"
 )
 
+type daemonProgressContextKey struct{}
+
+func daemonProgressWriter(ctx context.Context) io.Writer {
+	if w, ok := ctx.Value(daemonProgressContextKey{}).(io.Writer); ok {
+		return w
+	}
+	return os.Stderr
+}
+
 type transportMode int
 
 const (
@@ -36,6 +46,7 @@ type transportIntent int
 const (
 	transportIntentRead transportIntent = iota
 	transportIntentArchiveWrite
+	transportIntentWritableDaemon
 	// Long-lived clients reconnect but never replace an existing daemon.
 	transportIntentLongLived
 )
@@ -161,8 +172,8 @@ func detectTransportContext(
 	if err := ctx.Err(); err != nil {
 		return transport{}, err
 	}
-	if isExternalDaemonStarting(dataDir) {
-		fmt.Fprintln(os.Stderr,
+	if isExternalDaemonStarting(ctx, dataDir) {
+		fmt.Fprintln(daemonProgressWriter(ctx),
 			"server is starting up, waiting...")
 		if waitTimeout <= 0 {
 			waitTimeout = startupWaitTimeout
@@ -177,11 +188,11 @@ func detectTransportContext(
 			return transport{}, err
 		}
 	}
-	if sf := FindDaemonRuntime(dataDir, authToken); sf != nil {
+	if sf := FindDaemonRuntime(ctx, dataDir, authToken); sf != nil {
 		return transportFromRuntime(sf), nil
 	}
-	if IsDaemonStarting(dataDir) {
-		fmt.Fprintln(os.Stderr,
+	if IsDaemonStarting(ctx, dataDir) {
+		fmt.Fprintln(daemonProgressWriter(ctx),
 			"server is starting up, waiting...")
 		if waitTimeout <= 0 {
 			waitTimeout = startupWaitTimeout
@@ -192,16 +203,16 @@ func detectTransportContext(
 		if err := ctx.Err(); err != nil {
 			return transport{}, err
 		}
-		if sf := FindDaemonRuntime(dataDir, authToken); sf != nil {
+		if sf := FindDaemonRuntime(ctx, dataDir, authToken); sf != nil {
 			return transportFromRuntime(sf), nil
 		}
 	}
-	if IsLocalDaemonActive(dataDir, authToken) {
+	if IsLocalDaemonActive(ctx, dataDir, authToken) {
 		directErr := errLocalDaemonUnreachable
 		reason := directErr.Error()
 		incompatible := false
 		ahead := false
-		if rt, err := FindIncompatibleDaemonRuntime(dataDir, authToken); err != nil {
+		if rt, err := FindIncompatibleDaemonRuntime(ctx, dataDir, authToken); err != nil {
 			reason = err.Error()
 			directErr = err
 			incompatible = true
@@ -225,8 +236,9 @@ func ensureTransportContext(
 	intent transportIntent,
 	waitTimeout time.Duration,
 ) (transport, error) {
+	needWritable := intent == transportIntentWritableDaemon
 	allowReplacement := intent != transportIntentLongLived
-	if intent == transportIntentLongLived {
+	if intent == transportIntentLongLived || needWritable {
 		intent = transportIntentArchiveWrite
 	}
 	if cfg == nil {
@@ -240,12 +252,27 @@ func ensureTransportContext(
 	}
 	// cfg.NoDaemonAutostart applies the AGENTSVIEW_NO_DAEMON rule to this
 	// invocation only, without touching the process environment.
-	autostartDisabled := daemonAutostartDisabled() || cfg.NoDaemonAutostart || cfg.RequireDaemon
+	invocationNoAutostart := daemonAutostartDisabled() || cfg.NoDaemonAutostart || cfg.RequireDaemon
+	var saved, savedLoaded bool
+	loadSaved := func() (err error) {
+		saved, err = config.LoadSavedNoDaemonAutostart(cfg.DataDir)
+		savedLoaded = true
+		if err != nil {
+			return fmt.Errorf("loading daemon configuration: %w", err)
+		}
+		return nil
+	}
 	if (intent == transportIntentRead || intent == transportIntentArchiveWrite) &&
 		waitTimeout <= 0 {
 		waitTimeout = backgroundAutoStartReadyTimeout
 	}
-	if intent == transportIntentArchiveWrite {
+	if allowReplacement && (intent == transportIntentRead || needWritable) && !invocationNoAutostart {
+		if err := loadSaved(); err != nil {
+			return transport{}, err
+		}
+	}
+	managedWait := saved
+	if intent == transportIntentArchiveWrite && !managedWait {
 		waited, err := waitForBackgroundLaunchBeforeArchiveWrite(
 			ctx, cfg.DataDir, waitTimeout,
 		)
@@ -256,13 +283,21 @@ func ensureTransportContext(
 			adoptBackgroundLaunchConfig(cfg)
 		}
 	}
-	tr, err := detectTransportContext(
-		ctx, cfg.DataDir, cfg.AuthToken, waitTimeout,
-	)
+	var tr transport
+	var err error
+	if managedWait {
+		waitCtx, cancel := context.WithTimeout(ctx, min(waitTimeout, 2*time.Second))
+		defer cancel()
+		tr, err = waitForManagedDaemon(waitCtx, cfg, waitTimeout, needWritable)
+	} else {
+		tr, err = detectTransportContext(
+			ctx, cfg.DataDir, cfg.AuthToken, waitTimeout,
+		)
+	}
 	if err != nil {
 		return transport{}, err
 	}
-	if intent == transportIntentRead && cfg.AuthToken == "" &&
+	if !managedWait && intent == transportIntentRead && cfg.AuthToken == "" &&
 		tr.Mode == transportDirect && tr.DirectReadOnly {
 		adoptBackgroundLaunchConfig(cfg)
 		if cfg.AuthToken != "" {
@@ -274,6 +309,15 @@ func ensureTransportContext(
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return transport{}, err
+	}
+	if !invocationNoAutostart && !savedLoaded && (tr.Mode != transportHTTP || (allowReplacement && shouldReplaceDaemonRuntime(tr.Runtime, version))) {
+		if err := loadSaved(); err != nil {
+			return transport{}, err
+		}
+	}
+	autostartDisabled := invocationNoAutostart || saved
 	if tr.Mode == transportHTTP {
 		if allowReplacement && (intent == transportIntentRead ||
 			intent == transportIntentArchiveWrite) &&
@@ -282,7 +326,7 @@ func ensureTransportContext(
 				if intent == transportIntentRead {
 					return transport{}, errors.New(
 						"daemon restart required: running daemon version differs from this client; " +
-							"run `agentsview daemon restart` or unset AGENTSVIEW_NO_DAEMON to allow automatic replacement",
+							"restart the service managing agentsview, or run `agentsview daemon restart` if no service manager is in use; to replace it automatically, unset AGENTSVIEW_NO_DAEMON and remove no_daemon_autostart from config.toml",
 					)
 				}
 				return tr, nil
@@ -306,7 +350,7 @@ func ensureTransportContext(
 	}
 	if allowReplacement && (intent == transportIntentRead || intent == transportIntentArchiveWrite) &&
 		!autostartDisabled {
-		if rt, err := FindIncompatibleDaemonRuntime(
+		if rt, err := FindIncompatibleDaemonRuntime(ctx,
 			cfg.DataDir, cfg.AuthToken,
 		); err != nil && rt != nil &&
 			shouldReplaceIncompatibleDaemonRuntime(rt, version) {
@@ -326,11 +370,10 @@ func ensureTransportContext(
 	if intent == transportIntentRead {
 		if autostartDisabled {
 			return transport{}, cliUnavailableError(errors.New(
-				"daemon autostart is disabled; direct SQLite reads are "+
-					"not supported for this command. Start a daemon with "+
-					"`agentsview daemon start` or unset "+
-					"AGENTSVIEW_NO_DAEMON",
-			), "run `agentsview daemon start`, then retry; unset AGENTSVIEW_NO_DAEMON only if this command should start a daemon automatically")
+				"daemon autostart is disabled by AGENTSVIEW_NO_DAEMON or no_daemon_autostart; "+
+					"direct SQLite reads are not supported for this command; restart the service managing agentsview, "+
+					"or run `agentsview daemon start` if no service manager is in use",
+			), "restart the service managing agentsview, or run `agentsview daemon start` if no service manager is in use, then retry; to start a daemon automatically, unset AGENTSVIEW_NO_DAEMON and remove no_daemon_autostart from config.toml")
 		}
 		if tr.DirectReadOnly {
 			if tr.DirectReason != "" {
@@ -387,6 +430,32 @@ func ensureTransportContext(
 	return transportFromRuntime(rt), nil
 }
 
+func waitForManagedDaemon(ctx context.Context, cfg *config.Config, timeout time.Duration, needWritable bool) (transport, error) {
+	for ctx.Err() == nil {
+		if cfg.AuthToken == "" {
+			reloaded, err := config.LoadReadOnlyAt(cfg.DataDir)
+			if err == nil {
+				cfg.RequireAuth = reloaded.RequireAuth
+				cfg.AuthToken = reloaded.AuthToken
+			}
+		}
+		tr, err := detectTransportContext(ctx, cfg.DataDir, cfg.AuthToken, timeout)
+		if err != nil && !errors.Is(err, errServeStartupInProgress) && ctx.Err() == nil {
+			return transport{}, err
+		}
+		if tr.DirectIncompatible || (tr.Mode == transportHTTP && (!needWritable || !tr.ReadOnly)) {
+			return tr, nil
+		}
+		timer := time.NewTimer(startProbeTick())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return transport{}, nil
+}
+
 func waitForBackgroundLaunchBeforeArchiveWrite(
 	ctx context.Context,
 	dataDir string,
@@ -413,7 +482,7 @@ func waitForBackgroundLaunchBeforeArchiveWrite(
 	}
 	started := time.Now()
 	deadline := started.Add(waitTimeout)
-	progress := daemonLaunchProgressWriter{w: os.Stderr}
+	progress := daemonLaunchProgressWriter{w: daemonProgressWriter(ctx)}
 	var lastUpdate time.Time
 	for isBackgroundLaunchActive(dataDir) {
 		if backgroundServeProbeHook != nil {
@@ -422,7 +491,7 @@ func waitForBackgroundLaunchBeforeArchiveWrite(
 		if err := ctx.Err(); err != nil {
 			return true, err
 		}
-		if IsDaemonStarting(dataDir) {
+		if IsDaemonStarting(ctx, dataDir) {
 			state := readStartupState(dataDir)
 			if state != nil && state.UpdatedAt.After(lastUpdate) {
 				lastUpdate = state.UpdatedAt
@@ -457,11 +526,19 @@ func shouldReplaceDaemonRuntime(rt *DaemonRuntime, currentVersion string) bool {
 	return update.IsNewer(currentVersion, rt.Record.Version)
 }
 
-func longLivedDaemonCompatibilityError(err error) error {
-	return fmt.Errorf("%w\n\nThis long-running client cannot use the running daemon and will not replace it. "+
+type longLivedCompatibilityError struct{ cause error }
+
+func (e *longLivedCompatibilityError) Unwrap() error { return e.cause }
+
+func (e *longLivedCompatibilityError) Error() string {
+	return fmt.Sprintf("%v\n\nThis long-running client cannot use the running daemon and will not replace it. "+
 		"Restart this command with the current agentsview binary (`mcp`, `pg push --watch`, "+
-		"`duckdb push --watch`, or the installed push service). If the daemon still needs "+
-		"replacement, run `agentsview daemon restart` from that install", err)
+		"`clickhouse push --watch`, or the installed push service). If the daemon still needs "+
+		"replacement, run `agentsview daemon restart` from that install", e.cause)
+}
+
+func longLivedDaemonCompatibilityError(err error) error {
+	return &longLivedCompatibilityError{cause: err}
 }
 
 func shouldReplaceIncompatibleDaemonRuntime(
@@ -492,6 +569,9 @@ func guardDaemonAutoStartConfig(cfg config.Config) error {
 	effective, err := config.LoadReadOnlyAt(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("loading daemon configuration: %w", err)
+	}
+	if effective.SavedNoDaemonAutostart {
+		return errors.New("daemon autostart is disabled by no_daemon_autostart in config.toml; restart the service managing agentsview, or run `agentsview daemon start` if no service manager is in use; to start a daemon automatically, remove the setting")
 	}
 	host := strings.TrimSpace(effective.Host)
 	if host == "" || effective.RequireAuth || isLoopbackHost(host) {

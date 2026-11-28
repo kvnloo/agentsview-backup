@@ -46,6 +46,7 @@ type sessionStatsInput struct {
 	IncludeProjects       []string `query:"include_project" doc:"Restrict to these projects"`
 	ExcludeProjects       []string `query:"exclude_project" doc:"Exclude these projects"`
 	Timezone              string   `query:"timezone" doc:"IANA timezone name"`
+	OutcomesOnly          bool     `query:"outcomes_only" doc:"Compute only outcome_stats; other sections are zero-valued"`
 	IncludeGitOutcomes    bool     `query:"include_git_outcomes" doc:"Include git-derived outcome stats"`
 	IncludeGitHubOutcomes bool     `query:"include_github_outcomes" doc:"Include GitHub PR outcome stats"`
 }
@@ -110,6 +111,7 @@ func (s *Server) humaGetSessionStats(
 		IncludeProjects:        in.IncludeProjects,
 		ExcludeProjects:        in.ExcludeProjects,
 		Timezone:               in.Timezone,
+		OutcomesOnly:           in.OutcomesOnly,
 		IncludeGitOutcomes:     in.IncludeGitOutcomes,
 		IncludeGitHubOutcomes:  in.IncludeGitHubOutcomes,
 		GHToken:                githubToken,
@@ -199,6 +201,14 @@ func (s *Server) humaListAgents(
 	return &jsonOutput[agentsResponse]{Body: agentsResponse{Agents: agents}}, nil
 }
 
+func setArchiveState(ctx context.Context, database *db.DB, version *VersionInfo) (err error) {
+	if version.ArchiveOnly, err = database.IsArchiveOnly(ctx); err != nil {
+		return err
+	}
+	version.HostPathsDetached, err = database.HostPathsDetached(ctx)
+	return err
+}
+
 func (s *Server) humaGetVersion(
 	ctx context.Context,
 	_ *emptyInput,
@@ -206,9 +216,7 @@ func (s *Server) humaGetVersion(
 	version := s.version
 	version.DocbankEnabled = s.cfg.Integrations.Docbank.Enabled()
 	if database, ok := s.db.(*db.DB); ok {
-		var err error
-		version.ArchiveOnly, err = database.IsArchiveOnly(ctx)
-		if err != nil {
+		if err := setArchiveState(ctx, database, &version); err != nil {
 			return nil, serverError(err)
 		}
 	}

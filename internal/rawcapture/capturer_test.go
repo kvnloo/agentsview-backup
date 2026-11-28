@@ -158,6 +158,7 @@ func TestCapturerPersistsRootAliasesIntoFinalizedManifest(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, []string{alias}, manifest.RootAliases)
+	assert.Equal(t, 2, manifest.SchemaVersion)
 }
 
 func TestCapturerClaudeLineageParentGrowthReusesFork(t *testing.T) {

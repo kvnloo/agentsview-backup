@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Disclosure } from "@kenn-io/kit-ui";
+  import { Disclosure, overlayScrollbars } from "@kenn-io/kit-ui";
   import { m } from "../../i18n/index.js";
+  import { ui } from "../../stores/ui.svelte.js";
   import { formatTimestamp } from "../../utils/format.js";
 
   interface Props {
@@ -17,6 +18,10 @@
     task_notification: m.system_boundary_task_notification(),
     stop_hook: m.system_boundary_stop_hook(),
     peer_message: m.system_boundary_peer_message(),
+    stop_hook_summary: m.system_boundary_stop_hook_summary(),
+    hook_cancelled: m.system_boundary_hook_cancelled(),
+    hook_success: m.system_boundary_hook_success(),
+    hook_additional_context: m.system_boundary_hook_success(),
   });
 
   let label = $derived(LABELS[subtype] ?? subtype);
@@ -37,7 +42,7 @@
   <span class="label">{label}</span>
   {#if timestamp}
     <span class="timestamp">
-      &middot; {formatTimestamp(timestamp)}
+      &middot; {formatTimestamp(timestamp, ui.alwaysShowYear)}
     </span>
   {/if}
   {#if preview}
@@ -45,7 +50,7 @@
       {#snippet summary()}
         <span class="show-content">{m.system_boundary_show_content()}</span>
       {/snippet}
-      <pre>{content}</pre>
+      <pre {@attach overlayScrollbars({ axis: "x" })}>{content}</pre>
     </Disclosure>
   {/if}
 </div>

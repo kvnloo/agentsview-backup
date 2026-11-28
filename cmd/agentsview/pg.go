@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
@@ -35,6 +36,9 @@ func (pgReplica) serveOptions(
 			"pg serve store is %T, not *postgres.Store", store,
 		)
 	}
+	if err := pgStore.ConfigureUsageCache(ctx, appCfg.DataDir, target.URL, target.Schema); err != nil {
+		log.Printf("pg serve: Usage cache unavailable, using direct reads: %v", err)
+	}
 	pool := pgStore.DB()
 	if pool == nil {
 		return nil, nil, db.ErrReadOnly
@@ -61,7 +65,9 @@ func (pgReplica) serveOptions(
 		opts = append(opts, server.WithFriction(frictionRunner, frictionExcl))
 	}
 	opts = append(opts, pgKataConn(appCfg))
+	stopFrustrationFill := pgStore.StartFrustrationFill(ctx)
 	closeAll := func() error {
+		stopFrustrationFill()
 		waitFriction()
 		if closeRawSync != nil {
 			return closeRawSync()

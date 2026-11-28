@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- non-Claude). Read by the incremental parser to skip fork
     -- detection on linear-bound transcripts. Like next_ordinal and
     -- last_entry_uuid, this is machine-local parse state deliberately
-    -- not mirrored to PostgreSQL or DuckDB: parsers never run against
+    -- not pushed to PostgreSQL or ClickHouse: parsers never run against
     -- those read-side stores, and any copy that drops it degrades to
     -- the conservative NULL verdict (full parse re-derives it).
     claude_linear_parse INTEGER,
@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_session_id TEXT,
     parser_parent_session_id TEXT,
     parser_relationship_type TEXT,
+    -- 1 when the parser marked the session subagent only because it is a
+    -- parentless headless run, not because of an explicit child marker.
+    relationship_inferred INTEGER NOT NULL DEFAULT 0,
+    -- 1 once a spawn edge or launcher link has given the session a parent.
+    -- It survives the deletion of that parent.
+    spawn_linked INTEGER NOT NULL DEFAULT 0,
     relationship_type TEXT NOT NULL DEFAULT '',
     total_output_tokens INTEGER NOT NULL DEFAULT 0,
     peak_context_tokens INTEGER NOT NULL DEFAULT 0,
@@ -73,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     git_branch TEXT NOT NULL DEFAULT '',
     -- JSON array of parser-derived pull request links; '' when none.
     pr_links TEXT NOT NULL DEFAULT '',
+    structured_pr_links TEXT NOT NULL DEFAULT '',
     source_session_id TEXT NOT NULL DEFAULT '',
     source_version TEXT NOT NULL DEFAULT '',
     group_key TEXT NOT NULL DEFAULT '',
@@ -83,7 +90,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- last write to this row went through the incremental-append path
     -- rather than a full re-normalization. Consumed only by parse-diff
     -- to suppress benign incremental-vs-full skew; deliberately not
-    -- mirrored to PG/DuckDB.
+    -- pushed to replicas.
     last_write_incremental INTEGER NOT NULL DEFAULT 0,
     deleted_at  TEXT,
     -- Before revert pages had separate IDs, trash covered the whole thread.
@@ -133,6 +140,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content        TEXT NOT NULL,
     thinking_text  TEXT NOT NULL DEFAULT '',
     dialogue_text  TEXT,
+    dialogue_is_content INTEGER NOT NULL DEFAULT 0,
     timestamp      TEXT,
     has_thinking   INTEGER NOT NULL DEFAULT 0,
     has_tool_use   INTEGER NOT NULL DEFAULT 0,
@@ -143,6 +151,8 @@ CREATE TABLE IF NOT EXISTS messages (
     token_usage TEXT NOT NULL DEFAULT '',
     context_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    usage_output_tokens INTEGER NOT NULL DEFAULT 0,
+    usage_web_search_requests INTEGER NOT NULL DEFAULT 0,
     provider_id TEXT NOT NULL DEFAULT '',
     has_context_tokens INTEGER NOT NULL DEFAULT 0,
     has_output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -290,7 +300,10 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cost_status TEXT NOT NULL DEFAULT '',
     cost_source TEXT NOT NULL DEFAULT '',
     occurred_at TEXT,
-    dedup_key TEXT NOT NULL DEFAULT ''
+    dedup_key TEXT NOT NULL DEFAULT '',
+    -- occurred_at as UTC Unix microseconds, NULL when blank or unparseable.
+    -- Its indexes are created after archives that predate it gain it.
+    occurred_at_us INTEGER
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_dedup
@@ -298,8 +311,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_dedup
     WHERE dedup_key != '';
 CREATE INDEX IF NOT EXISTS idx_usage_events_session
     ON usage_events(session_id);
-CREATE INDEX IF NOT EXISTS idx_usage_events_occurred
-    ON usage_events(occurred_at);
 
 -- Per-session plan usage and live-capture coverage. Codex cloud reports
 -- usage as shares of plan limits and credits, not tokens, so these never
@@ -324,6 +335,19 @@ CREATE TABLE IF NOT EXISTS session_plan_usage (
     uncaptured_turns INTEGER NOT NULL DEFAULT 0
 );
 
+-- A usage total the agent recorded for a whole session, such as Claude
+-- Code's cost-state. It overlaps the session's usage rows, and with
+-- subagent_scope 'included' its subagents' rows, so usage queries never read
+-- it; session usage shows it next to AgentsView's totals.
+CREATE TABLE IF NOT EXISTS session_usage_totals (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    subagent_scope TEXT NOT NULL DEFAULT '',
+    cost_microdollars INTEGER,
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    models_json TEXT NOT NULL DEFAULT '[]'
+);
+
 CREATE TABLE IF NOT EXISTS cursor_usage_events (
     id INTEGER PRIMARY KEY,
     agent TEXT NOT NULL DEFAULT 'cursor',
@@ -338,6 +362,9 @@ CREATE TABLE IF NOT EXISTS cursor_usage_events (
     cursor_token_fee_microdollars INTEGER NOT NULL DEFAULT 0,
     user_id TEXT NOT NULL DEFAULT '',
     user_email TEXT NOT NULL DEFAULT '',
+    account_user_id TEXT NOT NULL DEFAULT '',
+    account_polled_at TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL DEFAULT '',
     is_headless INTEGER NOT NULL DEFAULT 0,
     dedup_key TEXT NOT NULL DEFAULT ''
 );
@@ -349,6 +376,14 @@ CREATE INDEX IF NOT EXISTS idx_cursor_usage_events_occurred
     ON cursor_usage_events(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_cursor_usage_events_model
     ON cursor_usage_events(model);
+
+CREATE TABLE IF NOT EXISTS cursor_account_polls (
+    account_user_id TEXT NOT NULL,
+    hour_start INTEGER NOT NULL,
+    polled_at TEXT NOT NULL,
+    PRIMARY KEY (account_user_id, hour_start)
+);
+CREATE INDEX IF NOT EXISTS idx_cursor_account_polls_hour ON cursor_account_polls(hour_start);
 
 -- Tool calls table
 CREATE TABLE IF NOT EXISTS tool_calls (
@@ -1035,7 +1070,7 @@ DROP TRIGGER IF EXISTS trg_session_project_identity_snapshots_revision_delete;
 CREATE TRIGGER IF NOT EXISTS trg_project_identity_observations_revision_insert
 AFTER INSERT ON project_identity_observations BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO project_identity_observation_changes (
         project, machine, root_path, git_remote, revision, deleted
@@ -1050,7 +1085,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_project_identity_observations_revision_update
 AFTER UPDATE ON project_identity_observations BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO project_identity_observation_changes (
         project, machine, root_path, git_remote, revision, deleted
@@ -1073,7 +1108,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_project_identity_observations_revision_delete
 AFTER DELETE ON project_identity_observations BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO project_identity_observation_changes (
         project, machine, root_path, git_remote, revision, deleted
@@ -1088,7 +1123,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_session_project_identity_snapshots_revision_insert
 AFTER INSERT ON session_project_identity_snapshots BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO session_project_identity_snapshot_changes (
         session_id, project, revision, deleted
@@ -1103,7 +1138,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_session_project_identity_snapshots_revision_update
 AFTER UPDATE ON session_project_identity_snapshots BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO session_project_identity_snapshot_changes (
         session_id, project, revision, deleted
@@ -1126,7 +1161,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_session_project_identity_snapshots_revision_delete
 AFTER DELETE ON session_project_identity_snapshots BEGIN
     INSERT INTO archive_metadata (key, value) VALUES ('project_identity_publication_revision', '1')
-    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO session_project_identity_snapshot_changes (
         session_id, project, revision, deleted
@@ -1187,7 +1222,7 @@ BEGIN
     INSERT INTO archive_metadata (key, value)
         VALUES ('session_deletion_publication_revision', '1')
     ON CONFLICT(key) DO UPDATE SET
-        value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+        value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO session_deletion_changes (session_id, project, revision, deleted)
         SELECT OLD.id, OLD.project,
@@ -1205,7 +1240,7 @@ BEGIN
     INSERT INTO archive_metadata (key, value)
         VALUES ('session_deletion_publication_revision', '1')
     ON CONFLICT(key) DO UPDATE SET
-        value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+        value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO session_deletion_changes (session_id, project, revision, deleted)
         SELECT NEW.id, NEW.project,
@@ -1240,7 +1275,7 @@ BEGIN
     INSERT INTO archive_metadata (key, value)
     VALUES ('worktree_mapping_publication_revision', '1')
     ON CONFLICT(key) DO UPDATE SET
-        value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+        value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO worktree_project_mapping_changes
         (machine, path_prefix, revision, deleted)
@@ -1257,7 +1292,7 @@ BEGIN
     INSERT INTO archive_metadata (key, value)
     VALUES ('worktree_mapping_publication_revision', '1')
     ON CONFLICT(key) DO UPDATE SET
-        value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+        value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO worktree_project_mapping_changes
         (machine, path_prefix, revision, deleted)
@@ -1281,7 +1316,7 @@ BEGIN
     INSERT INTO archive_metadata (key, value)
     VALUES ('worktree_mapping_publication_revision', '1')
     ON CONFLICT(key) DO UPDATE SET
-        value = CAST(CAST(value AS INTEGER) + 1 AS TEXT),
+        value = CAST(value AS INTEGER) + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now');
     INSERT INTO worktree_project_mapping_changes
         (machine, path_prefix, revision, deleted)
@@ -1350,6 +1385,13 @@ CREATE TABLE IF NOT EXISTS genai_pricing (
         DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- Values the price refresh keeps between runs, such as the embedded catalog
+-- version and the model patterns OpenRouter supplied.
+CREATE TABLE IF NOT EXISTS pricing_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+
 -- Git aggregation TTL cache: memoizes `git log --numstat` and
 -- `gh pr list` results per (repo, author, window) tuple so
 -- repeated `agentsview stats` invocations don't re-shell out.
@@ -1413,6 +1455,15 @@ CREATE TABLE IF NOT EXISTS friction_findings (
 
 CREATE INDEX IF NOT EXISTS idx_friction_findings_session
     ON friction_findings(session_id);
+
+CREATE TABLE IF NOT EXISTS diagnostic_events (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    accepted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_events_occurred ON diagnostic_events (occurred_at);
 
 -- Friction Log review state is built independently by each store.
 -- One digest is kept for each completed local date.
@@ -1590,7 +1641,7 @@ CREATE TABLE IF NOT EXISTS artifact_imported_sessions (
 -- order. Provider call IDs are not unique, so the natural stored coordinates
 -- (message ordinal, call index) are the authoritative key. A late result
 -- update reads only this table (O(distinct agents)) instead of rescanning the
--- call's full event history. Never mirrored to PostgreSQL or DuckDB.
+-- call's full event history. Never pushed to replicas.
 CREATE TABLE IF NOT EXISTS tool_call_occurrence_agent_state (
     session_id         TEXT NOT NULL,
     message_ordinal    INTEGER NOT NULL,
@@ -1603,7 +1654,7 @@ CREATE TABLE IF NOT EXISTS tool_call_occurrence_agent_state (
 );
 
 -- Machine-local parse checkpoints. SQLite-only, never mirrored to
--- PostgreSQL or DuckDB: parsers never run against those read-side stores,
+-- replicas: parsers never run against those read-side stores,
 -- and a copy that drops this table degrades to the conservative no-checkpoint
 -- behavior (full parse / prefix rescan), never to a wrong resume.
 CREATE TABLE IF NOT EXISTS parser_checkpoints (
@@ -1633,7 +1684,7 @@ CREATE TABLE IF NOT EXISTS parser_checkpoint_blobs (
 
 -- Compact per-session signal/secret maintenance state. SQLite-only: the
 -- state is machine-local sync bookkeeping and is never mirrored to
--- PostgreSQL or DuckDB. The state row carries a verification token
+-- replicas. The state row carries a verification token
 -- (transcript revision + signal version); a row whose token disagrees with
 -- the stored session must never be folded into an incremental delta.
 CREATE TABLE IF NOT EXISTS session_signal_state (
@@ -1642,6 +1693,14 @@ CREATE TABLE IF NOT EXISTS session_signal_state (
     transcript_revision TEXT NOT NULL,
     signal_version      INTEGER NOT NULL,
     updated_at          TEXT NOT NULL
+);
+
+-- SQLite-only derived counts; these rows are never mirrored.
+CREATE TABLE IF NOT EXISTS session_frustration_markers (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    transcript_key TEXT NOT NULL,
+    marker_version INTEGER NOT NULL,
+    count INTEGER NOT NULL
 );
 
 -- SQLite-only parser-proven conversation projection and compact latest changes.
@@ -1670,6 +1729,13 @@ CREATE TABLE IF NOT EXISTS conversation_session_changes (
     gap TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_conversation_session_changes_revision ON conversation_session_changes(revision);
+-- The tool revision at which each session's tool calls last changed.
+-- The summary itself is computed from tool_calls when it is exported.
+CREATE TABLE IF NOT EXISTS conversation_tool_changes (
+    session_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_tool_changes_revision ON conversation_tool_changes(revision);
 
 -- Durable local raw archive identity, inventory and accepted generations.
 CREATE TABLE IF NOT EXISTS raw_archive_roots (
@@ -1783,3 +1849,45 @@ CREATE TABLE IF NOT EXISTS codex_fork_state (
  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
  state_json TEXT NOT NULL
 );
+
+-- The Codex cloud account key of a chat imported from another computer's
+-- artifacts. Import clears the source path, which names the key for chats
+-- fetched on this computer, so reporting exports read it here instead.
+CREATE TABLE IF NOT EXISTS codex_cloud_accounts (
+ session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+ account_key TEXT NOT NULL
+);
+
+-- OCR text is shared by all occurrences of the same image and processor.
+CREATE TABLE IF NOT EXISTS image_text_cache (
+    id INTEGER PRIMARY KEY,
+    image_hash TEXT NOT NULL,
+    processor TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    succeeded INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE (image_hash, processor)
+);
+
+CREATE TABLE IF NOT EXISTS image_text_occurrences (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    -- Source rows can be replaced before the session refreshes this projection.
+    call_id INTEGER,
+    event_id INTEGER,
+    image_index INTEGER NOT NULL,
+    image_hash TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_image_text_occurrences_call ON image_text_occurrences(call_id, image_index) WHERE call_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_image_text_occurrences_event ON image_text_occurrences(event_id, image_index) WHERE event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_image_text_occurrences_session ON image_text_occurrences(session_id);
+CREATE INDEX IF NOT EXISTS idx_image_text_occurrences_hash ON image_text_occurrences(image_hash);
+
+CREATE TRIGGER IF NOT EXISTS image_text_session_delete BEFORE DELETE ON sessions BEGIN
+    DELETE FROM image_text_cache WHERE image_hash IN (SELECT image_hash FROM image_text_occurrences WHERE session_id=old.id)
+    AND NOT EXISTS (SELECT 1 FROM image_text_occurrences o WHERE o.image_hash=image_text_cache.image_hash AND o.session_id<>old.id);
+END;

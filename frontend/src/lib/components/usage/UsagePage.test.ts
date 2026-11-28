@@ -5,6 +5,7 @@ import { sessions } from "../../stores/sessions.svelte.js";
 import { usage } from "../../stores/usage.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { sync } from "../../stores/sync.svelte.js";
+import { events } from "../../stores/events.svelte.js";
 import { yokedDates } from "../../stores/yokedDates.svelte.js";
 import { testMoney } from "../../test/money.js";
 import type { UsageSummaryResponse } from "../../api/generated/index";
@@ -131,6 +132,8 @@ afterEach(() => {
   usage.attributionSummary = null;
   usage.summary = null;
   usage.referenceSummary = null;
+  usage.lastUpdatedAt = null;
+  usage.hasNewData = false;
   usage.topSessions = null;
   usage.errors.summary = null;
   usage.errors.topSessions = null;
@@ -159,6 +162,22 @@ afterEach(() => {
 });
 
 describe("UsagePage refresh behavior", () => {
+  it.each(["sessions", "sync"] as const)("refreshes filter choices on %s events", async (scope) => {
+    const refresh = vi.spyOn(sessions, "refreshFilterOptions").mockResolvedValue();
+    const stats = vi.spyOn(sync, "loadStats").mockResolvedValue();
+    vi.spyOn(usage, "fetchAll").mockResolvedValue();
+    const subscription = vi.spyOn(events, "subscribe").mockReturnValue(() => {});
+    router.route = "usage";
+    component = mount(UsagePage, { target: document.body });
+    await flushEffects();
+    refresh.mockClear();
+    stats.mockClear();
+
+    subscription.mock.calls.at(-1)![0]({ scope });
+    expect(refresh).toHaveBeenCalled();
+    expect(stats).not.toHaveBeenCalled();
+  });
+
   function visibility() {
     let hidden = false;
     vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
@@ -171,6 +190,39 @@ describe("UsagePage refresh behavior", () => {
 
   function usageReads() {
     vi.spyOn(sessions, "loadAgents").mockResolvedValue();
+    const side = {
+      totalCost: testMoney(0),
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      totalTokens: 0,
+      sessionCount: 0,
+    };
+    vi.spyOn(UsageService, "getApiV1UsagePairwiseComparison").mockResolvedValue({
+      left: side,
+      right: side,
+      deltas: {
+        totalCostDelta: testMoney(0),
+        totalCostDeltaRatio: null,
+        inputTokensDelta: 0,
+        inputTokensDeltaRatio: null,
+        outputTokensDelta: 0,
+        outputTokensDeltaRatio: null,
+        cacheCreationDelta: 0,
+        cacheCreationDeltaRatio: null,
+        cacheReadDelta: 0,
+        cacheReadDeltaRatio: null,
+        totalTokensDelta: 0,
+        totalTokensDeltaRatio: null,
+        sessionCountDelta: 0,
+        sessionCountDeltaRatio: null,
+        costPerSessionDelta: null,
+        costPerSessionRatio: null,
+        tokensPerSessionDelta: null,
+        tokensPerSessionRatio: null,
+      },
+    });
     vi.spyOn(UsageService, "getApiV1UsageTopSessions").mockResolvedValue([]);
     vi.spyOn(UsageService, "getApiV1UsageComparison").mockResolvedValue({
       priorFrom: "2024-05-01",
@@ -181,6 +233,103 @@ describe("UsagePage refresh behavior", () => {
     router.route = "usage";
     return vi.spyOn(UsageService, "getApiV1UsageSummary");
   }
+
+  async function mountLiveUsage() {
+    vi.useFakeTimers();
+    visibility();
+    const subscription = vi.spyOn(events, "subscribe");
+    const requests = usageReads().mockResolvedValue(usageSummaryWithUnsupported());
+    component = mount(UsagePage, { target: document.body });
+    await flushEffects();
+    await vi.advanceTimersByTimeAsync(0);
+    return { requests, emit: subscription.mock.calls.at(-1)![0] };
+  }
+
+  it("keeps fixed event deadlines and queues polling during long reads", async () => {
+    const { requests, emit } = await mountLiveUsage();
+    const firstUpdatedAt = usage.lastUpdatedAt;
+    const firstQuerySteps = usage.lastQuerySteps;
+    const next = Promise.withResolvers<UsageSummaryResponse>();
+    requests.mockReturnValueOnce(next.promise);
+    for (let i = 0; i < 6; i++) {
+      emit({ scope: "sync" });
+      await flushEffects();
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(requests).toHaveBeenCalledTimes(2);
+    const signal = requests.mock.calls[1]![1]!.signal;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(signal?.aborted).toBe(false);
+    const following = Promise.withResolvers<UsageSummaryResponse>();
+    requests.mockReturnValueOnce(following.promise);
+    next.resolve(tenModelUsageSummary());
+    await vi.advanceTimersByTimeAsync(0);
+    await flushEffects();
+    expect(usage.summary?.totals.inputTokens).toBe(100);
+    expect(usage.lastUpdatedAt).toBeGreaterThan(firstUpdatedAt!);
+    expect(usage.lastQuerySteps).not.toEqual(firstQuerySteps);
+    expect(requests).toHaveBeenCalledTimes(3);
+    following.resolve(tenModelUsageSummary());
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an in-flight usage read when an event reloads an unchanged machine", async () => {
+    const catalog = {
+      machines: ["id-a"],
+      resolved_machines: ["id-a"],
+      machine_labels: {},
+      machine_aliases: {},
+    };
+    const machines = vi.spyOn(MetadataService, "getApiV1Machines").mockResolvedValue(catalog);
+    const savedFilters = sessions.filters;
+    try {
+      router.params = { machine: "id-a" };
+      sessions.initFromParams(router.params);
+      await sessions.loadMachines();
+      const { requests, emit } = await mountLiveUsage();
+      const pending = Promise.withResolvers<UsageSummaryResponse>();
+      requests.mockReturnValueOnce(pending.promise);
+      document.querySelector<HTMLButtonElement>('button[aria-label="Refresh usage data"]')!.click();
+      await flushEffects();
+      expect(requests).toHaveBeenCalledTimes(2);
+      const signal = requests.mock.calls[1]![1]!.signal;
+      const metadata = Promise.withResolvers<typeof catalog>();
+      machines.mockReturnValueOnce(metadata.promise);
+      emit({ scope: "sessions" });
+      await flushEffects();
+      metadata.resolve(catalog);
+      await flushEffects();
+      expect(signal?.aborted).toBe(false);
+      expect(requests).toHaveBeenCalledTimes(2);
+      sessions.filters.agent = "codex";
+      await flushEffects();
+      expect(requests).toHaveBeenCalledTimes(3);
+      pending.resolve(usageSummaryWithUnsupported());
+    } finally {
+      sessions.filters = savedFilters;
+    }
+  });
+
+  it("starts a refresh immediately when the button is clicked", async () => {
+    const { requests } = await mountLiveUsage();
+    await vi.advanceTimersByTimeAsync(30_000);
+    document.querySelector<HTMLButtonElement>('button[aria-label="Refresh usage data"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels queued live refreshes on teardown", async () => {
+    const { requests, emit } = await mountLiveUsage();
+    emit({ scope: "sync" });
+    await flushEffects();
+    await unmount(component!);
+    component = undefined;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toHaveBeenCalledTimes(1);
+  });
 
   it("aborts hidden reads and resumes once on return", async () => {
     const setHidden = visibility();
@@ -203,9 +352,10 @@ describe("UsagePage refresh behavior", () => {
     await flushEffects();
   });
 
-  it("coalesces overdue refreshes and stops on teardown", async () => {
+  it("refreshes when returning to a visible tab", async () => {
     vi.useFakeTimers();
     const setHidden = visibility();
+    const subscription = vi.spyOn(events, "subscribe");
     const requests = usageReads().mockResolvedValue(usageSummaryWithUnsupported());
     component = mount(UsagePage, { target: document.body });
     await flushEffects();
@@ -215,19 +365,17 @@ describe("UsagePage refresh behavior", () => {
     await setHidden(true);
     await vi.advanceTimersByTimeAsync(60_000);
     await setHidden(false);
-    expect(requests).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveBeenCalledTimes(2);
+    const emit = subscription.mock.calls.at(-1)![0];
+    emit({ scope: "sync" });
+    await flushEffects();
     await setHidden(true);
     await vi.advanceTimersByTimeAsync(600_000);
-    expect(requests).toHaveBeenCalledTimes(1);
-    await setHidden(false);
     expect(requests).toHaveBeenCalledTimes(2);
-    await setHidden(true);
-    await vi.advanceTimersByTimeAsync(600_000);
-    await unmount(component);
-    component = undefined;
     await setHidden(false);
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(requests).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveBeenCalledTimes(3);
   });
 
   it.each(["visible", "hidden", "returning"])("hydrates machines while %s", async (state) => {
@@ -549,7 +697,7 @@ describe("UsagePage refresh behavior", () => {
     expect(usage.excludedProjects).toBe("");
   });
 
-  it("hydrates token mode from the canonical URL before fetching", async () => {
+  it("hydrates token mode from the URL", async () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -561,9 +709,14 @@ describe("UsagePage refresh behavior", () => {
     const fetchAll = vi.spyOn(usage, "fetchAll").mockResolvedValue();
     vi.spyOn(sessions, "loadAgents").mockResolvedValue();
     router.route = "usage";
-    router.params = { view: "tokens", project: "demo" };
+    router.params = { project: "demo" };
+    usage.summary = usageSummaryWithUnsupported();
 
     component = mount(UsagePage, { target: document.body });
+    await flushEffects();
+
+    expect(usage.mode).toBe("cost");
+    router.params = { view: "tokens", project: "demo" };
     await flushEffects();
 
     expect(usage.mode).toBe("token");
@@ -833,8 +986,8 @@ describe("UsagePage refresh behavior", () => {
     settings.chartPalette = "matplotlib";
     await tick();
 
-    expect(firstMark()?.getAttribute("fill")).toBe("#1f77b4");
-    expect(firstDot()?.style.background).toBe("rgb(31, 119, 180)");
+    expect(firstMark()?.getAttribute("fill")).toBe("#3977a7");
+    expect(firstDot()?.style.background).toBe("rgb(57, 119, 167)");
   });
 
   it("loads agent metadata on mount for the Agent dropdown", async () => {

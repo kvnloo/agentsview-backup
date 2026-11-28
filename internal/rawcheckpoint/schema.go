@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 12
+const schemaVersion = 11
 
 func (s *Store) init(ctx context.Context) error {
 	var version int
@@ -104,13 +104,6 @@ func (s *Store) init(ctx context.Context) error {
 		for _, statement := range versionElevenMigrationStatements {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("rawcheckpoint: migrate schema to version 11: %w", err)
-			}
-		}
-	}
-	if version < 12 {
-		for _, statement := range versionTwelveMigrationStatements {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("rawcheckpoint: migrate schema to version 12: %w", err)
 			}
 		}
 	}
@@ -385,10 +378,4 @@ var versionTenMigrationStatements = []string{
 var versionElevenMigrationStatements = []string{
 	`ALTER TABLE outbox_generations
 		ADD COLUMN root_aliases_json TEXT NOT NULL DEFAULT '[]'`,
-}
-
-var versionTwelveMigrationStatements = []string{
-	`ALTER TABLE outbox_generations
-		ADD COLUMN manifest_schema_version INTEGER NOT NULL DEFAULT 2`,
-	`UPDATE outbox_generations SET manifest_schema_version = 1`,
 }

@@ -35,6 +35,16 @@ async function installMessages(
 ) {
   const control = { failTail: options.failTail ?? false };
   const hidden = options.hidden ?? ["thinking", "code", "system"];
+  if (options.failTail) {
+    // This fixture owns history recovery. A late live-stream readiness event
+    // can start a background reload that removes the manual retry button.
+    // Keep stream requests in the page where Playwright can intercept them.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "SharedWorker", { value: undefined });
+    });
+    // HTTP 204 ends an event stream without reconnecting.
+    await page.route("**/api/v1/events*", (route) => route.fulfill({ status: 204 }));
+  }
   await page.addInitScript(
     ({ filters }) => {
       localStorage.setItem("agentsview-block-filters", filters);
@@ -82,15 +92,13 @@ async function find(page: Page) {
 }
 
 async function toggleBlockFilter(page: Page, label: string) {
-  const toggle = page.getByRole("button", { name: "Filter block types" });
-  await toggle.click();
-  await expect(page.locator(".block-filter-dropdown")).toHaveCount(1);
-  await page
-    .locator(".block-filter-item")
-    .filter({ has: page.locator(".block-filter-label", { hasText: label }) })
-    .click();
-  if (await page.locator(".block-filter-dropdown").count()) await toggle.click();
-  await expect(page.locator(".block-filter-dropdown")).toHaveCount(0);
+  const view = page.locator(".view-trigger");
+  await view.click();
+  const menu = page.getByRole("menu", { name: "Transcript view" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitemcheckbox", { name: label, exact: true }).click();
+  await view.click();
+  await expect(menu).toHaveCount(0);
 }
 
 test.describe("session find audit regressions", () => {

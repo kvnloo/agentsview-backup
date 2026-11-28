@@ -34,6 +34,14 @@ const (
 	maxSourceKeyBytes           = 4096
 )
 
+// ManifestVersionForAliases selects the oldest wire format that carries the aliases.
+func ManifestVersionForAliases(aliases []string) int {
+	if len(aliases) == 0 {
+		return legacyManifestSchemaVersion
+	}
+	return ManifestSchemaVersion
+}
+
 // AuthIdentity is the tenant and device identity supplied by authentication.
 type AuthIdentity struct {
 	TenantID string

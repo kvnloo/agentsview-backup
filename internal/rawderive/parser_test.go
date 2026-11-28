@@ -1433,7 +1433,7 @@ func parserTestManifest(
 	identity, err := rawsync.NewAuthIdentity("tenant-a", "device-a")
 	require.NoError(t, err)
 	manifest, err := rawsync.ValidateAndCanonicalize(identity, rawsync.Manifest{
-		SchemaVersion:    rawsync.ManifestSchemaVersion,
+		SchemaVersion:    rawsync.ManifestVersionForAliases(aliases),
 		Provider:         provider,
 		ConfiguredRootID: "root-a",
 		SourceKey:        sourceKey,

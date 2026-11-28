@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Store) SessionCommitLinks(ctx context.Context, id string) (*db.SessionCommitList, error) {
-	out, err := readbase.SessionCommitLinks(ctx, s.pg, db.PostgresQueryDialect(), id)
+	out, err := readbase.SessionCommitLinks(ctx, s.pg, db.PostgresQueryDialect(), true, id)
 	if isUndefinedTable(err) {
 		return nil, db.ErrCommitLinksUnavailable
 	}
@@ -17,14 +17,14 @@ func (s *Store) SessionCommitLinks(ctx context.Context, id string) (*db.SessionC
 }
 
 func (s *Store) CommitSessionLinks(ctx context.Context, shas []string) (*db.CommitSessionList, error) {
-	out, err := readbase.CommitSessionLinks(ctx, s.pg, db.PostgresQueryDialect(), shas)
+	out, err := readbase.CommitSessionLinks(ctx, s.pg, db.PostgresQueryDialect(), true, shas)
 	if isUndefinedTable(err) {
 		return nil, db.ErrCommitLinksUnavailable
 	}
 	return out, err
 }
 
-func insertCommitLinks(ctx context.Context, exec *sql.Tx, rows []db.CommitLinkRow, retained bool) error {
+func insertCommitLinks(ctx context.Context, exec pgSessionExecer, rows []db.CommitLinkRow, retained bool) error {
 	for _, r := range rows {
 		l := newPublishedCommitLink(r, retained)
 		if _, err := exec.ExecContext(ctx, `INSERT INTO commit_links (session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,turn_ordinal,turn_text,project,retained) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, l.sessionID, l.sha, l.branch, l.subject, l.repository, l.messageOrdinal, l.callIndex, l.toolUseID, l.committedAt, l.turnOrdinal, l.turnText, l.project, l.retained); err != nil {
@@ -42,17 +42,28 @@ func (s *Sync) pushCommitLinks(ctx context.Context, tx *sql.Tx, id string) (bool
 	if err != nil {
 		return false, err
 	}
-	published, err := publishedCommitLinks(ctx, tx, id)
+	published, err := publishedCommitLinks(ctx, tx, []string{id})
 	if err != nil {
 		return false, err
 	}
-	if len(published) == len(rows) && containsCommitLinks(published, rows) {
+	if commitLinksMatch(published[id], rows) {
 		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM commit_links WHERE session_id=$1", id); err != nil {
-		return false, err
+	return true, writeCommitLinks(ctx, tx, id, rows)
+}
+
+// commitLinksMatch reports whether the published links are exactly the
+// archive's rows.
+func commitLinksMatch(published map[publishedCommitLink]struct{}, rows []db.CommitLinkRow) bool {
+	return len(published) == len(rows) && containsCommitLinks(published, rows)
+}
+
+// writeCommitLinks replaces a session's published links with the archive's.
+func writeCommitLinks(ctx context.Context, exec pgSessionExecer, id string, rows []db.CommitLinkRow) error {
+	if _, err := exec.ExecContext(ctx, "DELETE FROM commit_links WHERE session_id=$1", id); err != nil {
+		return err
 	}
-	return true, insertCommitLinks(ctx, tx, rows, false)
+	return insertCommitLinks(ctx, exec, rows, false)
 }
 
 // publishedCommitLink holds every column insertCommitLinks writes.
@@ -80,19 +91,24 @@ func newPublishedCommitLink(r db.CommitLinkRow, retained bool) publishedCommitLi
 	return link
 }
 
-func publishedCommitLinks(ctx context.Context, tx *sql.Tx, id string) (map[publishedCommitLink]struct{}, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,turn_ordinal,turn_text,project,retained FROM commit_links WHERE session_id=$1`, id)
+// publishedCommitLinks reads the published links of each session in ids,
+// keyed by session ID.
+func publishedCommitLinks(ctx context.Context, tx pgSessionQueryer, ids []string) (map[string]map[publishedCommitLink]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,turn_ordinal,turn_text,project,retained FROM commit_links WHERE session_id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	published := map[publishedCommitLink]struct{}{}
+	published := map[string]map[publishedCommitLink]struct{}{}
 	for rows.Next() {
 		var l publishedCommitLink
 		if err := rows.Scan(&l.sessionID, &l.sha, &l.branch, &l.subject, &l.repository, &l.messageOrdinal, &l.callIndex, &l.toolUseID, &l.committedAt, &l.turnOrdinal, &l.turnText, &l.project, &l.retained); err != nil {
 			return nil, err
 		}
-		published[l] = struct{}{}
+		if published[l.sessionID] == nil {
+			published[l.sessionID] = map[publishedCommitLink]struct{}{}
+		}
+		published[l.sessionID][l] = struct{}{}
 	}
 	return published, rows.Err()
 }
@@ -109,7 +125,7 @@ func containsCommitLinks(published map[publishedCommitLink]struct{}, rows []db.C
 }
 
 func (s *Sync) replaceRetainedCommitLinks(ctx context.Context) error {
-	ids, rows, err := readbase.RetainedCommitLinks(ctx, s.local, s.pg, db.PostgresQueryDialect(), s.projects, s.excludeProjects)
+	rows, err := readbase.ScopedRetainedCommitLinks(ctx, s.local, s.projects, s.excludeProjects)
 	if err != nil {
 		return err
 	}
@@ -118,16 +134,14 @@ func (s *Sync) replaceRetainedCommitLinks(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM commit_links WHERE session_id=$1", id); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM retained_commit_links WHERE source_archive_id=$1", s.archiveID); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		l := newPublishedCommitLink(r, true)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO retained_commit_links (source_archive_id,session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, s.archiveID, l.sessionID, l.sha, l.branch, l.subject, l.repository, l.messageOrdinal, l.callIndex, l.toolUseID, l.committedAt); err != nil {
 			return err
 		}
-	}
-	if err := insertCommitLinks(ctx, tx, rows, true); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM commit_links WHERE NOT retained AND session_id NOT IN (SELECT id FROM sessions)`); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

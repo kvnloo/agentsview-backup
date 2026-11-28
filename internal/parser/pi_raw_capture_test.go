@@ -52,7 +52,9 @@ func TestPiRawCaptureFamily(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, canonicalRoot, plan.CaptureRoot)
 			if canonicalRoot != filepath.Clean(root) {
-				assert.Equal(t, []string{canonicalRoot}, plan.RootAliases)
+				resolvedRoot, err := filepath.EvalSymlinks(canonicalRoot)
+				require.NoError(t, err)
+				assert.Contains(t, plan.RootAliases, resolvedRoot)
 			} else {
 				assert.Empty(t, plan.RootAliases)
 			}
@@ -168,8 +170,11 @@ func TestPiRawCaptureParentBoundary(t *testing.T) {
 			sources, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{Path: child})
 			require.NoError(t, err)
 			require.Len(t, sources, 1)
-			_, _, err = ResolveRawCapturePlan(t.Context(), provider, sources[0])
-			assert.Error(t, err)
+			plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, sources[0])
+			require.NoError(t, err)
+			require.True(t, supported)
+			require.Len(t, plan.Entries, 1)
+			assert.Equal(t, "child.jsonl", plan.Entries[0].Path)
 		})
 	}
 }
@@ -304,7 +309,7 @@ func TestPiRawCaptureCancelledEmptyRoots(t *testing.T) {
 	assert.False(t, discovery.Complete)
 }
 
-func TestPiRawCaptureRejectsAmbiguousPrimarySuffix(t *testing.T) {
+func TestPiRawCaptureOmitsAmbiguousPrimarySuffix(t *testing.T) {
 	for _, agent := range []AgentType{AgentPi, AgentPrimeAgent} {
 		t.Run(string(agent), func(t *testing.T) {
 			root := t.TempDir()
@@ -321,8 +326,11 @@ func TestPiRawCaptureRejectsAmbiguousPrimarySuffix(t *testing.T) {
 			sources, err := RawCaptureSourcesForChangedPath(t.Context(), provider, ChangedPathRequest{Path: child})
 			require.NoError(t, err)
 			require.Len(t, sources, 1)
-			_, _, err = ResolveRawCapturePlan(t.Context(), provider, sources[0])
-			assert.ErrorContains(t, err, "ambiguous primary")
+			plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, sources[0])
+			require.NoError(t, err)
+			require.True(t, supported)
+			require.Len(t, plan.Entries, 1)
+			assert.Equal(t, filepath.ToSlash(strings.TrimPrefix(child, root+string(filepath.Separator))), plan.Entries[0].Path)
 		})
 	}
 }
@@ -443,7 +451,9 @@ func TestOMPRawCaptureDeduplicatesCaseAliasAcrossConfiguredRootSymlink(t *testin
 	plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, sources[0])
 	require.NoError(t, err)
 	require.True(t, supported)
-	assert.Equal(t, []string{canonicalRoot}, plan.RootAliases)
+	resolvedRoot, err := filepath.EvalSymlinks(canonicalRoot)
+	require.NoError(t, err)
+	assert.Contains(t, plan.RootAliases, resolvedRoot)
 	var paths []string
 	for _, entry := range plan.Entries {
 		paths = append(paths, entry.Path)

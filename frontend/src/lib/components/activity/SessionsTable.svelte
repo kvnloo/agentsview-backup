@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { formatCount } from "../../utils/format.js";
   import { errorTelemetry } from "../../utils/error-telemetry.js";
   import { formatDateTime, m } from "../../i18n/index.js";
   import type { Report } from "../../api/types.js";
   import type { ActivitySessionRow } from "../../api/generated/index";
   import { router } from "../../stores/router.svelte.js";
   import { XIcon } from "../../icons.js";
-  import { Button, TableHeaderCell } from "@kenn-io/kit-ui";
+  import { Button, overlayScrollbars, TableHeaderCell } from "@kenn-io/kit-ui";
   import { formatMoney } from "../../money.js";
   import type { ActivitySessionSort } from "../../api/activity-report.js";
 
@@ -43,7 +44,9 @@
   // any interface zoom or text size.
   const LOAD_AHEAD_ROWS = 15;
 
+  let frameEl: HTMLDivElement | undefined = $state();
   let scrollEl: HTMLDivElement | undefined = $state();
+  let theadEl: HTMLTableSectionElement | undefined = $state();
 
   // by_session is typed `any[] | null` by the codegen; cast to the
   // generated element model for field-level type safety.
@@ -86,7 +89,7 @@
 
   function fmtMinutes(v: number | null): string {
     if (v === null) return "—";
-    return Math.round(v).toLocaleString();
+    return formatCount(Math.round(v));
   }
 
   function rowModel(row: ActivitySessionRow): string {
@@ -165,19 +168,24 @@
   <!-- Same thin query bar as the Analytics and Quality pages: it marks a load
        without taking a row or moving the table. It stays hidden for the first
        half second, so a fast page just continues the scroll. -->
-  <div class="table-frame" aria-busy={loading}>
+  <div class="table-frame" bind:this={frameEl} aria-busy={loading}>
     {#if loading}
       <div class="query-progress" aria-hidden="true"></div>
     {/if}
     {#if rows.length > 0}
-      <div class="table-scroll" bind:this={scrollEl} onscroll={loadMoreIfNearEnd}>
+      <div
+        class="table-scroll"
+        bind:this={scrollEl}
+        onscroll={loadMoreIfNearEnd}
+        {@attach overlayScrollbars({ axis: "both", host: frameEl, insetTop: theadEl })}
+      >
         <table class="table">
           <colgroup>
             {#each sortColumns as col (col.key)}
               <col style:width={col.width} />
             {/each}
           </colgroup>
-          <thead>
+          <thead bind:this={theadEl}>
             <tr>
               {#each sortColumns as col}
                 <TableHeaderCell
@@ -276,7 +284,7 @@
   }
 
   .count {
-    font-size: 10px;
+    font-size: 11px;
     color: var(--text-muted);
   }
 
@@ -296,7 +304,7 @@
     border-radius: 999px;
     background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
     color: var(--accent-blue);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
@@ -393,9 +401,15 @@
     z-index: 1;
   }
 
+  /* Counts, costs, and times share one tabular sans, so neighboring
+     numeric columns do not switch typefaces. */
   .col-num {
     text-align: right;
-    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .col-window {
+    font-variant-numeric: tabular-nums;
   }
 
   tbody td {
@@ -419,7 +433,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    max-width: 240px;
+    min-width: 0;
   }
 
   .session-link {
@@ -428,7 +442,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    /* Titles open the session, so they carry the link ink at rest, as
+       other in-table session links do, at normal weight; underline on
+       hover or focus. */
     color: var(--accent-blue);
+    font-weight: 400;
     text-decoration: none;
   }
 
@@ -437,7 +455,7 @@
     flex-shrink: 0;
     padding: 1px 5px;
     border-radius: 999px;
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 600;
     --badge-color: var(--accent-orange);
     color: var(--badge-color);
@@ -449,7 +467,8 @@
     --badge-color: var(--accent-violet);
   }
 
-  .session-link:hover {
+  .session-link:hover,
+  .session-link:focus-visible {
     text-decoration: underline;
   }
 

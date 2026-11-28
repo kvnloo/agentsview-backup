@@ -250,6 +250,8 @@ describe("CostTimeSeriesChart", () => {
     await tick();
     const tooltip = document.querySelector(".tooltip")!;
     expect(tooltip.querySelector(".tooltip-date")?.textContent).toContain("Jun 5, 2026");
+    expect(tooltip.querySelector(".tooltip-row")).toBeNull();
+    expect(tooltip.querySelector(".tooltip-empty")?.textContent).toBe("No usage");
 
     unmount(component);
   });
@@ -347,6 +349,20 @@ describe("CostTimeSeriesChart", () => {
     expect(document.querySelector(".chart-svg")).toBeNull();
 
     unmount(component);
+  });
+
+  it("leaves the empty state to a loaded summary when the summary read failed", async () => {
+    usage.summary = null;
+    usage.errors.summary = "summary failed";
+    try {
+      const component = mountChart();
+      await tick();
+
+      expect(document.body.textContent).not.toContain("No data for this period");
+      unmount(component);
+    } finally {
+      usage.errors.summary = null;
+    }
   });
 
   it("marks a selected range and exposes a clear-selection action", async () => {
@@ -744,8 +760,8 @@ describe("CostTimeSeriesChart", () => {
     const dots = Array.from(document.querySelectorAll<HTMLElement>(".legend-dot"));
     expect(marks).toHaveLength(11);
     expect(dots).toHaveLength(11);
-    expect(marks.at(-1)!.getAttribute("fill")).toBe("var(--text-muted)");
-    expect(dots.at(-1)!.style.background).toBe("var(--text-muted)");
+    expect(marks.at(-1)!.getAttribute("fill")).toBe("var(--usage-series-other)");
+    expect(dots.at(-1)!.style.background).toBe("var(--usage-series-other)");
     unmount(component);
   });
 
@@ -808,6 +824,135 @@ describe("CostTimeSeriesChart", () => {
     expect(
       Array.from(document.querySelectorAll(".tooltip-name"), (row) => row.textContent),
     ).toEqual(names("model", 0, 10));
+
+    unmount(component);
+  });
+
+  it("leaves series with nothing on the hovered day out of the tooltip", async () => {
+    usage.toggles.timeSeries.groupBy = "model";
+    usage.summary = usageSummary([
+      modelDailyEntry(0, [
+        { modelName: "busy", cost: testMoney(5) },
+        { modelName: "idle", cost: testMoney(0) },
+      ]),
+      modelDailyEntry(1, [
+        { modelName: "busy", cost: testMoney(1) },
+        { modelName: "idle", cost: testMoney(2) },
+      ]),
+    ]);
+
+    const component = mountChart();
+    await tick();
+    document
+      .querySelector(".slot-hit")!
+      .dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await tick();
+
+    const rows = Array.from(document.querySelectorAll(".tooltip .tooltip-row"));
+    expect(rows.map((row) => row.querySelector(".tooltip-name")?.textContent)).toEqual(["busy"]);
+    expect(document.querySelector(".tooltip .tooltip-empty")).toBeNull();
+
+    unmount(component);
+  });
+
+  // Hovers the first day slot and returns the tooltip's total text, or
+  // null when the tooltip shows no total row.
+  async function hoverFirstDayTotal(): Promise<string | null> {
+    document
+      .querySelector(".slot-hit")!
+      .dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await tick();
+    const total = document.querySelector(".tooltip .tooltip-total");
+    return total ? total.textContent!.replace(/\s+/g, " ").trim() : null;
+  }
+
+  it("shows the day's total cost above the per-series rows", async () => {
+    usage.toggles.timeSeries.groupBy = "model";
+    usage.summary = usageSummary([
+      modelDailyEntry(0, [
+        { modelName: "large", cost: testMoney(9) },
+        { modelName: "medium", cost: testMoney(4) },
+        { modelName: "small", cost: testMoney(1.5) },
+      ]),
+      modelDailyEntry(1, [{ modelName: "large", cost: testMoney(1) }]),
+    ]);
+
+    const component = mountChart();
+    await tick();
+
+    // 9 + 4 + 1.5 = 14.5, shown in the same money format as the rows.
+    expect(await hoverFirstDayTotal()).toBe("Total $14.50");
+    // The total sits between the date header and the breakdown list.
+    const tooltip = document.querySelector(".tooltip")!;
+    expect(Array.from(tooltip.children, (el) => el.className.split(" ")[0])).toEqual([
+      "tooltip-date",
+      "tooltip-total",
+      "tooltip-metrics",
+    ]);
+    expect(tooltip.querySelectorAll(".tooltip-row")).toHaveLength(3);
+
+    unmount(component);
+  });
+
+  it("shows the day's total token count in token mode", async () => {
+    usage.mode = "token";
+    usage.toggles.timeSeries.groupBy = "model";
+    usage.summary = usageSummary([
+      modelDailyEntry(0, [
+        { modelName: "large", cost: testMoney(9), inputTokens: 400, outputTokens: 300 },
+        { modelName: "small", cost: testMoney(1), inputTokens: 150, outputTokens: 50 },
+      ]),
+      modelDailyEntry(1, [{ modelName: "large", cost: testMoney(1) }]),
+    ]);
+
+    const component = mountChart();
+    await tick();
+
+    // (400 + 300) + (150 + 50) = 900 tokens across both models.
+    expect(await hoverFirstDayTotal()).toBe("Total 900");
+
+    unmount(component);
+  });
+
+  it("leaves hidden series out of the day's total", async () => {
+    usage.toggles.timeSeries.groupBy = "model";
+    usage.summary = usageSummary([
+      modelDailyEntry(0, [
+        { modelName: "large", cost: testMoney(9) },
+        { modelName: "medium", cost: testMoney(4) },
+        { modelName: "small", cost: testMoney(2) },
+      ]),
+      modelDailyEntry(1, [{ modelName: "large", cost: testMoney(1) }]),
+    ]);
+    usage.excludedModels = "large";
+
+    const component = mountChart();
+    await tick();
+
+    // Only the drawn series count: 4 + 2, not 15 with "large" included.
+    expect(await hoverFirstDayTotal()).toBe("Total $6.00");
+
+    unmount(component);
+  });
+
+  it("omits the total when the day has a single series", async () => {
+    usage.toggles.timeSeries.groupBy = "model";
+    usage.summary = usageSummary([
+      modelDailyEntry(0, [
+        { modelName: "large", cost: testMoney(9) },
+        { modelName: "idle", cost: testMoney(0) },
+      ]),
+      modelDailyEntry(1, [{ modelName: "idle", cost: testMoney(3) }]),
+    ]);
+
+    const component = mountChart();
+    await tick();
+
+    // "idle" has nothing on this day, so one row remains and a total
+    // would only repeat it.
+    expect(await hoverFirstDayTotal()).toBeNull();
+    expect(document.querySelectorAll(".tooltip .tooltip-row")).toHaveLength(1);
+
     unmount(component);
   });
 
@@ -896,8 +1041,8 @@ describe("CostTimeSeriesChart", () => {
     const dots = Array.from(document.querySelectorAll<HTMLElement>(".legend-dot")).map(
       (dot) => dot.style.background,
     );
-    expect(paths).toEqual(["#1f77b4", "#ff7f0e"]);
-    expect(dots).toEqual(["rgb(31, 119, 180)", "rgb(255, 127, 14)"]);
+    expect(paths).toEqual(["#3977a7", "#ef8a46"]);
+    expect(dots).toEqual(["rgb(57, 119, 167)", "rgb(239, 138, 70)"]);
     unmount(component);
   });
 });

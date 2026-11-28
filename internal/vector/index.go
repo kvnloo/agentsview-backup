@@ -145,6 +145,8 @@ func (s IndexSpec) generationsTable() string { return s.VectorsPrefix + "_genera
 func (s IndexSpec) stampsTable() string      { return s.VectorsPrefix + "_stamps" }
 func (s IndexSpec) chunksTable() string      { return s.VectorsPrefix + "_chunks" }
 func (s IndexSpec) repairQueueTable() string { return s.VectorsPrefix + "_repair_queue" }
+func (s IndexSpec) reuseTable() string       { return s.VectorsPrefix + "_reuse" }
+func (s IndexSpec) chunkTextTable() string   { return s.VectorsPrefix + "_chunk_text" }
 
 // MessageIndexSpec is the conversation-message embedding store. Its table
 // names and metadata keys predate IndexSpec.
@@ -194,11 +196,15 @@ var ErrMirrorVersionMismatch = errors.New(
 // plus kit's sqlitevec store, which owns the generation and vec0 tables
 // derived from spec's VectorsPrefix.
 type Index struct {
-	db       *sql.DB
-	store    *sqlitevec.Store[string, string]
-	spec     IndexSpec
-	split    kitvec.SplitOptions
-	readOnly bool
+	db    *sql.DB
+	store *sqlitevec.Store[string, string]
+	// Snapshots use a separate read-only pool: the cgo driver applies
+	// _txlock even when BeginTx requests a read-only transaction.
+	readDB    *sql.DB
+	readStore *sqlitevec.Store[string, string]
+	spec      IndexSpec
+	split     kitvec.SplitOptions
+	readOnly  bool
 
 	// versionMismatch records a read-path Open's version-gate finding: the
 	// mirror was written by a different spec.MirrorSchemaVersion. Write-path
@@ -322,6 +328,33 @@ func OpenSpec(
 		return nil, fmt.Errorf("opening vector store: %w", err)
 	}
 	if !readOnly {
+		if spec.Name == "messages" {
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+spec.chunkTextTable()+` (ordinal INTEGER NOT NULL, doc_key TEXT NOT NULL, chunk_index INTEGER NOT NULL, revision TEXT NOT NULL, text_hash TEXT NOT NULL, PRIMARY KEY (ordinal, doc_key, chunk_index)) WITHOUT ROWID`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk text table: %w", err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+spec.chunkTextTable()+`_hash ON `+spec.chunkTextTable()+` (ordinal, text_hash)`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk text index: %w", err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+spec.chunkTextTable()+`_doc ON `+spec.chunkTextTable()+` (doc_key)`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk text document index: %w", err)
+			}
+
+			if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+spec.reuseTable()+` (ordinal INTEGER NOT NULL, doc_key TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY (ordinal, doc_key, text_hash)) WITHOUT ROWID`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk reuse table: %w", err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+spec.reuseTable()+`_hash ON `+spec.reuseTable()+` (ordinal, text_hash)`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk reuse index: %w", err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+spec.reuseTable()+`_doc ON `+spec.reuseTable()+` (doc_key)`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("creating chunk reuse document index: %w", err)
+			}
+		}
 		if _, err := db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS `+spec.repairQueueTable()+` (
     ordinal INTEGER NOT NULL,
@@ -339,10 +372,26 @@ CREATE TABLE IF NOT EXISTS `+spec.repairQueueTable()+` (
 		}
 	}
 
+	readDB, readStore := db, store
+	if !readOnly {
+		readDB, err = sql.Open(vectorDriverName, vectorDSN(path, true))
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		readStore, err = sqlitevec.New[string, string](ctx, readDB, spec.schema())
+		if err != nil {
+			readDB.Close()
+			db.Close()
+			return nil, err
+		}
+	}
 	overlap := ChunkOverlap(maxInputChars)
 	return &Index{
 		db:              db,
 		store:           store,
+		readDB:          readDB,
+		readStore:       readStore,
 		spec:            spec,
 		split:           kitvec.SplitOptions{MaxRunes: maxInputChars, Overlap: overlap},
 		readOnly:        readOnly,
@@ -480,6 +529,9 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 
 // Close closes the underlying vectors.db connection.
 func (ix *Index) Close() error {
+	if ix.readDB != nil && ix.readDB != ix.db {
+		return errors.Join(ix.readDB.Close(), ix.db.Close())
+	}
 	return ix.db.Close()
 }
 
@@ -693,7 +745,7 @@ func (ix *Index) MissingEmbeddedDocs(
 	if ix.versionMismatch {
 		return 0, ErrMirrorVersionMismatch
 	}
-	snap, err := ix.store.Snapshot(ctx, fingerprint)
+	snap, err := ix.readStore.Snapshot(ctx, fingerprint)
 	if err != nil {
 		return 0, err
 	}

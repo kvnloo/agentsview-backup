@@ -11,7 +11,9 @@ filter:
   include:
     operation-ids:
       - get-startup-probe
+      - post-api-v1-daemon-persist
       - get-api-v1-version
+      - get-api-v1-events
       - get-api-v1-memory-status
       - get-api-v1-machines
       - get-api-v1-sessions-id
@@ -28,6 +30,7 @@ filter:
       - get-api-v1-analytics-tools
       - get-api-v1-analytics-signals
       - get-api-v1-analytics-signal-sessions
+      - get-api-v1-trends-terms
       - post-api-v1-sessions-sync
       - get-api-v1-sessions-id-watch
       - get-api-v1-session-stats
@@ -47,7 +50,9 @@ filter:
       - patch-api-v1-sessions-id-labels
       - put-api-v1-sessions-id-parent
       - post-api-v1-data-compact
+      - post-api-v1-embeddings-setup
       - post-api-v1-embeddings-build
+      - post-api-v1-embeddings-switch-drain
       - get-api-v1-embeddings-status
       - get-api-v1-embeddings-generations
       - post-api-v1-embeddings-generations-id-activate
@@ -57,11 +62,10 @@ filter:
       - get-api-v1-usage-summary-stream
       - post-api-v1-sync
       - get-api-v1-sync-status
-      - post-api-v1-import-claude-ai-sync
+      - post-api-v1-import-platform-sync
       - post-api-v1-resync
       - post-api-v1-sync-remotes
       - post-api-v1-push-pg
-      - post-api-v1-push-duckdb
       - post-api-v1-push-clickhouse
       - post-api-v1-remote-sync-manifest
       - post-api-v1-remote-sync-archive
@@ -84,6 +88,7 @@ filter:
       - put-api-v1-friction-patterns-fingerprint-issue
       - delete-api-v1-friction-patterns-fingerprint-issue
       - post-api-v1-friction-run
+      - post-api-v1-diagnostics
       - post-api-v1-raw-sync-manifests
 overlay:
   sources:

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/kept"
@@ -21,8 +22,7 @@ type pgActivityKept struct {
 func (s *Store) activityKeptVersion(ctx context.Context, pricingDigest string) (string, error) {
 	// Include the table identity so recreating the journal
 	// cannot validate a report built against the previous schema.
-	var oid uint32
-	err := s.pg.QueryRowContext(ctx, `SELECT 'usage_session_changes'::regclass::oid`).Scan(&oid)
+	oid, err := usageJournalOID(ctx, s.pg)
 	if isUndefinedTable(err) || isInsufficientPrivilege(err) {
 		return "", nil
 	}
@@ -62,15 +62,19 @@ func (s *Store) keptActivityReport(ctx context.Context, selection, version strin
 		if err != nil || len(ids) > 0 {
 			return kept.Report{}, through, false, err
 		}
+		_, evidenceIDs, err := s.activityReportSessionsWhere(ctx, db.AnalyticsFilter{Timezone: f.Timezone, IncludeSubagents: true, IncludeForks: true}, rangeStart, rangeEnd, changed, true)
+		if err != nil || len(evidenceIDs) > 0 {
+			return kept.Report{}, through, false, err
+		}
 		var overlaps bool
 		err = s.pg.QueryRowContext(ctx, `SELECT EXISTS (
    SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id
    WHERE m.session_id = ANY($1)
-    AND m.claude_message_id != '' AND m.claude_request_id != ''
+    AND m.claude_message_id != ''
     AND (`+activityReportClaudePeerPredicate("$2", "$3", "$4")+`)
     AND COALESCE(m.timestamp, s.started_at) >= $3::timestamptz
     AND COALESCE(m.timestamp, s.started_at) <= $4::timestamptz)`,
-			changed, entry.candidates, lower, upper).Scan(&overlaps)
+			pgx.QueryExecModeDescribeExec, changed, entry.candidates, lower, upper).Scan(&overlaps)
 		if err != nil {
 			return kept.Report{}, through, false, fmt.Errorf("checking kept activity changes: %w", err)
 		}

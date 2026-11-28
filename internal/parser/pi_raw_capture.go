@@ -260,21 +260,40 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 			return "", false
 		}
 		rel, inConfiguredRoot := piRawCaptureRootRelativePath(src.Root, root, path)
-		if !info.Mode().IsRegular() || !pathUnderRoot(root, resolved) || !inConfiguredRoot {
-			readErr = invalidRawCapturePlan("pi parent or primary is outside its configured root or is not a regular file")
+		if !inConfiguredRoot && pathUnderRoot(root, resolved) {
+			rel, inConfiguredRoot = relUnder(root, resolved)
+			// The reference may use another symlink spelling of the same root.
+			// Retain that spelling for replay only when its suffix matches.
+			if inConfiguredRoot && filepath.IsAbs(path) {
+				alias := filepath.Clean(path)
+				for range strings.Split(filepath.ToSlash(rel), "/") {
+					alias = filepath.Dir(alias)
+				}
+				aliasTarget, aliasErr := filepath.EvalSymlinks(alias)
+				if aliasErr == nil && aliasTarget == root && filepath.Clean(filepath.Join(alias, rel)) == filepath.Clean(path) && alias != filepath.Clean(src.Root) && !slices.Contains(plan.RootAliases, alias) {
+					plan.RootAliases = append(plan.RootAliases, alias)
+				}
+			}
+		}
+		if !inConfiguredRoot {
 			return "", false
 		}
 		logical := filepath.ToSlash(rel)
+		key := strings.ReplaceAll(source.Key, `\`, "/")
+		if len(plan.Entries) > 0 && len(logical) > len(plan.Entries[0].Path) && strings.HasSuffix(key, "/"+logical) {
+			return "", false
+		}
+		if !info.Mode().IsRegular() || !pathUnderRoot(root, resolved) {
+			if len(plan.Entries) == 0 {
+				readErr = invalidRawCapturePlan("pi primary is outside its configured root or is not a regular file")
+			}
+			return "", false
+		}
 		if !seen[logical] {
 			duplicate := -1
 			for i, captured := range capturedFiles {
-				capturedRel, capturedOK := piRawCaptureRootRelativePath(
-					src.Root, root, filepath.Join(src.Root, filepath.FromSlash(captured.path)),
-				)
-				candidateRel, candidateOK := piRawCaptureRootRelativePath(src.Root, root, path)
 				if strings.EqualFold(captured.path, logical) && os.SameFile(captured.info, info) &&
-					capturedOK && candidateOK &&
-					sameCaseInsensitivePathAlias(root, capturedRel, candidateRel) {
+					sameCaseInsensitivePathAlias(root, captured.path, logical) {
 					duplicate = i
 					break
 				}
@@ -322,15 +341,6 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 	}
 	if len(plan.Entries) == 0 {
 		return RawCapturePlan{}, invalidRawCapturePlan("pi primary is missing")
-	}
-	// Manifest v1 identifies its primary by the longest source-key suffix.
-	// Reject ambiguous membership before it can be uploaded under a wrong primary.
-	primary := plan.Entries[0].Path
-	key := strings.ReplaceAll(source.Key, `\`, "/")
-	for _, entry := range plan.Entries[1:] {
-		if len(entry.Path) > len(primary) && strings.HasSuffix(key, "/"+entry.Path) {
-			return RawCapturePlan{}, invalidRawCapturePlan("pi source has an ambiguous primary path")
-		}
 	}
 	return plan, nil
 }

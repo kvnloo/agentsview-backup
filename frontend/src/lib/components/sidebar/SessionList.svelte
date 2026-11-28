@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { overlayScrollbars } from "@kenn-io/kit-ui";
   import { m } from "../../i18n/index.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { ui } from "../../stores/ui.svelte.js";
@@ -15,9 +16,10 @@
     UsersRoundIcon,
   } from "../../icons.js";
   import { TrashIcon, CheckIcon } from "../../icons.js";
-  import { formatNumber } from "../../utils/format.js";
+  import { formatCount } from "../../utils/format.js";
   import { agentColor } from "../../utils/agents.js";
   import { registerSessionList } from "../../utils/arrow-target.js";
+  import LoadError from "../shared/LoadError.svelte";
   import {
     type DisplayItem,
     type GroupMode,
@@ -35,6 +37,7 @@
   } from "./session-list-utils.js";
 
   let containerRef: HTMLDivElement | undefined = $state(undefined);
+  let listFrameRef: HTMLDivElement | undefined = $state(undefined);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
   let scrollRaf: number | null = $state(null);
@@ -117,7 +120,7 @@
 
   // Build flat display items for virtual scrolling.
   let displayItems = $derived.by(() =>
-    buildDisplayItems(groups, groupSections, groupMode, collapsed, expandedGroups),
+    buildDisplayItems(groups, groupSections, groupMode, collapsed, expandedGroups, ui.alwaysShowYear),
   );
 
   // When include_children is enabled the API total includes
@@ -423,7 +426,7 @@
   <span class="session-count">
     {m.sidebar_session_count({
       count: totalCount,
-      countLabel: formatNumber(totalCount),
+      countLabel: formatCount(totalCount),
     })}
   </span>
   <div class="header-actions">
@@ -486,7 +489,11 @@
 </div>
 
 {#if sessions.sidebarLoadError}
-  <div class="sidebar-load-error" role="alert">{sessions.sidebarLoadError}</div>
+  <LoadError
+    class="sidebar-load-error"
+    message={sessions.sidebarLoadError}
+    onRetry={() => void sessions.retrySidebar()}
+  />
 {/if}
 
 {#if sessions.selectMode}
@@ -500,7 +507,7 @@
     </button>
     <span class="batch-count">
       {m.sidebar_selected_count({
-        countLabel: formatNumber(visibleSelectedSessionIds.length),
+        countLabel: formatCount(visibleSelectedSessionIds.length),
       })}
     </span>
     <button
@@ -522,10 +529,12 @@
   </div>
 {/if}
 
+<div class="session-list-frame" bind:this={listFrameRef}>
 <div
   class="session-list-scroll"
   bind:this={containerRef}
   onscroll={handleScroll}
+  {@attach overlayScrollbars({ axis: "y", host: listFrameRef })}
 >
   <div
     style="height: {totalSize}px; width: 100%; position: relative;"
@@ -555,7 +564,7 @@
               <FolderIcon class="project-icon" size="11" strokeWidth="1.8" aria-hidden="true" />
             {/if}
             <span class="group-name">{item.label}</span>
-            <span class="group-count">{item.count}</span>
+            <span class="group-count">{formatCount(item.count)}</span>
           </button>
         {:else if item.type === "subagent-group" && item.group}
           {@const subKey = `subagent:${item.group.key}`}
@@ -574,7 +583,7 @@
             {/if}
             <UserRoundIcon class="sub-group-icon" size="10" strokeWidth="2" aria-hidden="true" />
             <span class="sub-group-label">{m.sidebar_subagents()}</span>
-            <span class="sub-group-count">({item.count})</span>
+            <span class="sub-group-count">({formatCount(item.count)})</span>
           </button>
         {:else if item.type === "team-group" && item.group}
           {@const teamKey = `team:${item.group.key}`}
@@ -593,7 +602,7 @@
             {/if}
             <UsersRoundIcon class="sub-group-icon" size="12" strokeWidth="2" aria-hidden="true" />
             <span class="sub-group-label">{m.sidebar_team()}</span>
-            <span class="sub-group-count">({item.count})</span>
+            <span class="sub-group-count">({formatCount(item.count)})</span>
           </button>
         {:else if item.isChild && item.session}
           <SessionItem
@@ -642,6 +651,7 @@
     {/each}
   </div>
 </div>
+</div>
 
 <style>
   .session-list-header {
@@ -655,6 +665,31 @@
     flex-shrink: 0;
     letter-spacing: 0.02em;
     text-transform: uppercase;
+    position: relative;
+  }
+
+  /* The filter popover spans the sidebar at any width, inset 8px from
+     both edges, so no clipped row text shows beside it. */
+  .session-list-header :global(.filter-dropdown) {
+    top: 100%;
+    left: 8px;
+    right: 8px;
+    width: auto;
+  }
+
+  /* While the popover is open, the rows under it fade back, so the row its
+     bottom edge lands on reads as background instead of a sliced row. The
+     veil ignores the pointer and the sidebar clips it. */
+  .session-list-header:has(:global(.filter-dropdown))::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    height: 100vh;
+    background: color-mix(in srgb, var(--bg-primary) 62%, transparent);
+    pointer-events: none;
+    z-index: calc(var(--z-popover) - 1);
   }
 
   .session-count {
@@ -665,17 +700,14 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    position: relative;
   }
 
   .loading-indicator {
     color: var(--accent-green);
   }
 
-  .sidebar-load-error {
-    padding: 4px 12px;
-    font-size: 11px;
-    color: var(--accent-red);
+  :global(.sidebar-load-error) {
+    margin: 4px 8px;
   }
 
   /* Snippet rendered inside SessionFilterControl carries this
@@ -767,8 +799,17 @@
     color: var(--accent-red);
   }
 
+  .session-list-frame {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
   .session-list-scroll {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
   }

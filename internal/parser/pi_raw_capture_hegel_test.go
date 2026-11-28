@@ -75,7 +75,7 @@ func TestPiRawCapturePlanKeepsMalformedFilesWithoutFollowingParentHints(t *testi
 	}
 }
 
-func TestPiRawCaptureRejectsOutsideParentProperty(t *testing.T) {
+func TestPiRawCaptureOmitsOutsideParentProperty(t *testing.T) {
 	for _, agent := range []AgentType{AgentPi, AgentOMP, AgentOMO, AgentStepCode, AgentPrimeAgent} {
 		t.Run(string(agent), func(t *testing.T) {
 			hegel.Test(t, func(ht *hegel.T) {
@@ -100,8 +100,11 @@ func TestPiRawCaptureRejectsOutsideParentProperty(t *testing.T) {
 				sources, err := RawCaptureSourcesForChangedPath(ht.Context(), provider, ChangedPathRequest{Path: child})
 				require.NoError(ht, err)
 				require.Len(ht, sources, 1)
-				_, _, err = ResolveRawCapturePlan(ht.Context(), provider, sources[0])
-				require.ErrorIs(ht, err, ErrInvalidRawCapturePlan)
+				plan, supported, err := ResolveRawCapturePlan(ht.Context(), provider, sources[0])
+				require.NoError(ht, err)
+				require.True(ht, supported)
+				require.Len(ht, plan.Entries, 1)
+				assert.Equal(ht, "child.jsonl", filepath.Base(plan.Entries[0].Path))
 			}, hegel.WithTestCases(1000))
 		})
 	}
@@ -129,8 +132,11 @@ func TestPiRawCaptureAmbiguousPrimaryProperty(t *testing.T) {
 				sources, err := RawCaptureSourcesForChangedPath(ht.Context(), provider, ChangedPathRequest{Path: child})
 				require.NoError(ht, err)
 				require.Len(ht, sources, 1)
-				_, _, err = ResolveRawCapturePlan(ht.Context(), provider, sources[0])
-				require.ErrorIs(ht, err, ErrInvalidRawCapturePlan)
+				plan, supported, err := ResolveRawCapturePlan(ht.Context(), provider, sources[0])
+				require.NoError(ht, err)
+				require.True(ht, supported)
+				require.Len(ht, plan.Entries, 1)
+				assert.Equal(ht, "child.jsonl", filepath.Base(plan.Entries[0].Path))
 			}, hegel.WithTestCases(1000))
 		})
 	}
@@ -222,7 +228,7 @@ func TestPiRawCaptureBranchPrecedenceProperty(t *testing.T) {
 }
 
 // A referenced directory or escaping symlink cannot become a captured file.
-func TestPiRawCaptureRejectsUnsafeDependencyProperty(t *testing.T) {
+func TestPiRawCaptureOmitsUnsafeDependencyProperty(t *testing.T) {
 	for _, agent := range []AgentType{AgentPi, AgentOMP, AgentOMO, AgentStepCode, AgentPrimeAgent} {
 		t.Run(string(agent), func(t *testing.T) {
 			hegel.Test(t, func(ht *hegel.T) {
@@ -249,8 +255,11 @@ func TestPiRawCaptureRejectsUnsafeDependencyProperty(t *testing.T) {
 				sources, err := RawCaptureSourcesForChangedPath(ht.Context(), provider, ChangedPathRequest{Path: child})
 				require.NoError(ht, err)
 				require.Len(ht, sources, 1)
-				_, _, err = ResolveRawCapturePlan(ht.Context(), provider, sources[0])
-				require.ErrorIs(ht, err, ErrInvalidRawCapturePlan)
+				plan, supported, err := ResolveRawCapturePlan(ht.Context(), provider, sources[0])
+				require.NoError(ht, err)
+				require.True(ht, supported)
+				require.Len(ht, plan.Entries, 1)
+				assert.Equal(ht, "child.jsonl", filepath.Base(plan.Entries[0].Path))
 			}, hegel.WithTestCases(1000))
 		})
 	}

@@ -25,10 +25,17 @@ import (
 type Store struct {
 	readbase.ReadOnlyStubs
 	hostedRelations bool
+	cockroach       bool
+	serverEncoding  string
 	pg              storeExecutor
 	ownedDB         *sql.DB
 	readTx          *sql.Tx
 	pricingSnapshot *pricingSnapshot
+	usageCache      *db.UsageCacheReader
+	activityDisk    kept.Disk
+	trendsDisk      kept.Disk
+	trendsIdentity  string
+	trendsVersion   string
 	runtimeOnce     sync.Once
 	runtime         *storeRuntime
 }
@@ -36,15 +43,20 @@ type Store struct {
 // storeRuntime is shared by the owning store and its borrowed read views.
 // Views never copy locks or start detached work with their transaction.
 type storeRuntime struct {
+	searchKept         kept.Memo[pgSearchEntry]
 	activityKept       kept.Memo[pgActivityKept]
+	activityInputs     kept.Memo[pgActivityInputs]
 	frustrationMarkers db.FrustrationMarkerMemo
+	frustrationFill    frustrationFillState
+	frustrationSaves   frustrationSaveQueue
 
 	cursorMu     sync.RWMutex
 	cursorSecret []byte
 
-	insightCapabilityMu        sync.RWMutex
-	insightGenerationAvailable bool
-	frictionAvailable          atomic.Bool
+	insightCapabilityMu          sync.RWMutex
+	insightGenerationAvailable   bool
+	frictionAvailable            atomic.Bool
+	frictionDiagnosticsAvailable atomic.Bool
 	// frictionIssueLinksPresent is set once a pattern read finds
 	// friction_issue_links; see frictionIssueSelect.
 	frictionIssueLinksPresent atomic.Bool
@@ -54,14 +66,21 @@ type storeRuntime struct {
 	// frictionFilingStatePresent is the same for friction_filing_state.
 	frictionFilingStatePresent atomic.Bool
 
-	pricingMu         sync.Mutex
-	pricingLoadMu     sync.Mutex
-	pricingLoad       *pricingLoad
-	customPricing     map[string]config.CustomModelRate
-	pricingGeneration uint64
-	dailyUsage        kept.Reads[db.DailyUsageResult]
-	planUsage         kept.Reads[*db.PlanUsageCountSummary]
-	topUsage          kept.Reads[[]db.TopSessionEntry]
+	pricingMu           sync.Mutex
+	pricingLoadMu       sync.Mutex
+	pricingLoad         *pricingLoad
+	customPricing       map[string]config.CustomModelRate
+	pricingGeneration   uint64
+	usageIdentityDenied atomic.Bool
+	dailyUsage          kept.Reads[db.DailyUsageResult]
+	analytics           kept.Reads[[]byte]
+	search              kept.Reads[db.SearchPage]
+	planUsage           kept.Reads[*db.PlanUsageCountSummary]
+	topUsage            kept.Reads[[]db.TopSessionEntry]
+	standbySearch       kept.Flights[snapshotResult[db.SearchPage]]
+	standbyDaily        kept.Flights[snapshotResult[db.DailyUsageResult]]
+	standbyPlan         kept.Flights[snapshotResult[*db.PlanUsageCountSummary]]
+	standbyTop          kept.Flights[snapshotResult[[]db.TopSessionEntry]]
 
 	// vectorMu guards the semantic-search seam. vectorSearcher is the PG
 	// vector searcher wired at pg serve startup when a generation matches
@@ -72,6 +91,16 @@ type storeRuntime struct {
 	vectorMu                  sync.RWMutex
 	vectorSearcher            db.VectorSearcher
 	semanticUnavailableReason string
+}
+
+type frustrationSaveQueue struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	closed  bool
+	running bool
+	jobs    chan frustrationCountSave
+	wg      sync.WaitGroup
 }
 
 // pgSessionBaseCols is the column list for PG session queries that do not
@@ -395,7 +424,14 @@ func (s *Store) ListSessions(
 		total = cur.Total
 	}
 
-	if total <= 0 {
+	var exclusions *db.SessionExclusionCounts
+	if f.WantsExclusionCounts() {
+		var err error
+		total, exclusions, err = db.CountSessionExclusions(ctx, s.pg, f, s.sessionDialect())
+		if err != nil {
+			return db.SessionPage{}, fmt.Errorf("counting session exclusions: %w", err)
+		}
+	} else if total <= 0 {
 		countQ := "SELECT COUNT(*) FROM sessions WHERE " +
 			where
 		if err := s.pg.QueryRowContext(
@@ -443,7 +479,10 @@ func (s *Store) ListSessions(
 		return db.SessionPage{}, err
 	}
 
-	return db.BuildSessionPage(sessions, total, f, rs, s.EncodeCursor), nil
+	exclusions.LoadChildren(ctx, s.pg, f, s.sessionDialect(), total)
+	page := db.BuildSessionPage(sessions, total, f, rs, s.EncodeCursor)
+	page.ExclusionCounts = exclusions
+	return page, nil
 }
 
 // GetSidebarSessionIndex returns the skinny session rows needed by
@@ -454,6 +493,7 @@ func (s *Store) GetSidebarSessionIndex(
 ) (db.SidebarSessionIndex, error) {
 	f.IncludeChildren = true
 	f.IncludeOrphans = true
+	f.SidebarTree = true
 
 	if f.Limit > 0 || f.Cursor != "" || f.Starred {
 		return s.getSidebarSessionIndexPage(ctx, f)
@@ -843,10 +883,15 @@ func (s *Store) GetSession(
 	return &sess, nil
 }
 
+// pgSessionIDTailExpr computes db.SessionIDTail(id).
+// idx_sessions_id_tail indexes this exact expression.
+const pgSessionIDTailExpr = `substring(id, '[^:~]*$')`
+
 // FindSessionIDsByRawSuffix returns up to limit session IDs whose
 // stored id is either the exact raw input or the raw input preceded
 // by an agent or host prefix. The suffix comparison is literal and results
-// match SQLite ordering: exact match first, then most recent session.
+// match SQLite ordering: exact match first, then most recent session. The
+// tail predicate lets PostgreSQL seek idx_sessions_id_tail.
 func (s *Store) FindSessionIDsByRawSuffix(
 	ctx context.Context, raw string, limit int,
 ) ([]string, error) {
@@ -858,13 +903,14 @@ func (s *Store) FindSessionIDsByRawSuffix(
 	}
 	rows, err := s.pg.QueryContext(ctx,
 		`SELECT id FROM sessions
-		 WHERE (id = $1
+		 WHERE `+pgSessionIDTailExpr+` = $3
+		   AND (id = $1
 		        OR RIGHT(id, LENGTH($1) + 1) IN (':' || $1, '~' || $1))
 		   AND deleted_at IS NULL
 		 ORDER BY (id = $1) DESC,
 		          COALESCE(ended_at, started_at, created_at) DESC
 		 LIMIT $2`,
-		raw, limit,
+		raw, limit, db.SessionIDTail(raw),
 	)
 	if err != nil {
 		return nil, fmt.Errorf(
@@ -1193,4 +1239,35 @@ func (s *Store) GetBranches(
 
 func (s *Store) GetMatchingMachineIDs(ctx context.Context, candidates []string) ([]string, error) {
 	return db.MatchingMachineIDs(ctx, s.pg, db.PostgresQueryDialect(), candidates)
+}
+
+// GetSessionTreeMarker reads the parent and direct children in one query.
+func (s *Store) GetSessionTreeMarker(ctx context.Context, id string) (db.SessionTreeSnapshot, error) {
+	rows, err := s.pg.QueryContext(ctx, "SELECT id, "+sessionVersionColumns+" FROM sessions WHERE id = $1 OR (parent_session_id = $1 AND deleted_at IS NULL)", id)
+	if err != nil {
+		return db.SessionTreeSnapshot{}, err
+	}
+	defer rows.Close()
+	var parent *db.SessionTreeEntry
+	var children []db.SessionTreeEntry
+	for rows.Next() {
+		var e db.SessionTreeEntry
+		var v sessionVersionRow
+		if err := rows.Scan(append([]any{&e.ID}, v.fields()...)...); err != nil {
+			return db.SessionTreeSnapshot{}, err
+		}
+		e.Count, e.Version = v.count, v.version()
+		if e.ID == id {
+			parent = &e
+		} else {
+			children = append(children, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return db.SessionTreeSnapshot{}, err
+	}
+	if parent == nil {
+		return db.SessionTreeSnapshot{}, errors.New("session not found")
+	}
+	return db.NewSessionTreeSnapshot(append([]db.SessionTreeEntry{*parent}, children...))
 }

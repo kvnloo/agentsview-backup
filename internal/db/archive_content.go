@@ -419,6 +419,9 @@ func clearUsageOnlyTextTx(
 	); err != nil {
 		return fmt.Errorf("clearing usage-only titles for %s: %w", sessionID, err)
 	}
+	if _, err := tx.Exec(`UPDATE sessions SET pr_links=structured_pr_links, local_modified_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND pr_links IS NOT structured_pr_links`, sessionID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(
 		`UPDATE pinned_messages SET note = NULL
 		  WHERE session_id = ? AND note IS NOT NULL`,
@@ -427,7 +430,19 @@ func clearUsageOnlyTextTx(
 		return fmt.Errorf("clearing usage-only pin notes for %s: %w", sessionID, err)
 	}
 	// Continuation state can retain the last message or raw SHA input bytes.
-	for _, table := range []string{"session_signal_state", "parser_checkpoints", "parser_checkpoint_blobs"} {
+	tables := []string{"session_signal_state", "session_frustration_markers"}
+	var blobs ParserCheckpointBlobs
+	err := tx.QueryRow(
+		`SELECT cursor, hash_state FROM parser_checkpoint_blobs WHERE session_id = ?`,
+		sessionID,
+	).Scan(&blobs.Cursor, &blobs.HashState)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading usage-only checkpoint state for %s: %w", sessionID, err)
+	}
+	if err != nil || !blobs.keptUnder(config.ArchiveContentUsage) {
+		tables = append(tables, "parser_checkpoints", "parser_checkpoint_blobs")
+	}
+	for _, table := range tables {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE session_id = ?", sessionID); err != nil {
 			return fmt.Errorf("clearing usage-only continuation state for %s: %w", sessionID, err)
 		}
@@ -454,16 +469,16 @@ func updateUsageOnlyAutomationTx(
 	}
 	var userMessageCount int
 	var automated bool
-	var sessionKind string
+	var sessionKind, entrypoint string
 	err := tx.QueryRow(
-		`SELECT user_message_count, is_automated, session_kind
+		`SELECT user_message_count, is_automated, session_kind, entrypoint
 		   FROM sessions WHERE id = ?`,
 		sessionID,
-	).Scan(&userMessageCount, &automated, &sessionKind)
+	).Scan(&userMessageCount, &automated, &sessionKind, &entrypoint)
 	if err != nil {
 		return err
 	}
-	if IsAutomatedSessionMetadata(sessionKind) {
+	if IsAutomatedSessionMetadata(sessionKind, entrypoint) {
 		if automated {
 			return nil
 		}
@@ -581,28 +596,28 @@ func dropCopiedToolContentTx(
 			UPDATE tool_result_events SET content = ''
 			WHERE session_id` + inCopied},
 		{"tool-role message text", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE (role = 'tool' OR source_subtype = '` +
 			parser.SourceSubtypeToolResult + `')
 			  AND session_id` + inCopied},
 		// RooCode and Kilo Legacy stored unpaired tool output as system-flagged
 		// user or system rows.
 		{"unmarked RooCode and Kilo Legacy tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE is_system = 1 AND session_id` +
 			inUnmarked(`'`+string(parser.AgentRooCode)+`', '`+
 				string(parser.AgentKiloLegacy)+`'`)},
 		// Zencoder stored system blocks embedded in tool results as
 		// system-flagged user rows, just like ordinary system notices.
 		{"unmarked Zencoder tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE is_system = 1 AND session_id` +
 			inUnmarked(`'`+string(parser.AgentZencoder)+`'`)},
 		// Codex, TraeX, and Augure Code stored unpaired agent notifications
 		// as ordinary user rows, with no field that distinguishes them from
 		// prompts.
 		{"unmarked Codex, TraeX, and Augure Code tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE role = 'user' AND session_id` +
 			inUnmarked(`'`+string(parser.AgentCodex)+`', '`+
 				string(parser.AgentTraeX)+`', '`+
@@ -610,20 +625,20 @@ func dropCopiedToolContentTx(
 		// gptme stored tool output as assistant rows without a model, while
 		// model replies carry the model name.
 		{"unmarked gptme tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE role = 'assistant' AND model = '' AND session_id` +
 			inUnmarked(`'`+string(parser.AgentGptme)+`'`)},
 		// OpenHands stored unpaired observations as user rows that are
 		// indistinguishable from prompts, so every user row loses its text.
 		{"unmarked OpenHands tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE role = 'user' AND session_id` +
 			inUnmarked(`'`+string(parser.AgentOpenHands)+`'`)},
 		// Aider surfaced its tool channel as assistant rows that are
 		// indistinguishable from replies, so every assistant row loses its
 		// text.
 		{"unmarked Aider tool output", `
-			UPDATE messages SET content = '', dialogue_text = NULL, content_length = 0
+			UPDATE messages SET content = '', dialogue_text = NULL, dialogue_is_content = 0, content_length = 0
 			WHERE role = 'assistant' AND session_id` +
 			inUnmarked(`'`+string(parser.AgentAider)+`'`)},
 	}
@@ -703,7 +718,7 @@ func compactCopiedSessionsForUsageTx(
 			               WHERE tc.message_id = messages.id))`},
 		{"message payloads", `
 			UPDATE messages
-			SET content = '', dialogue_text = NULL, thinking_text = '', has_thinking = 0,
+			SET content = '', dialogue_text = NULL, dialogue_is_content = 0, thinking_text = '', has_thinking = 0,
 			    has_tool_use = EXISTS (SELECT 1 FROM tool_calls tc
 			                           WHERE tc.message_id = messages.id),
 			    content_length = 0, is_system = 0,
@@ -715,7 +730,7 @@ func compactCopiedSessionsForUsageTx(
 			UPDATE sessions
 			SET first_message = NULL, display_name = NULL,
 			    session_name = NULL, secret_leak_count = 0,
-			    secrets_rules_version = ''
+			    secrets_rules_version = '', pr_links = structured_pr_links
 			WHERE id` + inCopied},
 		{"pin notes", `
 			UPDATE pinned_messages SET note = NULL
@@ -764,7 +779,7 @@ func redactCopiedToolUseRenderingsTx(
 	ctx context.Context, tx *sql.Tx, tempIDsTable string,
 ) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT m.id, m.content, m.dialogue_text, tc.tool_name, tc.category,
+		SELECT m.id, m.content, m.thinking_text, `+sqliteDialogueExprM+`, tc.tool_name, tc.category,
 		       COALESCE(tc.input_json, '')
 		  FROM messages m
 		  JOIN tool_calls tc ON tc.message_id = m.id
@@ -777,6 +792,7 @@ func redactCopiedToolUseRenderingsTx(
 	type pending struct {
 		id       int64
 		content  string
+		thinking string
 		dialogue sql.NullString
 		calls    []ToolCall
 	}
@@ -785,17 +801,17 @@ func redactCopiedToolUseRenderingsTx(
 	var entries []pending
 	for rows.Next() {
 		var id int64
-		var content string
+		var content, thinking string
 		var dialogue sql.NullString
 		var call ToolCall
 		if err := rows.Scan(
-			&id, &content, &dialogue, &call.ToolName, &call.Category, &call.InputJSON,
+			&id, &content, &thinking, &dialogue, &call.ToolName, &call.Category, &call.InputJSON,
 		); err != nil {
 			rows.Close()
 			return fmt.Errorf("scanning copied tool rendering: %w", err)
 		}
 		if len(entries) == 0 || entries[len(entries)-1].id != id {
-			entries = append(entries, pending{id: id, content: content, dialogue: dialogue})
+			entries = append(entries, pending{id: id, content: content, thinking: thinking, dialogue: dialogue})
 		}
 		last := &entries[len(entries)-1]
 		last.calls = append(last.calls, call)
@@ -816,9 +832,14 @@ func redactCopiedToolUseRenderingsTx(
 		if redacted == entry.content && dialogue == entry.dialogue {
 			continue
 		}
+		var full *string
+		if dialogue.Valid {
+			full = &dialogue.String
+		}
+		stored, isContent := StoredDialogue(redacted, entry.thinking, full)
 		if _, err := tx.ExecContext(ctx,
-			"UPDATE messages SET content = ?, content_length = ?, dialogue_text = ? WHERE id = ?",
-			redacted, len(redacted), dialogue, entry.id,
+			"UPDATE messages SET content = ?, content_length = ?, dialogue_text = ?, dialogue_is_content = ? WHERE id = ?",
+			redacted, len(redacted), stored, isContent, entry.id,
 		); err != nil {
 			return fmt.Errorf(
 				"redacting copied tool rendering %d: %w", entry.id, err,

@@ -31,8 +31,8 @@ func (s sessionsSQL) AllMessagesSQL() string {
 	return (readbase.SessionQueries{}).AllMessagesSQL()
 }
 
-func (s sessionsSQL) SessionVersionSQL() string {
-	return (readbase.SessionQueries{}).SessionVersionSQL()
+func (s sessionsSQL) SessionVersionColumns() string {
+	return (readbase.SessionQueries{}).SessionVersionColumns()
 }
 
 func (s sessionsSQL) SidebarSQL(f db.SessionFilter, dialect db.QueryDialect) (string, []any) {
@@ -188,12 +188,13 @@ func (s *Store) GetSessionVersion(ctx context.Context, id string) (int, int64, b
 	return s.sessions().GetSessionVersion(ctx, id)
 }
 
+// Session and transcript reads run on the pages pool; see pageMaxOpenConns.
 func (s sessionsSQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return s.queryContext(ctx, query, args...)
+	return s.pageQueryContext(ctx, query, args...)
 }
 
 func (s sessionsSQL) QueryRowContext(ctx context.Context, query string, args ...any) readbase.Row {
-	return s.queryRowContext(ctx, query, args...)
+	return s.pageQueryRowContext(ctx, query, args...)
 }
 
 func (s sessionsSQL) FormatTime(value any) string { return formatDBTime(value) }
@@ -217,4 +218,8 @@ func (s sessionsSQL) ScanMessages(rows db.MessageRows) ([]db.Message, error) {
 
 func (s *Store) GetMatchingMachineIDs(ctx context.Context, candidates []string) ([]string, error) {
 	return s.sessions().GetMatchingMachineIDs(ctx, candidates)
+}
+
+func (s *Store) GetSessionTreeMarker(ctx context.Context, id string) (db.SessionTreeSnapshot, error) {
+	return s.sessions().GetSessionTreeMarker(ctx, id)
 }

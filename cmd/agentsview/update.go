@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 
 	"go.kenn.io/agentsview/internal/config"
@@ -22,6 +21,7 @@ type UpdateConfig struct {
 }
 
 type updateDaemonStopResult struct {
+	Persistent       bool
 	Stopped          bool
 	Host             string
 	Port             int
@@ -171,6 +171,12 @@ func performUpdateWithDaemonLifecycle(ctx context.Context,
 	if err != nil {
 		return fmt.Errorf("loading daemon config before update: %w", err)
 	}
+	if daemonCfg.SavedNoDaemonAutostart {
+		restartDaemon = func(ctx context.Context, _ config.Config, _ updateDaemonStopResult) error {
+			fmt.Fprintln(daemonProgressWriter(ctx), "Automatic daemon restart skipped: no_daemon_autostart is set.\nRestart the service, or run agentsview daemon start if no service manager is in use.")
+			return nil
+		}
+	}
 	stopResult, err := stopDaemons(ctx, daemonCfg)
 	if err != nil {
 		if stopResult.Stopped {
@@ -229,6 +235,9 @@ func restartDaemonAfterUpdate(ctx context.Context,
 	}
 	cmd := exec.CommandContext(ctx, exe, restartDaemonAfterUpdateArgs(cfg, stopResult)...)
 	cmd.Env = append(os.Environ(), "AGENTSVIEW_DATA_DIR="+cfg.DataDir)
+	if stopResult.Persistent {
+		cmd.Env = append(cmd.Env, updateRestartPersistentEnvVar+"=true")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("serve --background: %w: %s", err, strings.TrimSpace(string(out)))
@@ -245,11 +254,7 @@ func restartDaemonAfterUpdateArgs(
 	} else if shouldForceLoopbackUpdateRestartHost(cfg, stopResult) {
 		args = append(args, "--host", "127.0.0.1")
 	}
-	if stopResult.ExplicitPort != nil {
-		args = append(args, "--port", strconv.Itoa(*stopResult.ExplicitPort))
-	} else if stopResult.Port > 0 {
-		args = append(args, "--restart-port", strconv.Itoa(stopResult.Port))
-	}
+	args = append(args, serveHandoffPortArgs(stopResult.Port, stopResult.ExplicitPort)...)
 	if stopResult.RequireAuth ||
 		(!stopResult.RequireAuthKnown && cfg.RequireAuth) {
 		args = append(args, "--require-auth")

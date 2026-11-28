@@ -1026,12 +1026,15 @@ func resolvePiLineage(path, headerLine string, agent AgentType, idPrefix string,
 			}
 		}
 		if agent == AgentOMP {
-			if resolve != nil && !resolvedAlias && ompParentID != "" && strings.EqualFold(piPersistedPathBase(originalParentSession), filepath.Base(filepath.Dir(path)+".jsonl")) {
-				parentSessionID = idPrefix + ompParentID
-			} else if parentID := read.ompParentID(
-				path, parentSession, sessionID, ompParentID,
-				piPersistedPathSessionID(originalParentSession),
-			); parentID != "" {
+			parentID := read.ompParentID(path, parentSession, sessionID, ompParentID, parentFilenameID)
+			// Hosted replay can only see a case-different spelling of the
+			// structural parent. It never outranks an exact readable parent or
+			// sibling, and a header-less parent keeps its original filename.
+			if parentID == "" && resolve != nil && !resolvedAlias && ompParentID != "" &&
+				strings.EqualFold(piPersistedPathBase(originalParentSession), filepath.Base(filepath.Dir(path)+".jsonl")) {
+				parentID = read.transcriptIDWithFallback(filepath.Dir(path)+".jsonl", true, parentFilenameID)
+			}
+			if parentID != "" {
 				parentSessionID = idPrefix + parentID
 			}
 		} else {

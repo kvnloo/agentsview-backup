@@ -516,8 +516,8 @@ captured files and derives project and skill names without reading the client
 working directory. Periodic audits refresh parent dependencies.
 
 Captures without root aliases use manifest v1, including queued captures from
-older clients. A Pi-family root that resolves through a symlink needs manifest
-v2 and an upgraded server. Upgrade the server first for those sources; rejected
+older clients. A Pi-family capture whose parent needs an alternate root spelling
+uses manifest v2 and an upgraded server. Upgrade the server first for those sources; rejected
 captures retry after the upgrade. Appends upload only new bytes, but the client
 still reads and hashes the existing prefix of each appendable file.
 

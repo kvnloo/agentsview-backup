@@ -200,9 +200,6 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 	}
 	defer directory.Close()
 	plan := RawCapturePlan{ConfiguredRoot: src.Root, CaptureRoot: src.Root, SourceKey: source.Key}
-	if root != filepath.Clean(src.Root) {
-		plan.RootAliases = []string{root}
-	}
 	seen := map[string]bool{}
 	structuralParentPath := ""
 	switch p.Def.Type {
@@ -251,28 +248,30 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 			return "", false
 		}
 		if err != nil {
-			readErr = err
+			if pathUnderRoot(src.Root, path) {
+				readErr = err
+			}
 			return "", false
 		}
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			readErr = err
+			if pathUnderRoot(src.Root, path) {
+				readErr = err
+			}
 			return "", false
 		}
-		rel, inConfiguredRoot := piRawCaptureRootRelativePath(src.Root, root, path)
+		rel, inConfiguredRoot := relUnder(src.Root, path)
+		alias := ""
 		if !inConfiguredRoot && pathUnderRoot(root, resolved) {
-			rel, inConfiguredRoot = relUnder(root, resolved)
-			// The reference may use another symlink spelling of the same root.
-			// Retain that spelling for replay only when its suffix matches.
-			if inConfiguredRoot && filepath.IsAbs(path) {
-				alias := filepath.Clean(path)
+			var ok bool
+			rel, ok = relUnder(root, resolved)
+			if ok && filepath.IsAbs(path) {
+				alias = filepath.Clean(path)
 				for range strings.Split(filepath.ToSlash(rel), "/") {
 					alias = filepath.Dir(alias)
 				}
 				aliasTarget, aliasErr := filepath.EvalSymlinks(alias)
-				if aliasErr == nil && aliasTarget == root && filepath.Clean(filepath.Join(alias, rel)) == filepath.Clean(path) && alias != filepath.Clean(src.Root) && !slices.Contains(plan.RootAliases, alias) {
-					plan.RootAliases = append(plan.RootAliases, alias)
-				}
+				inConfiguredRoot = aliasErr == nil && aliasTarget == root && filepath.Clean(filepath.Join(alias, rel)) == filepath.Clean(path)
 			}
 		}
 		if !inConfiguredRoot {
@@ -288,6 +287,10 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 				readErr = invalidRawCapturePlan("pi primary is outside its configured root or is not a regular file")
 			}
 			return "", false
+		}
+		// Only a captured dependency can require alternate replay roots.
+		if len(plan.Entries) > 0 && alias != "" && alias != filepath.Clean(src.Root) && !slices.Contains(plan.RootAliases, alias) {
+			plan.RootAliases = append(plan.RootAliases, alias)
 		}
 		if !seen[logical] {
 			duplicate := -1

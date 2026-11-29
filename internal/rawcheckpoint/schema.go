@@ -378,4 +378,9 @@ var versionTenMigrationStatements = []string{
 var versionElevenMigrationStatements = []string{
 	`ALTER TABLE outbox_generations
 		ADD COLUMN root_aliases_json TEXT NOT NULL DEFAULT '[]'`,
+	// The acknowledged head keeps the aliases it published so alias-only
+	// changes are detected after the outbox generation is compacted. Heads
+	// acknowledged before this column existed carried no aliases.
+	`ALTER TABLE raw_sources
+		ADD COLUMN head_root_aliases_json TEXT NOT NULL DEFAULT '[]'`,
 }

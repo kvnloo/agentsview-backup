@@ -206,6 +206,25 @@ type PricingMeta struct {
 	Value string
 }
 
+// ChangedModelPricing returns the desired rows a reconcile must write: those
+// missing from, or different in, the existing rows that removePatterns leave.
+func ChangedModelPricing(
+	existing, desired []ModelPricing, removePatterns []string,
+) []ModelPricing {
+	removeSet := make(map[string]struct{}, len(removePatterns))
+	for _, pattern := range removePatterns {
+		removeSet[pattern] = struct{}{}
+	}
+	kept := make([]ModelPricing, 0, len(existing))
+	for _, price := range existing {
+		if _, removing := removeSet[price.ModelPattern]; !removing {
+			kept = append(kept, price)
+		}
+	}
+	_, changed := FilterChangedModelPricing(kept, desired)
+	return changed
+}
+
 // ReconcileModelPricing deletes removePatterns, upserts prices, and
 // writes meta in one transaction. A pattern that is both removed and
 // desired ends up upserted, so retiring one source's row never drops a
@@ -244,17 +263,7 @@ func (db *DB) ReconcileModelPricingContext(
 			"listing current pricing before upsert: %w", err,
 		)
 	}
-	removeSet := make(map[string]struct{}, len(removePatterns))
-	for _, pattern := range removePatterns {
-		removeSet[pattern] = struct{}{}
-	}
-	kept := make([]ModelPricing, 0, len(existing))
-	for _, price := range existing {
-		if _, removing := removeSet[price.ModelPattern]; !removing {
-			kept = append(kept, price)
-		}
-	}
-	_, prices = FilterChangedModelPricing(kept, prices)
+	prices = ChangedModelPricing(existing, prices, removePatterns)
 	if len(prices) == 0 && len(removePatterns) == 0 && meta.Key == "" {
 		return nil
 	}

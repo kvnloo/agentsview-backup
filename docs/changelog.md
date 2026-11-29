@@ -23,6 +23,12 @@ The latest release is
 
 **Bug fixes**
 
+- A hosted PostgreSQL server (`pg serve` with `raw_tenant`) now keeps model
+  prices current. It used to price every session from the snapshot built into
+  the binary, so models released after that snapshot fell back to an older
+  family rate or showed no cost. It now refreshes the tenant's prices from
+  LiteLLM and OpenRouter once a day, like a local server.
+
 - The agent session-start hook no longer starts a server when none is running.
   It used to start one that could lock out a managed AgentsView service while
   it restarted. A server syncs when it starts, so nothing is missed.

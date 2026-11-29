@@ -19,6 +19,8 @@ import (
 	"go.kenn.io/agentsview/internal/friction"
 	"go.kenn.io/agentsview/internal/ingest"
 	"go.kenn.io/agentsview/internal/postgres"
+	"go.kenn.io/agentsview/internal/pricing"
+	"go.kenn.io/agentsview/internal/pricingrefresh"
 	"go.kenn.io/agentsview/internal/rawderive"
 	"go.kenn.io/agentsview/internal/rawsync"
 	"go.kenn.io/agentsview/internal/server"
@@ -113,6 +115,7 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	var runtime *pgRawRuntime
 	var embeddingRuntime *pgRawRuntime
+	var pricingRuntime *pgRawRuntime
 	var closeUploads func() error
 	var listener net.Listener
 	custody := &pgRawSyncCustody{dataDir: app.DataDir, tenant: pg.RawTenant, limits: rawsync.DefaultManifestLimits(), version: rawProcessingVersion()}
@@ -125,6 +128,9 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 			}
 			if embeddingRuntime != nil {
 				embeddingRuntime.Stop()
+			}
+			if pricingRuntime != nil {
+				pricingRuntime.Stop()
 			}
 			// The server closes the listener when it shuts down; this covers
 			// a startup that fails before serving.
@@ -154,6 +160,10 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 	if err = postgres.CheckHostedRuntimeWritable(ctx, database, pg.Schema, app.ArchiveContent); err != nil {
 		return fail(err)
 	}
+	pricingStore := postgres.NewPricingStore(database)
+	pricingRuntime = newPGRawRuntime(ctx, pricingrefresh.RefreshCooldown, func(ctx context.Context) {
+		refreshHostedPricing(ctx, pricingStore)
+	})
 	if err = store.DetectInsightGenerationAvailability(ctx); err != nil {
 		return fail(err)
 	}
@@ -237,8 +247,9 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 		opts = append(opts, server.WithBasePath(basePath))
 	}
 	startup := replicaServeStartup{cfg: app, ctx: ctx, rtOpts: rtOpts, srv: server.New(app, store, nil, opts...), cleanup: cleanup}
-	if runtime != nil {
-		startup.startWorker = func() {
+	startup.startWorker = func() {
+		pricingRuntime.Start()
+		if runtime != nil {
 			runtime.Start()
 			if embeddingRuntime != nil {
 				embeddingRuntime.Start()
@@ -246,6 +257,19 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 		}
 	}
 	return startup, nil
+}
+
+// refreshHostedPricing keeps the tenant's pricing tables current. Hosted serve
+// has no local archive for the daily refresh local serve runs, so it refreshes
+// the tenant's tables directly: it checks hourly and fetches once a day, a limit
+// recorded with the tenant so restarts and other servers share it.
+func refreshHostedPricing(ctx context.Context, store pricingrefresh.Store) {
+	_, err := pricingrefresh.RefreshIfStale(
+		ctx, store, pricing.FetchCatalogContext, pricingRefreshInterval, time.Now(),
+	)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("hosted pricing refresh: %v", err)
+	}
 }
 
 func newPGHostedProvisionCommand() *cobra.Command {

@@ -56,6 +56,20 @@ func releaseRefreshGateReference(database *db.DB, gate *refreshGate) {
 	}
 }
 
+// Store holds the pricing rows and metadata a refresh reads and writes. The
+// local archive (*db.DB) implements it. So does hosted PostgreSQL
+// (postgres.PricingStore), which has no local archive to refresh first.
+type Store interface {
+	GetPricingMetaContext(ctx context.Context, key string) (string, error)
+	SetPricingMetaContext(ctx context.Context, key, value string) error
+	ListModelPricing(ctx context.Context) ([]db.ModelPricing, error)
+	ReconcileModelPricingContext(
+		ctx context.Context, prices []db.ModelPricing,
+		removePatterns []string, meta db.PricingMeta,
+	) error
+	UpsertGenAIPricing(ctx context.Context, document db.GenAIPricingDocument) error
+}
+
 // RefreshCooldown is the minimum interval between upstream fetch attempts.
 // Attempts are recorded before fetching, so failures observe the same cooldown.
 const RefreshCooldown = time.Hour
@@ -134,7 +148,7 @@ func SeedFallbackContext(ctx context.Context, database *db.DB) error {
 // reports true, and the error describes the degradation.
 func RefreshIfStale(
 	ctx context.Context,
-	database *db.DB,
+	database Store,
 	fetch func(context.Context) (pricing.Catalog, error),
 	cooldown time.Duration,
 	now time.Time,
@@ -144,7 +158,7 @@ func RefreshIfStale(
 
 func refreshIfStale(
 	ctx context.Context,
-	database *db.DB,
+	database Store,
 	fetch func(context.Context) (pricing.Catalog, error),
 	cooldown time.Duration,
 	now time.Time,
@@ -167,11 +181,11 @@ func refreshIfStale(
 // the fetch did not fail, so the next refresh should retry at once.
 func refreshAt(
 	ctx context.Context,
-	database *db.DB,
+	database Store,
 	fetch func(context.Context) (pricing.Catalog, error),
 	now time.Time,
 ) (bool, error) {
-	return refreshAtWithWriteLock(ctx, database, fetch, now, false, runUnlocked)
+	return refreshAtWithWriteLock(ctx, database, fetch, now, nil, runUnlocked)
 }
 
 func runUnlocked(_ context.Context, work func() error) error {
@@ -180,17 +194,17 @@ func runUnlocked(_ context.Context, work func() error) error {
 
 func refreshAtWithWriteLock(
 	ctx context.Context,
-	database *db.DB,
+	database Store,
 	fetch func(context.Context) (pricing.Catalog, error),
 	now time.Time,
-	seedFallback bool,
+	seed func(context.Context) error,
 	withWriteLock func(context.Context, func() error) error,
 ) (bool, error) {
 	attempt := now.UTC().Format(time.RFC3339)
 	var previousAttempt string
 	if err := withWriteLock(ctx, func() error {
-		if seedFallback {
-			if err := SeedFallbackContext(ctx, database); err != nil {
+		if seed != nil {
+			if err := seed(ctx); err != nil {
 				return err
 			}
 		}
@@ -239,8 +253,8 @@ func refreshAtWithWriteLock(
 		return false, fetchErr
 	}
 	if err := withWriteLock(ctx, func() error {
-		if seedFallback {
-			if err := SeedFallbackContext(ctx, database); err != nil {
+		if seed != nil {
+			if err := seed(ctx); err != nil {
 				return err
 			}
 		}
@@ -368,7 +382,9 @@ func runCurrent(
 
 	if force {
 		_, err := refreshAtWithWriteLock(
-			ctx, database, fetch, now, true, withWriteLock,
+			ctx, database, fetch, now, func(ctx context.Context) error {
+				return SeedFallbackContext(ctx, database)
+			}, withWriteLock,
 		)
 		return err
 	}
@@ -388,7 +404,7 @@ func runCurrent(
 // refresh recomputes ownership from the stored table and converges:
 // retiring an already-deleted row is a no-op and a re-listed pattern is
 // re-adopted.
-func storeCatalog(ctx context.Context, database *db.DB, catalog pricing.Catalog) error {
+func storeCatalog(ctx context.Context, database Store, catalog pricing.Catalog) error {
 	if catalog.GenAI != nil {
 		if err := database.UpsertGenAIPricing(
 			ctx, db.GenAIPricingDocument{

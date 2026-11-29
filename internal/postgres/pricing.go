@@ -651,9 +651,9 @@ func reconcileModelPricing(
 }
 
 // readPGPricingMeta reads a pricing_meta value. Returns "" if not found.
-func readPGPricingMeta(ctx context.Context, tx *sql.Tx, key string) (string, error) {
+func readPGPricingMeta(ctx context.Context, q pgRowQueryer, key string) (string, error) {
 	var value string
-	err := tx.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT value FROM pricing_meta WHERE key = $1`, key,
 	).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -663,6 +663,23 @@ func readPGPricingMeta(ctx context.Context, tx *sql.Tx, key string) (string, err
 		return "", fmt.Errorf("reading pg pricing meta %q: %w", key, err)
 	}
 	return value, nil
+}
+
+// pgRowQueryer is satisfied by *sql.DB and *sql.Tx.
+type pgRowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// upsertPGPricingMeta writes one pricing_meta value.
+func upsertPGPricingMeta(ctx context.Context, tx *sql.Tx, key, value string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO pricing_meta (key, value) VALUES ($1, $2)
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		key, sanitizePG(value),
+	); err != nil {
+		return fmt.Errorf("writing pg pricing meta %q: %w", key, err)
+	}
+	return nil
 }
 
 func deletePGModelPricing(
@@ -865,12 +882,10 @@ func (s *Sync) syncModelPricing(ctx context.Context) error {
 		return fmt.Errorf("syncing model pricing to pg: %w", err)
 	}
 	if plan.OpenRouterModels != "" {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO pricing_meta (key, value) VALUES ($1, $2)
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-			pricing.OpenRouterModelsMetaKey, sanitizePG(plan.OpenRouterModels),
+		if err := upsertPGPricingMeta(
+			ctx, tx, pricing.OpenRouterModelsMetaKey, plan.OpenRouterModels,
 		); err != nil {
-			return fmt.Errorf("writing pg OpenRouter models: %w", err)
+			return err
 		}
 	}
 	if genAIChanged {

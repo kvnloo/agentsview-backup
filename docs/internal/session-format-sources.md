@@ -3621,11 +3621,16 @@ schemas keep their existing ordering behavior.
   refer to the same file, retaining the structural path for case-sensitive
   hosted replay while keeping OMP V1 filename identities from the original
   reference. Configured-root symlinks retain in-root parent dependencies under
-  stable root-relative paths, with canonical target confinement. Readable V1
-  parents without header IDs use filename fallback. Missing
-  case-distinct parents remain forks. Raw plans preserve physical JSONL bytes,
-  including malformed files, and include existing parent transcripts whose
-  headers the parser consults.
+  stable root-relative paths, with canonical target confinement. A root
+  spelling that differs only by letter case counts as the configured root
+  only when filesystem identity confirms it, and records a root alias only for
+  a parent not already captured under the configured spelling. Readable V1
+  parents without header IDs use filename fallback, and a readable sibling's
+  identity, including that fallback, outranks structural recovery in hosted
+  replay, which probes the sibling by the original reference's file name.
+  Missing case-distinct parents remain forks. Raw plans preserve physical
+  JSONL bytes, including malformed files, and include existing parent
+  transcripts whose headers the parser consults.
   Dependencies must remain within the primary configured root. Hosted
   replay uses captured parents and lexical project/skill metadata; it does
   not read client working directories, skill files, or producer blobs.
@@ -3643,6 +3648,11 @@ schemas keep their existing ordering behavior.
   `TestProviderParserHostedOMPCaptureResolvesCaseInsensitiveParentAlias`,
   `TestProviderParserHostedPiCaptureResolvesCaseInsensitiveParentAliases`,
   `TestProviderParserHostedPiCaptureResolvesParentAfterOversizedLeadingLine`,
+  `TestPiRawCaptureCaseOnlyRootSpelling`,
+  `TestPiRawCaptureCaseDistinctRootIsOutside`,
+  `TestProviderParserHostedPiCaseOnlyRootSpellingManifestVersion`,
+  `TestProviderParserHostedPiFamilyReadableSiblingIdentityBeatsStructuralParent`,
+  `TestProviderParserHostedPiFamilyMalformedSiblingKeepsCapturedSpelling`,
   and `TestPiRawSyncCaptureUploadDeriveLifecycle`.
 - **Dialogue projection:** Reverified 2026-10-17 against Pi block-order and
   ingest fixtures. Text blocks retain quoted markers, thinking blocks populate

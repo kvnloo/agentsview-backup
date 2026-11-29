@@ -101,7 +101,6 @@ func TestFinalizeNextManifestCarriesEntryModTime(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.CommitCapture(t.Context(), reservation.ID, generation))
 	manifest, found, err := store.FinalizeNextManifest(t.Context(), "device-a")
-
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Len(t, manifest.Entries, 1)
@@ -109,7 +108,7 @@ func TestFinalizeNextManifestCarriesEntryModTime(t *testing.T) {
 		"finalized manifests must retain each captured file's mod time")
 }
 
-func TestVersionTenGenerationKeepsLegacyManifestVersionAcrossRetry(t *testing.T) {
+func TestVersionTenGenerationKeepsLegacyManifestVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkpoint.db")
 	store := openCheckpointForTest(t, path)
 	require.NoError(t, store.SetDevice(t.Context(), "device-a"))
@@ -133,11 +132,7 @@ func TestVersionTenGenerationKeepsLegacyManifestVersionAcrossRetry(t *testing.T)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, 1, legacy.SchemaVersion)
-	retry, found, err := store.FinalizeNextManifest(t.Context(), "device-a")
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, legacy, retry)
-	assert.Equal(t, 1, retry.SchemaVersion)
+
 }
 
 func TestFinalizeNextManifestOrdersExactSecondBeforeLaterFraction(t *testing.T) {

@@ -189,7 +189,7 @@ func launchedRunID(ctx context.Context, input, output string, failed bool) strin
 			if !ok {
 				return true
 			}
-			args, _ := unwrapPRCommand(ctx, call.Args)
+			args := unwrapPRCommand(call.Args, func() bool { return ctx.Err() != nil })
 			if inner, ok := shellCommand(args); ok {
 				scan(inner, depth+1)
 				return false

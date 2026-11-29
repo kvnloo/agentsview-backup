@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/pricing"
+	"go.kenn.io/agentsview/internal/pricingrefresh"
 )
 
 // PricingStore keeps a hosted tenant's pricing tables current without a local
@@ -20,6 +22,51 @@ type PricingStore struct {
 // NewPricingStore returns a PricingStore over a tenant-scoped connection.
 func NewPricingStore(pg *sql.DB) *PricingStore {
 	return &PricingStore{pg: pg}
+}
+
+// pricingRefreshLockKey names the tenant's refresh lock: the connection's
+// schema and tenant, so tenants sharing a database never contend.
+const pricingRefreshLockKey = `hashtextextended('agentsview.pricing_refresh:' ||
+	current_schema() || ':' || coalesce(current_setting('agentsview.tenant_id', true), ''), 0)`
+
+// Refresh seeds the built-in rates and refreshes from the online catalogs
+// when the last attempt is older than cooldown, as a local archive does.
+// Seeding first keeps a price for models the online catalogs omit. One
+// server refreshes a tenant at a time: while another holds the tenant's
+// lock, Refresh returns false without fetching.
+func (s *PricingStore) Refresh(
+	ctx context.Context,
+	fetch func(context.Context) (pricing.Catalog, error),
+	cooldown time.Duration, now time.Time,
+) (bool, error) {
+	conn, err := s.pg.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("opening pg pricing refresh connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	var locked bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT pg_try_advisory_lock(`+pricingRefreshLockKey+`)`,
+	).Scan(&locked); err != nil {
+		return false, fmt.Errorf("taking pg pricing refresh lock: %w", err)
+	}
+	if !locked {
+		return false, nil
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx),
+			`SELECT pg_advisory_unlock(`+pricingRefreshLockKey+`)`)
+	}()
+	if err := pricingrefresh.SeedFallbackContext(ctx, s); err != nil {
+		return false, err
+	}
+	return pricingrefresh.RefreshIfStale(ctx, s, fetch, cooldown, now)
+}
+
+// IsPermissionDenied reports whether err is PostgreSQL's insufficient
+// privilege error, as a runtime role without pricing grants gets.
+func IsPermissionDenied(err error) bool {
+	return isInsufficientPrivilege(err)
 }
 
 func (s *PricingStore) GetPricingMetaContext(ctx context.Context, key string) (string, error) {
@@ -58,6 +105,31 @@ func (s *PricingStore) ReconcileModelPricingContext(
 	})
 }
 
+func (s *PricingStore) DeleteModelPricingContext(ctx context.Context, patterns []string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		return deletePGModelPricing(ctx, tx, patterns)
+	})
+}
+
+// InsertMissingGenAIPricing writes the embedded GenAI document when none is
+// stored, or replaces an older embedded one, never a fetched one.
+func (s *PricingStore) InsertMissingGenAIPricing(
+	ctx context.Context, document db.GenAIPricingDocument,
+) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		existing, err := loadPGGenAIPricingState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if existing != nil && (existing.Source != db.GenAIPricingSourceEmbedded ||
+			document.Source != db.GenAIPricingSourceEmbedded ||
+			existing.Matches(&document)) {
+			return nil
+		}
+		return upsertGenAIPricingNow(ctx, tx, document)
+	})
+}
+
 // UpsertGenAIPricing replaces the GenAI document when its content changed,
 // stamping it with the time of the change as the local archive does.
 func (s *PricingStore) UpsertGenAIPricing(
@@ -71,11 +143,15 @@ func (s *PricingStore) UpsertGenAIPricing(
 		if existing.Matches(&document) {
 			return nil
 		}
-		if document.UpdatedAt == "" {
-			document.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		}
-		return upsertPGGenAIPricing(ctx, tx, document)
+		return upsertGenAIPricingNow(ctx, tx, document)
 	})
+}
+
+func upsertGenAIPricingNow(ctx context.Context, tx *sql.Tx, document db.GenAIPricingDocument) error {
+	if document.UpdatedAt == "" {
+		document.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	return upsertPGGenAIPricing(ctx, tx, document)
 }
 
 func (s *PricingStore) write(ctx context.Context, work func(*sql.Tx) error) error {

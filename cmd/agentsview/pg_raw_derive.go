@@ -160,10 +160,8 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 	if err = postgres.CheckHostedRuntimeWritable(ctx, database, pg.Schema, app.ArchiveContent); err != nil {
 		return fail(err)
 	}
-	pricingStore := postgres.NewPricingStore(database)
-	pricingRuntime = newPGRawRuntime(ctx, pricingrefresh.RefreshCooldown, func(ctx context.Context) {
-		refreshHostedPricing(ctx, pricingStore)
-	})
+	pricingRefresh := newHostedPricingRefresh(postgres.NewPricingStore(database))
+	pricingRuntime = newPGRawRuntime(ctx, pricingrefresh.RefreshCooldown, pricingRefresh)
 	if err = store.DetectInsightGenerationAvailability(ctx); err != nil {
 		return fail(err)
 	}
@@ -259,16 +257,27 @@ func prepareHostedPGServe(ctx context.Context, app config.Config, pg config.PGCo
 	return startup, nil
 }
 
-// refreshHostedPricing keeps the tenant's pricing tables current. Hosted serve
-// has no local archive for the daily refresh local serve runs, so it refreshes
-// the tenant's tables directly: it checks hourly and fetches once a day, a limit
-// recorded with the tenant so restarts and other servers share it.
-func refreshHostedPricing(ctx context.Context, store pricingrefresh.Store) {
-	_, err := pricingrefresh.RefreshIfStale(
-		ctx, store, pricing.FetchCatalogContext, pricingRefreshInterval, time.Now(),
-	)
-	if err != nil && ctx.Err() == nil {
-		log.Printf("hosted pricing refresh: %v", err)
+// newHostedPricingRefresh keeps the tenant's pricing tables current. Hosted
+// serve has no local archive for the daily refresh local serve runs, so it
+// refreshes the tenant's tables directly: it checks hourly and fetches once a
+// day, a limit recorded with the tenant so restarts and other servers share it.
+// A runtime role without the pricing grants keeps the built-in rates and is
+// reported once.
+func newHostedPricingRefresh(store *postgres.PricingStore) func(context.Context) {
+	reportedDenied := false
+	return func(ctx context.Context) {
+		_, err := store.Refresh(ctx, pricing.FetchCatalogContext, pricingRefreshInterval, time.Now())
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case postgres.IsPermissionDenied(err):
+			if !reportedDenied {
+				reportedDenied = true
+				log.Printf("hosted pricing refresh is off: the runtime role cannot write the pricing tables, "+
+					"so prices stay at the built-in rates; grant the pricing privileges in docs/hosted-raw-sync.md (%v)", err)
+			}
+		default:
+			log.Printf("hosted pricing refresh: %v", err)
+		}
 	}
 }
 

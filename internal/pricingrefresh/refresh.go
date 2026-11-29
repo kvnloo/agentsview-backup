@@ -56,9 +56,9 @@ func releaseRefreshGateReference(database *db.DB, gate *refreshGate) {
 	}
 }
 
-// Store holds the pricing rows and metadata a refresh reads and writes. The
-// local archive (*db.DB) implements it. So does hosted PostgreSQL
-// (postgres.PricingStore), which has no local archive to refresh first.
+// Store holds the pricing rows and metadata that seeding and a refresh read
+// and write. The local archive (*db.DB) implements it. So does hosted
+// PostgreSQL (postgres.PricingStore), which has no local archive.
 type Store interface {
 	GetPricingMetaContext(ctx context.Context, key string) (string, error)
 	SetPricingMetaContext(ctx context.Context, key, value string) error
@@ -67,7 +67,9 @@ type Store interface {
 		ctx context.Context, prices []db.ModelPricing,
 		removePatterns []string, meta db.PricingMeta,
 	) error
+	DeleteModelPricingContext(ctx context.Context, patterns []string) error
 	UpsertGenAIPricing(ctx context.Context, document db.GenAIPricingDocument) error
+	InsertMissingGenAIPricing(ctx context.Context, document db.GenAIPricingDocument) error
 }
 
 // RefreshCooldown is the minimum interval between upstream fetch attempts.
@@ -90,7 +92,7 @@ func SeedFallback(database *db.DB) error {
 
 // SeedFallbackContext is SeedFallback with cancellation checks between each
 // catalog operation. It is intended for bounded, short-lived workflows.
-func SeedFallbackContext(ctx context.Context, database *db.DB) error {
+func SeedFallbackContext(ctx context.Context, database Store) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -445,7 +447,7 @@ func storeCatalog(ctx context.Context, database Store, catalog pricing.Catalog) 
 	)
 }
 
-func seedEmbeddedGenAI(ctx context.Context, database *db.DB) error {
+func seedEmbeddedGenAI(ctx context.Context, database Store) error {
 	embedded := pricing.EmbeddedGenAIDocument()
 	return database.InsertMissingGenAIPricing(ctx, db.GenAIPricingDocument{
 		Version: embedded.Version, SourceRef: embedded.SourceRef,
@@ -460,7 +462,7 @@ func seedEmbeddedGenAI(ctx context.Context, database *db.DB) error {
 // never leaves an OpenRouter row beside or under an embedded one while
 // the ownership list still claims it. Databases that never stored the
 // list keep none.
-func storeFallbackContext(ctx context.Context, database *db.DB) error {
+func storeFallbackContext(ctx context.Context, database Store) error {
 	value, err := database.GetPricingMetaContext(
 		ctx, pricing.OpenRouterModelsMetaKey,
 	)

@@ -27,7 +27,9 @@ The latest release is
   prices current. It used to price every session from the snapshot built into
   the binary, so models released after that snapshot fell back to an older
   family rate or showed no cost. It now refreshes the tenant's prices from
-  LiteLLM and OpenRouter once a day, like a local server.
+  LiteLLM and OpenRouter once a day, like a local server. A restricted runtime
+  role needs the pricing grants listed in Hosted Raw Sync; without them the
+  server logs one warning and keeps the built-in prices.
 
 - The agent session-start hook no longer starts a server when none is running.
   It used to start one that could lock out a managed AgentsView service while

@@ -1172,10 +1172,12 @@ type IncrementalRequest struct {
 
 // IncrementalOutcome is the append-only parse output.
 type IncrementalOutcome struct {
-	SessionID                string
-	Messages                 []ParsedMessage
-	SubagentLinks            []ClaudeSubagentLink
-	ToolCallUpdates          []ParsedToolCallUpdate
+	SessionID       string
+	Messages        []ParsedMessage
+	SubagentLinks   []ClaudeSubagentLink
+	ToolCallUpdates []ParsedToolCallUpdate
+	// FailedToolCallIDs identifies appended failures that may invalidate stored launch links.
+	FailedToolCallIDs        []string
 	MessageTokenUsageUpdates []ParsedMessageTokenUsageUpdate
 	// NextCursor is the provider's continuation state after consuming the
 	// appended tail, for persistence alongside the committed offset.

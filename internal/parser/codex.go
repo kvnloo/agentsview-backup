@@ -95,6 +95,7 @@ type codexSessionBuilder struct {
 	gitRemote                   string
 	callNames                   map[string]string
 	launchedCalls               map[string]string
+	failedToolCallIDs           []string
 	agentSpawnCalls             map[string]string
 	agentWaitCalls              map[string]string
 	pendingAgentEvents          map[string][]codexPendingEvent
@@ -1025,6 +1026,9 @@ func (b *codexSessionBuilder) handleFunctionCallOutput(ctx context.Context,
 	defer b.forgetToolCall(callID)
 
 	output, raw := parseCodexFunctionOutput(payload, b.agent)
+	if b.incremental && b.agent == AgentCodex && (payload.Get("status").Str == "errored" || launchedResultFailed(raw)) {
+		b.failedToolCallIDs = append(b.failedToolCallIDs, callID)
+	}
 	if input := b.launchedCalls[callID]; input != "" {
 		if id := launchedRunID(ctx, input, raw, payload.Get("status").Str == "errored" || launchedResultFailed(raw)); id != "" {
 			position, _ := b.toolCallPosition(callID)
@@ -2854,6 +2858,7 @@ func codexSafeResumeOffsetFile(f *os.File, offset int64) (bool, error) {
 
 type codexIncrementalParseResult struct {
 	messages            []ParsedMessage
+	failedToolCallIDs   []string
 	toolCallUpdates     []ParsedToolCallUpdate
 	messageUsageUpdates []ParsedMessageTokenUsageUpdate
 	endedAt             time.Time
@@ -3086,8 +3091,9 @@ func (p *codexProvider) parseSessionFromWithSources(ctx context.Context,
 		}
 	}
 	result := codexIncrementalParseResult{
-		messages:        b.sink.Messages(),
-		toolCallUpdates: b.sink.ToolCallUpdates(),
+		messages:          b.sink.Messages(),
+		failedToolCallIDs: b.failedToolCallIDs,
+		toolCallUpdates:   b.sink.ToolCallUpdates(),
 		messageUsageUpdates: append(
 			[]ParsedMessageTokenUsageUpdate(nil), b.messageUsageUpdates...,
 		),

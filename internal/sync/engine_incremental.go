@@ -247,6 +247,17 @@ func (e *Engine) tryProviderIncrementalAppend(
 		if perr != nil {
 			return nil, nil, nil, nil, time.Time{}, 0, nil, nil, perr
 		}
+		// A failed result can invalidate a link inferred from the command alone.
+		for _, callID := range outcome.FailedToolCallIDs {
+			var linked bool
+			err := e.db.Reader().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tool_calls WHERE session_id=? AND tool_use_id=? AND category='Bash' AND COALESCE(subagent_session_id,'')<>'')`, inc.ID, callID).Scan(&linked)
+			if err != nil {
+				return nil, nil, nil, nil, time.Time{}, 0, nil, nil, fmt.Errorf("read linked tool call: %w", err)
+			}
+			if linked {
+				return nil, nil, nil, nil, time.Time{}, 0, nil, nil, parser.ErrIncrementalNeedsFullParse
+			}
+		}
 		switch status {
 		case parser.IncrementalNeedsFullParse:
 			if outcome.ForceReplace {

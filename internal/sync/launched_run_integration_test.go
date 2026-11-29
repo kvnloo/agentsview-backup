@@ -155,3 +155,42 @@ func TestCodexLaunchedRunLateResult(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedLaunchedRunResultClearsIncrementalLink(t *testing.T) {
+	const parent = "019eb791-cf7d-75c1-8439-9ed74c122c80"
+	const child = "12345678-1234-1234-1234-123456789abc"
+	for _, agent := range []parser.AgentType{parser.AgentClaude, parser.AgentCodex} {
+		t.Run(string(agent), func(t *testing.T) {
+			root := t.TempDir()
+			claudeRoot, codexRoot := filepath.Join(root, "claude"), filepath.Join(root, "codex")
+			require.NoError(t, os.MkdirAll(filepath.Join(claudeRoot, "project"), 0o700))
+			require.NoError(t, os.MkdirAll(codexRoot, 0o700))
+			childPath := filepath.Join(claudeRoot, "project", child+".jsonl")
+			require.NoError(t, os.WriteFile(childPath, []byte(`{"type":"user","uuid":"child-u1","timestamp":"2026-10-01T10:00:02Z","message":{"role":"user","content":"Review"}}`+"\n"), 0o600))
+			command := "claude -p --session-id " + child
+			launcherID, launcher, content, result := "launcher", filepath.Join(claudeRoot, "project", "launcher.jsonl"), `{"type":"user","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Review"}}`+"\n"+`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-10-01T10:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":`+strconv.Quote(command)+`}}]}}`+"\n", `{"type":"user","uuid":"r1","parentUuid":"a1","timestamp":"2026-10-01T10:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"failed","is_error":true}]}}`+"\n"
+			if agent == parser.AgentCodex {
+				launcherID = "codex:" + parent
+				launcher = filepath.Join(codexRoot, "rollout-2026-10-01T10-00-00-"+parent+".jsonl")
+				content = testjsonl.CodexSessionMetaJSON(parent, "/workspace/project", "cli", "2026-10-01T10:00:00Z") + "\n" + testjsonl.CodexMsgJSON("user", "Review", "2026-10-01T10:00:00Z") + "\n" + testjsonl.CodexFunctionCallWithCallIDJSON("exec_command", "call-1", map[string]any{"cmd": command}, "2026-10-01T10:00:01Z") + "\n"
+				result = testjsonl.CodexFunctionCallOutputJSON("call-1", "Wall time: 1 seconds\nExit code: 1\nOutput:\nfailed", "2026-10-01T10:00:03Z") + "\n"
+			}
+			require.NoError(t, os.WriteFile(launcher, []byte(content), 0o600))
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeRoot}, parser.AgentCodex: {codexRoot}}, Machine: "local"})
+			t.Cleanup(func() { engine.Close() })
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			children, err := database.GetChildSessions(t.Context(), launcherID)
+			require.NoError(t, err)
+			require.Len(t, children, 1)
+			require.NoError(t, os.WriteFile(launcher, []byte(content+result), 0o600))
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			children, err = database.GetChildSessions(t.Context(), launcherID)
+			require.NoError(t, err)
+			assert.Empty(t, children)
+			var linked string
+			require.NoError(t, database.Reader().QueryRow(t.Context(), `SELECT COALESCE(subagent_session_id,'') FROM tool_calls WHERE session_id=? AND tool_use_id='call-1'`, launcherID).Scan(&linked))
+			assert.Empty(t, linked)
+		})
+	}
+}

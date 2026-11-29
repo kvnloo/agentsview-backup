@@ -63,6 +63,7 @@ afterEach(() => {
   analytics.to = "";
   analytics.selectedDate = null;
   analytics.selectedActivityRange = null;
+  analytics.activity = null;
   analytics.machine = "";
   analytics.model = "";
   analytics.termination = "";
@@ -140,6 +141,7 @@ describe("AnalyticsPage outcome window", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -316,6 +318,15 @@ describe("AnalyticsPage outcome window", () => {
     },
   );
 
+  it("passes the current outcome window to Retry", async () => {
+    const load = await start();
+    const retry = vi.spyOn(outcomeTotals, "retry").mockResolvedValue();
+    outcomeTotals.error = "Outcome request timed out";
+    await flushEffects();
+    document.querySelector<HTMLButtonElement>(".outcome-container .load-error button")!.click();
+    expect(retry).toHaveBeenCalledExactlyOnceWith(load.mock.calls[0]![0]);
+  });
+
   it("uses local days for the range and follows selected days and activity ranges", async () => {
     vi.stubEnv("TZ", "America/New_York");
     const load = await start();
@@ -389,6 +400,7 @@ describe("AnalyticsPage initial load", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -423,6 +435,7 @@ describe("AnalyticsPage initial load", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -458,6 +471,7 @@ describe("AnalyticsPage initial load", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -542,6 +556,7 @@ describe("AnalyticsPage sidebar controls", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -576,6 +591,7 @@ describe("AnalyticsPage sidebar controls", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -600,6 +616,7 @@ describe("AnalyticsPage refresh behavior", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -678,6 +695,7 @@ describe("AnalyticsPage refresh behavior", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );
@@ -819,10 +837,7 @@ describe("AnalyticsPage refresh behavior", () => {
   });
 
   it("uses an Activity brush as a Sessions filter without replacing the chart window", async () => {
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get: () => 600,
-    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -915,6 +930,7 @@ describe("AnalyticsPage refresh behavior", () => {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );

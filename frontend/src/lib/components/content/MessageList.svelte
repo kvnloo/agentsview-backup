@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { fileReferences } from "../../stores/file-references.svelte.js";
   import { errorTelemetry } from "../../utils/error-telemetry.js";
   import { onDestroy, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { Button, EmptyState } from "@kenn-io/kit-ui";
+  import { Button, EmptyState, overlayScrollbars } from "@kenn-io/kit-ui";
   // kit-ui-check-ignore: MessageList uses the local TanStack wrapper for pinned-message scroll reconciliation and per-session measurement cache resets; kit-ui VirtualList does not expose those controls yet.
   import type { Virtualizer } from "@tanstack/virtual-core";
   import { messages } from "../../stores/messages.svelte.js";
@@ -18,15 +19,17 @@
   import SystemBoundaryCard from "../system/SystemBoundaryCard.svelte";
   import ToolCallGroup from "./ToolCallGroup.svelte";
   import type { DbMessage as Message } from "../../api/generated/index.js";
-  import type { DisplayItem } from "../../utils/display-items.js";
+  import { primaryOrdinal, type DisplayItem } from "../../utils/display-items.js";
   import {
     isSystemBoundaryMessage,
     isSystemMessage,
   } from "../../utils/messages.js";
   import { resolveMessageLayout } from "../../utils/message-layout.js";
-  import { inSessionSearch } from "../../stores/inSessionSearch.svelte.js";
+  import { inSessionSearch, linkedOrdinal } from "../../stores/inSessionSearch.svelte.js";
   import { sessionActivity } from "../../stores/sessionActivity.svelte.js";
   import SessionFindView from "./SessionFindView.svelte";
+  import LoadError from "../shared/LoadError.svelte";
+  import LoadingState from "../shared/LoadingState.svelte";
   import {
     getLatestDisplayIndex,
     type ScrollAlign,
@@ -41,7 +44,16 @@
     projectSessionScope,
   } from "../../search/session-scope.js";
 
+  $effect(() => {
+    const id = messages.sessionId;
+    const revision = messages.loadedRevision;
+    if (fileReferences.enabled) untrack(() => void fileReferences.track(id, revision));
+  });
+
+  onDestroy(() => fileReferences.reset());
+
   let containerRef: HTMLDivElement | undefined = $state(undefined);
+  let findViewportRef: HTMLDivElement | undefined = $state(undefined);
   let containerScrollTop = $state(0);
   let scrollRaf: number | null = null;
   let lastScrollRequest = 0;
@@ -61,6 +73,8 @@
     messages.messages.filter((m) => !isSystemMessage(m)),
   );
 
+  let revealOrdinal = $derived(linkedOrdinal(messages.sessionId));
+
   // Share transcript row visibility and searchable block filters with the index.
   let sessionScope = $derived(
     projectSessionScope({
@@ -72,6 +86,7 @@
         settings.sessionProviders,
         sessions.activeSession?.agent,
       ),
+      revealOrdinal,
     }),
   );
 
@@ -215,10 +230,13 @@
       const item = itemAt(row.index);
       if (!item) continue;
       if (item.kind === "message") {
-        visibleOrdinals.add(item.message.ordinal);
-        maxVisibleOrdinal = maxVisibleOrdinal === null
-          ? item.message.ordinal
-          : Math.max(maxVisibleOrdinal, item.message.ordinal);
+        // A merged skill card stands for both its rows.
+        for (const ordinal of item.ordinals) {
+          visibleOrdinals.add(ordinal);
+          maxVisibleOrdinal = maxVisibleOrdinal === null
+            ? ordinal
+            : Math.max(maxVisibleOrdinal, ordinal);
+        }
         continue;
       }
 
@@ -470,6 +488,42 @@
     };
   }
 
+  // The overlay scrollbar mounts in the outer `.find-viewport` host beside
+  // `.message-list-scroll`, and its thumb/track pointerdown handlers call
+  // `stopPropagation()`. Capture scrollbar interactions on the host before
+  // kit-ui handles them so dragging or clicking the scrollbar cancels Follow
+  // latest just like scrolling directly inside `.message-list-scroll`.
+  $effect(() => {
+    const host = findViewportRef;
+    if (!host) return;
+    const isScrollbarTarget = (target: EventTarget | null): boolean =>
+      target instanceof Element && target.closest("[data-kit-scrollbar]") !== null;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button === 0 && isScrollbarTarget(event.target)) {
+        handleManualScrollIntent();
+      }
+    };
+    const onScrollbarScrollInput = (event: Event) => {
+      if (isScrollbarTarget(event.target)) {
+        handleManualScrollIntent();
+      }
+    };
+    host.addEventListener("pointerdown", onPointerDown, true);
+    host.addEventListener("wheel", onScrollbarScrollInput, {
+      capture: true,
+      passive: true,
+    });
+    host.addEventListener("touchmove", onScrollbarScrollInput, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      host.removeEventListener("pointerdown", onPointerDown, true);
+      host.removeEventListener("wheel", onScrollbarScrollInput, true);
+      host.removeEventListener("touchmove", onScrollbarScrollInput, true);
+    };
+  });
+
   onDestroy(() => {
     destroyed = true;
     endScrollOwnership();
@@ -568,9 +622,9 @@
 
   // Distance from the top of a display row to the card of `ordinal` inside an
   // open empty row, so a jump lands on that card instead of the row's top.
-  function emptyMemberOffset(index: number, ordinal: number): number {
+  function getMemberOffset(index: number, ordinal: number): number {
     const item = itemAt(index);
-    if (!containerRef || item?.kind !== "empty-group") return 0;
+    if (!containerRef || (item?.kind !== "empty-group" && item?.kind !== "tool-group")) return 0;
     const row = containerRef.querySelector<HTMLElement>(`.virtual-row[data-index="${index}"]`);
     const card = row?.querySelector<HTMLElement>(`[data-message-ordinal="${ordinal}"]`);
     if (!row || !card) return 0;
@@ -638,7 +692,7 @@
     instance.getTotalSize();
     const rowOffset = instance.getOffsetForIndex(index, "start")?.[0];
     if (rowOffset === undefined) return;
-    const memberOffset = emptyMemberOffset(index, jump.ordinal);
+    const memberOffset = getMemberOffset(index, jump.ordinal);
     const offset = rowOffset + memberOffset;
     const previousOffset = untrack(() => jump.offset);
     jump.offset = offset;
@@ -839,6 +893,17 @@
     return match ? `${match.ordinal}:${match.blockKey}:${match.occurrence}` : "";
   });
 
+  // Row of the current match in ascending display order. The reveal effect
+  // re-runs when the match moves within the rendered rows (filters, mode,
+  // history loading in front of it), not when a live refresh adds rows: that
+  // must leave the user's scroll position alone. A $derived is needed so the
+  // effect sees the number, not the rebuilt items array.
+  let searchMatchRow = $derived.by(() => {
+    const ordinal = inSessionSearch.resolvedCurrent?.ordinal;
+    if (ordinal === undefined) return -1;
+    return displayItemsAsc.findIndex((item) => item.ordinals.includes(ordinal));
+  });
+
   async function revealSearchMatch(match: Match, sessionId: string, reqId: number): Promise<boolean> {
     return revealMatch({
       ordinal: match.ordinal,
@@ -859,11 +924,11 @@
     const request = inSessionSearch.navigationRevision;
     const key = searchRevealKey;
     const sessionId = messages.sessionId;
-    const count = displayItemsAsc.length;
+    const matchRow = searchMatchRow;
     const newestFirst = ui.sortNewestFirst;
     if (!inSessionSearch.isActive || !key || !sessionId || !containerRef) return;
     void request;
-    void count;
+    void matchRow;
     void newestFirst;
     return untrack(() => {
       const match = inSessionSearch.resolvedCurrent;
@@ -953,7 +1018,7 @@
     {/snippet}
   </EmptyState>
 {:else if messages.loading && messages.messages.length === 0}
-  <EmptyState title={m.message_list_loading()} />
+  <LoadingState align="center" label={m.message_list_loading()} />
 {:else if sessions.activeSessionNotFound && messages.messages.length === 0}
   <div class="missing-session" {@attach errorTelemetry("session")}>
     <EmptyState
@@ -968,8 +1033,24 @@
       </Button>
     </EmptyState>
   </div>
+{:else if messages.loadError && messages.messages.length === 0}
+  <LoadError
+    class="message-list-error"
+    message={messages.loadError}
+    onRetry={() => void messages.retryLoad()}
+    telemetry="session"
+  />
 {:else}
+  {#if messages.loadError}
+    <LoadError
+      class="message-list-error"
+      message={messages.loadError}
+      onRetry={() => void messages.retryLoad()}
+      telemetry="session"
+    />
+  {/if}
   <SessionFindView
+    bind:viewport={findViewportRef}
     items={displayItemsAsc}
     totalSize={virtualizer.instance?.getTotalSize() ?? 0}
     newestFirst={ui.sortNewestFirst}
@@ -983,6 +1064,7 @@
     data-loaded={!messages.loading}
     onscroll={handleScroll}
     use:manualScrollIntent
+    {@attach overlayScrollbars({ axis: "y", host: findViewportRef })}
   >
     <div
       style="height: {virtualizer.instance?.getTotalSize() ?? 0}px; width: 100%; position: relative;"
@@ -1002,7 +1084,7 @@
             onclick={(event) => {
               const sel = window.getSelection();
               if (sel && sel.toString().length > 0) return;
-              ui.selectOrdinal(clickedEmptyMemberOrdinal(item, event.target) ?? item.ordinals[0]!);
+              ui.selectOrdinal(clickedEmptyMemberOrdinal(item, event.target) ?? primaryOrdinal(item));
             }}
           >
             {#if item.kind !== "tool-group" && readProgressDivider !== null && item.ordinals.includes(readProgressDivider.ordinal)}
@@ -1037,7 +1119,9 @@
             {:else}
               <MessageContent
                 message={item.message}
+                skillMessage={item.skill}
                 searchOrdinal={item.message.ordinal}
+                revealed={item.message.ordinal === sessionScope.revealedOrdinal}
               />
             {/if}
           </div>
@@ -1053,11 +1137,15 @@
     display: contents;
   }
 
+  :global(.message-list-error) {
+    margin: 8px 12px;
+  }
+
   .message-list-scroll {
     flex: 1;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 8px 0;
+    padding: 4px 0 8px;
     overflow-anchor: none;
   }
 
@@ -1066,9 +1154,17 @@
     overflow-anchor: none;
   }
 
+  /* One reading column for every layout: cards, tool rows, and their
+     timestamps share both edges. The find bar, SignalPanel, and
+     ToolSequencesPanel align their content to the same shared column. */
+  .virtual-row > :global(*) {
+    max-width: var(--reading-column);
+    margin-inline: auto;
+  }
+
   .virtual-row.selected > :global(*) {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: -2px;
+    outline: 1px solid color-mix(in srgb, var(--accent-blue) 65%, transparent);
+    outline-offset: -1px;
     border-radius: var(--radius-md, 6px);
   }
 
@@ -1114,6 +1210,19 @@
     border-radius: 0;
   }
 
+  .layout-compact :global(.tool-group) {
+    padding-inline: 12px;
+  }
+
+  /* Compact packs tool rows 2px tighter than the 24px Default rows (see
+     ToolBlock); the copy trim grows to match so the 26px hover button
+     still does not set the row height. */
+  .layout-compact :global(.tool-group-body),
+  .layout-compact :global(.pg-members) {
+    --tool-row-pad-block: 2px;
+    --tool-row-copy-trim: -2px;
+  }
+
   .layout-compact :global(.message-header) {
     margin-bottom: 4px;
     gap: 6px;
@@ -1132,9 +1241,13 @@
     font-weight: 700;
   }
 
+  /* Token and turn summaries match the timestamp: 11px, the smallest size
+     the transcript uses for text that is read, not just scanned. */
   .layout-compact :global(.timestamp),
-  .layout-compact :global(.group-timestamp) {
-    font-size: 10px;
+  .layout-compact :global(.group-timestamp),
+  .layout-compact :global(.message-tokens),
+  .layout-compact :global(.turn-summary) {
+    font-size: 11px;
   }
 
   .layout-compact :global(.text-content) {
@@ -1147,8 +1260,10 @@
   }
 
   /* ── Stream layout ── */
+  /* Rows touch, but the first prompt keeps the same space under the
+     header as Default (list 4px + row 5px). */
   .layout-stream {
-    padding: 0;
+    padding: 9px 0 0;
   }
 
   .layout-stream .virtual-row {
@@ -1160,16 +1275,26 @@
     padding: 16px 24px;
   }
 
-  /* Stream hides the role header, so pattern mode keeps the patterned bar
-     as the role marker. */
+  /* Stream hides the role header, so the role rail is the only role
+     marker: both roles keep the same thin rule as every other layout, and
+     pattern mode keeps its patterned bars. */
   :global(:root:not([data-message-role-patterns])) .layout-stream :global(.message) {
-    border-left: none;
+    border-left-width: 2px;
+    border-left-style: solid;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
   }
 
+  /* Light takes the Default user card tint, so the prompt reads the same
+     across layouts instead of a stronger gray-blue over the page. */
   .layout-stream :global(.message.is-user) {
+    background: var(--user-bg) !important;
+  }
+
+  :global(:root.dark) .layout-stream :global(.message.is-user) {
     background: color-mix(
       in srgb,
-      var(--role-user-accent) 5%,
+      var(--role-user-accent) 9%,
       transparent
     ) !important;
   }
@@ -1178,8 +1303,24 @@
     background: transparent !important;
   }
 
-  .layout-stream :global(.message-header) {
+  .layout-stream :global(.message-header),
+  .layout-skim :global(.message-header) {
+    display: flex;
+    float: right;
+    gap: 0;
+    min-height: 0;
+    margin: 0 0 0 8px;
+  }
+
+  .layout-stream :global(.message-header > :not(.pin-btn):not(.message-link-btn)),
+  .layout-skim :global(.message-header > :not(.pin-btn):not(.message-link-btn)),
+  .layout-stream :global(.message-header > .fork-btn),
+  .layout-skim :global(.message-header > .fork-btn) {
     display: none;
+  }
+
+  .layout-stream :global(.tool-group) {
+    padding-inline: 24px;
   }
 
   .layout-stream :global(.text-content) {
@@ -1196,8 +1337,10 @@
     padding: 0;
   }
 
-  .layout-skim :global(.message-header) {
-    display: none;
+  /* Skim rows touch, so rounded corners would leave notches between
+     neighboring cards; the run reads as one continuous stack. */
+  .layout-skim :global(.message) {
+    border-radius: 0;
   }
 
   .layout-skim :global(.tool-block) {
@@ -1218,6 +1361,45 @@
     pointer-events: none;
   }
 
+  /* Every tool row, standalone or inside a message, is one full-width
+     band with its name on the prose edge (the message bar plus its 16px
+     padding). Rows inside a message bleed through the message's 16px
+     padding to its bar, so both kinds share one indent and one fill. */
+  .layout-skim .virtual-row > :global(:not(.message) .tool-header) {
+    padding-inline-start: calc(var(--role-assistant-bar-width) + 16px);
+  }
+
+  .layout-skim :global(.message .tool-block),
+  .layout-skim :global(.message .parallel-group) {
+    margin-inline: -16px;
+  }
+
+  /* A parallel group bleeds as a whole; its members then sit flush in it. */
+  .layout-skim :global(.message .parallel-group .tool-block) {
+    margin-inline: 0;
+  }
+
+  .layout-skim :global(.message .tool-header) {
+    padding-inline-start: 16px;
+  }
+
+  /* A standalone Thinking row puts its label on the same edge as the tool
+     names, with its chevron in the gutter before it. */
+  .layout-skim .virtual-row > :global(:not(.message) .thinking-header) {
+    padding-inline-start: calc(var(--role-assistant-bar-width) + 16px - 16px);
+  }
+
+  /* Skim is read by scanning tool names down the left. They keep the
+     calm tool ink and medium weight of the other layouts, so a long MCP
+     name is never the loudest text. Names take their own width and show
+     in full when they fit; only a name wider than most of the row ends in
+     an ellipsis instead of crowding out the command. */
+  .layout-skim :global(.tool-label) {
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .layout-skim :global(.tool-meta),
   .layout-skim :global(.tool-content),
   .layout-skim :global(.diff-view),
@@ -1233,10 +1415,12 @@
     display: none;
   }
 
+  /* Only the block margin is reset, so standalone tool runs keep the
+     reading column's auto inline margins and line up with the messages. */
   .layout-skim :global(.tool-group),
   .layout-skim :global(.parallel-group) {
     border: none;
-    margin: 0;
+    margin-block: 0;
     padding: 0;
     background: transparent;
   }

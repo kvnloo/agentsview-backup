@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/service"
@@ -16,7 +17,7 @@ func (s *Server) registerSearchRoutes() {
 	group := huma.NewGroup(s.api, "/api/v1/search")
 	configureRouteGroup(group, "Search")
 
-	s.get(group, "", "Search sessions", s.humaSearch)
+	s.getLong(group, "", "Search sessions", s.humaSearch)
 	s.getLong(group, "/content", "Search session content", s.humaSearchContent)
 }
 
@@ -25,6 +26,11 @@ type searchSort string
 type contentSearchMode string
 
 type contentSearchScope string
+
+type contentSearchOutput struct {
+	Deadline string `header:"X-AgentsView-Content-Scan-Deadline"`
+	Body     *service.ContentSearchResult
+}
 
 type searchInput struct {
 	DateFrom string     `query:"date_from" format:"date" doc:"Filter sessions active on or after this date"`
@@ -40,7 +46,8 @@ type contentSearchInput struct {
 	Pattern            string             `query:"pattern" doc:"Pattern to search for; mutually exclusive with concepts"`
 	Concepts           []string           `query:"concepts,explode" doc:"Two to five semantic concepts that must all have evidence in one session; repeatable and mutually exclusive with pattern"`
 	Mode               contentSearchMode  `query:"mode" enum:"substring,regex,fts,terms,semantic,hybrid" doc:"Search mode"`
-	Scope              contentSearchScope `query:"scope" enum:"top,all,subordinate" doc:"Semantic/hybrid/terms result scope: top, all, or subordinate (default all)"`
+	KeywordFallback    bool               `query:"allow_keyword_fallback" doc:"Return hybrid keyword matches when semantic search is unavailable"`
+	Scope              contentSearchScope `query:"scope" enum:"top,all,subordinate" doc:"Result scope: top, all, or subordinate (blank lexical scope keeps sidebar child filtering)"`
 	SearchIntent       string             `header:"X-AgentsView-Search-Intent" doc:"Required for semantic/hybrid GET searches"`
 	In                 string             `query:"in" doc:"Comma-separated content sources"`
 	ExcludeSystem      bool               `query:"exclude_system" doc:"Exclude system messages"`
@@ -106,7 +113,7 @@ func (s *Server) humaSearch(
 func (s *Server) humaSearchContent(
 	ctx context.Context,
 	in *contentSearchInput,
-) (*jsonOutput[*service.ContentSearchResult], error) {
+) (*contentSearchOutput, error) {
 	if strings.TrimSpace(in.Pattern) == "" && len(in.Concepts) == 0 {
 		return nil, apiError(http.StatusBadRequest, "pattern or concepts required")
 	}
@@ -141,10 +148,12 @@ func (s *Server) humaSearchContent(
 	if err != nil {
 		return nil, apiError(http.StatusBadRequest, err.Error())
 	}
+	ctx = db.WithContentScanBudget(ctx)
 	res, err := s.sessions.SearchContent(ctx, service.ContentSearchRequest{
 		Pattern:            in.Pattern,
 		Concepts:           in.Concepts,
 		Mode:               string(in.Mode),
+		KeywordFallback:    in.KeywordFallback,
 		Sources:            sources,
 		ExcludeSystem:      in.ExcludeSystem,
 		Reveal:             in.Reveal,
@@ -198,7 +207,11 @@ func (s *Server) humaSearchContent(
 	if res.Matches == nil {
 		res.Matches = []db.ContentMatch{}
 	}
-	return &jsonOutput[*service.ContentSearchResult]{Body: res}, nil
+	out := &contentSearchOutput{Body: res}
+	if deadline := db.ContentScanDeadline(ctx); !deadline.IsZero() {
+		out.Deadline = deadline.UTC().Format(time.RFC3339Nano)
+	}
+	return out, nil
 }
 
 func requiresSemanticSearchIntent(mode contentSearchMode) bool {

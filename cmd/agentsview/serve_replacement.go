@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
@@ -43,9 +44,12 @@ func prepareForegroundServeDaemon(ctx context.Context,
 	if cfg == nil {
 		return false, noRelease, errors.New("nil config")
 	}
-	decision := decideServeDaemonReplacement(*cfg, opts)
+	decision := decideServeDaemonReplacement(ctx, *cfg, opts)
 	switch decision.Action {
 	case serveReplacementNone:
+		if release, ok := foregroundServeLaunchLocks.Load(backgroundLaunchLockPath(cfg.DataDir)); ok {
+			return true, release.(func()), nil
+		}
 		if runningAsBackgroundChild() {
 			return true, noRelease, nil
 		}
@@ -73,7 +77,7 @@ func prepareForegroundServeDaemon(ctx context.Context,
 			return false, noRelease, err
 		}
 
-		ownsStartLock, acquiredStartLock := markDaemonStarting(cfg.DataDir)
+		ownsStartLock, acquiredStartLock := markDaemonStarting(ctx, cfg.DataDir)
 		if !ownsStartLock {
 			releaseReplacementLock()
 			return false, noRelease, errors.New("agentsview serve startup is already in progress; " +
@@ -105,22 +109,44 @@ func prepareForegroundServeDaemon(ctx context.Context,
 	}
 }
 
+var errForegroundLaunchInProgress = errors.New(
+	"agentsview serve --background is already in progress; " +
+		"wait for it to finish or run `agentsview daemon status`",
+)
+
 func acquireForegroundServeLaunchLock(cfg config.Config) (func(), error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating data dir: %w", err)
 	}
 	lock, ok := acquireBackgroundLaunchLock(cfg.DataDir)
 	if !ok {
-		return nil, errors.New("agentsview serve --background is already in progress; " +
-			"wait for it to finish or run `agentsview daemon status`",
-		)
+		return nil, errForegroundLaunchInProgress
 	}
 	path := backgroundLaunchLockPath(cfg.DataDir)
-	foregroundServeLaunchLocks.Store(path, struct{}{})
-	return sync.OnceFunc(func() {
+	release := sync.OnceFunc(func() {
 		foregroundServeLaunchLocks.Delete(path)
 		_ = lock.Unlock()
-	}), nil
+	})
+	foregroundServeLaunchLocks.Store(path, release)
+	return release, nil
+}
+
+// waitForegroundServeLaunchLock retries while a replacement that was just
+// started still holds the launch lock, until it publishes its runtime record.
+func waitForegroundServeLaunchLock(ctx context.Context, cfg config.Config) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, backgroundServeReadyTimeout)
+	defer cancel()
+	for ctx.Err() == nil {
+		release, err := acquireForegroundServeLaunchLock(cfg)
+		if !errors.Is(err, errForegroundLaunchInProgress) {
+			return release, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return nil, ctx.Err()
 }
 
 func ownsForegroundServeLaunchLock(dataDir string) bool {
@@ -145,19 +171,19 @@ func checkForegroundReplacementDataVersion(ctx context.Context,
 }
 
 func decideServeDaemonReplacement(
-	cfg config.Config, opts serveReplacementOptions,
+	ctx context.Context, cfg config.Config, opts serveReplacementOptions,
 ) serveReplacementDecision {
-	if rt := FindDaemonRuntime(cfg.DataDir, cfg.AuthToken); rt != nil &&
+	if rt := FindDaemonRuntime(ctx, cfg.DataDir, cfg.AuthToken); rt != nil &&
 		!rt.ReadOnly {
 		return decideCompatibleServeDaemonReplacement(rt, opts)
 	}
 
-	rt, compatErr := findIncompatibleWritableDaemonRuntime(
+	rt, compatErr := findIncompatibleWritableDaemonRuntime(ctx,
 		cfg.DataDir, cfg.AuthToken,
 	)
 	if rt == nil {
 		if opts.Replace {
-			if rt := findConfirmedUnreachableWritableDaemonRuntime(cfg); rt != nil {
+			if rt := findConfirmedUnreachableWritableDaemonRuntime(ctx, cfg); rt != nil {
 				return serveReplacementDecision{
 					Action:  serveReplacementExplicit,
 					Runtime: rt,
@@ -171,9 +197,9 @@ func decideServeDaemonReplacement(
 }
 
 func findConfirmedUnreachableWritableDaemonRuntime(
-	cfg config.Config,
+	ctx context.Context, cfg config.Config,
 ) *DaemonRuntime {
-	for _, rec := range liveDaemonRecords(cfg.DataDir) {
+	for _, rec := range liveDaemonRecords(ctx, cfg.DataDir) {
 		rt := daemonRuntimeFromRecord(rec)
 		if rt.ReadOnly {
 			continue

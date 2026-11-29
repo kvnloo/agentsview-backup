@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/parser"
 )
 
@@ -251,14 +252,29 @@ func (d *DB) CopyOrphanedDataFromExcluding(
 		); err != nil {
 			return nil, fmt.Errorf("sanitizing orphaned data: %w", err)
 		}
+		if !oldDBHasColumn(ctx, tx, "sessions", "structured_pr_links") {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET structured_pr_links=pr_links WHERE id IN (SELECT id FROM _orphaned_ids)`); err != nil {
+				return nil, err
+			}
+		}
 		if err := applyArchiveContentToCopiedSessionsTx(
 			ctx, tx, "_orphaned_ids", d.ArchiveContent(), sourceVersion,
 		); err != nil {
 			return nil, fmt.Errorf("projecting orphaned data: %w", err)
 		}
+		if !d.usageOnlyStorage() {
+			for _, id := range ids {
+				if err := refreshSessionPromptPRLinksTx(ctx, tx, id); err != nil {
+					return nil, fmt.Errorf("refreshing orphaned prompt PR links: %w", err)
+				}
+			}
+		}
 		if err := clearCopiedSelfParents(ctx, tx, "_orphaned_ids"); err != nil {
 			return nil, err
 		}
+	}
+	if err := copyResyncFrustrationMarkers(ctx, tx, d.usageOnlyStorage()); err != nil {
+		return nil, fmt.Errorf("copying frustration markers: %w", err)
 	}
 	if err := retainConversationTombstonesTx(ctx, tx); err != nil {
 		return nil, fmt.Errorf("retaining conversation tombstones: %w", err)
@@ -278,6 +294,36 @@ func (d *DB) CopyOrphanedDataFromExcluding(
 	}
 
 	return ids, nil
+}
+
+func copyResyncFrustrationMarkers(ctx context.Context, tx *sql.Tx, usageOnly bool) error {
+	if usageOnly || !oldDBHasTable(ctx, tx, "session_frustration_markers") {
+		return nil
+	}
+	// Reparsed sessions were reconciled above. For copied orphans, compare
+	// prompts after sanitization and projection before reusing their counts.
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO main.session_frustration_markers
+		(session_id, transcript_key, marker_version, count)
+		SELECT current.id, current.transcript_revision || '|' || current.created_at,
+			markers.marker_version, markers.count
+		FROM main.sessions current
+		LEFT JOIN _orphaned_ids orphan ON orphan.id = current.id
+		JOIN old_db.sessions old ON old.id = COALESCE(orphan.source_id, current.id)
+		JOIN old_db.session_frustration_markers markers ON markers.session_id = old.id
+		WHERE current.transcript_revision = old.transcript_revision
+			AND markers.transcript_key = old.transcript_revision || '|' || old.created_at
+			AND current.deleted_at IS NULL
+			AND (orphan.id IS NULL OR (
+				NOT EXISTS (SELECT ordinal, content FROM old_db.messages
+					WHERE session_id = old.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0
+					EXCEPT SELECT ordinal, content FROM main.messages
+					WHERE session_id = current.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0)
+				AND NOT EXISTS (SELECT ordinal, content FROM main.messages
+					WHERE session_id = current.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0
+					EXCEPT SELECT ordinal, content FROM old_db.messages
+					WHERE session_id = old.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0)
+			))`)
+	return err
 }
 
 // CopyTrashedDataFrom copies soft-deleted sessions and their
@@ -378,10 +424,22 @@ func (d *DB) CopyTrashedDataFrom(ctx context.Context, sourcePath string) ([]stri
 	); err != nil {
 		return nil, fmt.Errorf("sanitizing trashed data: %w", err)
 	}
+	if !oldDBHasColumn(ctx, tx, "sessions", "structured_pr_links") {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET structured_pr_links=pr_links WHERE id IN (SELECT id FROM _trashed_ids)`); err != nil {
+			return nil, err
+		}
+	}
 	if err := applyArchiveContentToCopiedSessionsTx(
 		ctx, tx, "_trashed_ids", d.ArchiveContent(), sourceVersion,
 	); err != nil {
 		return nil, fmt.Errorf("projecting trashed data: %w", err)
+	}
+	if !d.usageOnlyStorage() {
+		for _, id := range ids {
+			if err := refreshSessionPromptPRLinksTx(ctx, tx, id); err != nil {
+				return nil, fmt.Errorf("refreshing trashed prompt PR links: %w", err)
+			}
+		}
 	}
 	// Keep the archived transcript under its page ID before the upgrade loses
 	// the filename mapping. Retain an empty thread row for legacy trash scope;
@@ -482,6 +540,7 @@ func (d *DB) CopySyncStateFrom(ctx context.Context, sourcePath string) error {
 			   OR key LIKE 'artifact\_%' ESCAPE '\'
 			   OR key LIKE 'machine\_label:%' ESCAPE '\'
 			   OR key LIKE 'machine\_alias:%' ESCAPE '\'
+			   OR key LIKE 'machine\_origin:%' ESCAPE '\'
 			   OR key = ?`, subagentParentRepairQueueStateKey); err != nil {
 			return fmt.Errorf("copying sync state: %w", err)
 		}
@@ -1101,6 +1160,34 @@ const codexLegacyPageHeaderDataVersion = 134
 // codexThreadIdentityDataVersion preserves the first session_meta identity.
 const codexThreadIdentityDataVersion = 137
 
+// CopyCommitTrailersFrom preserves Git evidence before rebuild reconciliation.
+func (d *DB) CopyCommitTrailersFrom(ctx context.Context, sourcePath string) error {
+	if d.ArchiveContent().UsageOnly() {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	conn, err := d.getWriter().Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquiring connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "ATTACH DATABASE ? AS old_db", sourcePath); err != nil {
+		return fmt.Errorf("attaching source db: %w", err)
+	}
+	defer func() { _, _ = execWithoutCancel(ctx, conn, "DETACH DATABASE old_db") }()
+	var hasTrailers bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM old_db.sqlite_master WHERE type='table' AND name='commit_trailers')`).Scan(&hasTrailers); err != nil {
+		return err
+	}
+	if hasTrailers {
+		if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO commit_trailers SELECT * FROM old_db.commit_trailers`); err != nil {
+			return fmt.Errorf("copying commit trailers: %w", err)
+		}
+	}
+	return nil
+}
+
 // CopyExcludedSessionsFrom copies the excluded_sessions table
 // from the source DB so permanently deleted sessions survive
 // full DB rebuilds. The source must not have active connections.
@@ -1169,9 +1256,7 @@ func (d *DB) CopyExcludedSessionsFrom(
 	if sourceVersion < codexRevertPageDataVersion {
 		// Deleted rows no longer retain file names, so unknown page IDs cannot
 		// be enumerated. Preserve the old whole-thread deletion instead.
-		scope = `CASE WHEN id GLOB 'codex:*' OR id GLOB '*~codex:*'
-			OR id GLOB 'traex:*' OR id GLOB '*~traex:*'
-			OR id GLOB 'augure-code:*' OR id GLOB '*~augure-code:*'
+		scope = `CASE WHEN ` + codexFormatIDGlobSQL + `
 			THEN 1 ELSE ` + scope + ` END`
 	}
 	_, err = conn.ExecContext(ctx, `
@@ -1191,7 +1276,7 @@ func (d *DB) CopyExcludedSessionsFrom(
 		JOIN excluded_sessions thread
 		  ON thread.id = substr(page.id, 1, length(page.id) - 37)
 		WHERE thread.include_codex_pages = 1
-		  AND page.agent IN ('codex', 'traex', 'augure-code')
+		  AND page.agent IN (`+codexFormatAgentsSQL+`)
 		  AND substr(page.id, -37, 1) = '_'`)
 	if err != nil {
 		return fmt.Errorf("copying excluded Codex pages: %w", err)
@@ -1205,7 +1290,7 @@ func (d *DB) CopyExcludedSessionsFrom(
 			FROM main.sessions page
 			JOIN excluded_sessions legacy
 			  ON legacy.id = substr(page.id, 1, length(page.id) - 73) || substr(page.id, -36)
-			WHERE page.agent IN ('codex', 'traex', 'augure-code')
+			WHERE page.agent IN (`+codexFormatAgentsSQL+`)
 			  AND substr(page.id, -37, 1) = '_'`)
 		if err != nil {
 			return fmt.Errorf("copying excluded legacy Codex pages: %w", err)
@@ -1218,6 +1303,21 @@ func (d *DB) CopyExcludedSessionsFrom(
 			}
 		}
 	}
+	if d.ArchiveContent() == config.ArchiveContentFull {
+		var hasLinks bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM old_db.sqlite_master WHERE type='table' AND name='commit_links')`).Scan(&hasLinks); err != nil {
+			return err
+		}
+		if hasLinks {
+			if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO commit_links
+    (session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,project)
+    SELECT l.session_id,l.sha,l.branch,l.subject,l.repository,l.message_ordinal,l.call_index,l.tool_use_id,l.committed_at,l.project
+    FROM old_db.commit_links l WHERE NOT EXISTS (SELECT 1 FROM old_db.sessions s WHERE s.id=l.session_id)`); err != nil {
+				return fmt.Errorf("copying excluded commit links: %w", err)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -1320,7 +1420,7 @@ func (d *DB) CopySessionMetadataFrom(
 			SET deleted_at = old_s.deleted_at
 			FROM old_db.sessions old_s
 			WHERE old_s.id = substr(page.id, 1, length(page.id) - 37)
-			  AND page.agent IN ('codex', 'traex', 'augure-code')
+			  AND page.agent IN (`+codexFormatAgentsSQL+`)
 			  AND substr(page.id, -37, 1) = '_'
 			  AND `+trashFilter); err != nil {
 			return fmt.Errorf("copying Codex revert page trash: %w", err)
@@ -1329,7 +1429,7 @@ func (d *DB) CopySessionMetadataFrom(
 			UPDATE main.sessions SET trash_includes_codex_pages = 1
 			FROM old_db.sessions old_s
 			WHERE main.sessions.id = old_s.id
-			  AND old_s.agent IN ('codex', 'traex', 'augure-code')
+			  AND old_s.agent IN (`+codexFormatAgentsSQL+`)
 			  AND `+trashFilter); err != nil {
 			return fmt.Errorf("retaining legacy Codex trash scope: %w", err)
 		}
@@ -1434,6 +1534,20 @@ func (d *DB) CopySessionMetadataFrom(
 		}
 		if _, err := applySessionExternalParents(ctx, tx); err != nil {
 			return err
+		}
+	}
+	// A reparsed worker whose spawner is gone has no spawn edge left to link
+	// it, so it keeps the spawn record and subagent role the old archive held.
+	if oldDBHasColumn(ctx, tx, "sessions", "spawn_linked") {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE main.sessions
+			SET spawn_linked = 1,
+				relationship_type = IIF(COALESCE(relationship_type, '') = ''
+					AND COALESCE(parent_session_id, '') = ''
+					AND parser_relationship_type = 'subagent', 'subagent', relationship_type)
+			WHERE spawn_linked = 0
+			  AND id IN (SELECT id FROM old_db.sessions WHERE spawn_linked = 1)`); err != nil {
+			return fmt.Errorf("copying session spawn records: %w", err)
 		}
 	}
 
@@ -1645,29 +1759,47 @@ func (d *DB) CopySessionMetadataFrom(
 			DELETE FROM main.cursor_usage_events`); err != nil {
 			return fmt.Errorf("clearing cursor usage events: %w", err)
 		}
+		agentColumn := "'cursor'"
+		if oldDBHasColumn(ctx, tx, "cursor_usage_events", "agent") {
+			agentColumn = "agent"
+		}
+		accountID, polledAt := "''", "''"
+		if oldDBHasColumn(ctx, tx, "cursor_usage_events", "account_user_id") {
+			accountID, polledAt = "account_user_id", "account_polled_at"
+		}
+		conversationID := "''"
+		if oldDBHasColumn(ctx, tx, "cursor_usage_events", "conversation_id") {
+			conversationID = "conversation_id"
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO main.cursor_usage_events (
+				agent,
 				occurred_at, model, kind,
 				input_tokens, output_tokens,
 				cache_write_tokens, cache_read_tokens,
 				charged_microdollars, cursor_token_fee_microdollars,
-				user_id, user_email, is_headless, dedup_key
+				user_id, user_email, is_headless, dedup_key, account_user_id, account_polled_at, conversation_id
 			)
-			SELECT
+			SELECT `+agentColumn+`,
 				occurred_at, model, kind,
 				input_tokens, output_tokens,
 				cache_write_tokens, cache_read_tokens,
 				charged_microdollars, cursor_token_fee_microdollars,
-				user_id, user_email, is_headless, dedup_key
+				user_id, user_email, is_headless, dedup_key, `+accountID+`, `+polledAt+`, `+conversationID+`
 			FROM old_db.cursor_usage_events
 			ORDER BY occurred_at, id`); err != nil {
 			return fmt.Errorf("copying cursor usage events: %w", err)
 		}
 	}
+	if oldDBHasTable(ctx, tx, "cursor_account_polls") {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM main.cursor_account_polls; INSERT INTO main.cursor_account_polls SELECT account_user_id, hour_start, polled_at FROM old_db.cursor_account_polls`); err != nil {
+			return fmt.Errorf("copying Cursor account polls: %w", err)
+		}
+	}
 
 	// database_id identifies the new physical generation and is never
 	// copied: every mirror push keys its incremental cursors to it, so the
-	// first push after a resync (DuckDB, PostgreSQL and ClickHouse alike)
+	// first push after a resync (PostgreSQL and ClickHouse alike)
 	// republishes everything and drops rows missing locally. That also
 	// makes journal continuity across the swap worthless, which is why the
 	// publication-revision counters are not copied either — the fresh
@@ -1684,7 +1816,14 @@ func (d *DB) CopySessionMetadataFrom(
 				'database_id',
 				'project_identity_publication_revision',
 				'session_deletion_publication_revision',
+				'usage_change_revision',
+				'analytics_change_revision',
+				'usage_pricing_revision',
 				'conversation_publication_revision',
+				'conversation_pruned_revision',
+				'conversation_prune_mark',
+				'conversation_usage_revision',
+				'conversation_tool_revision',
 				'worktree_mapping_publication_revision'
 			)
 			AND key NOT GLOB 'remote_import_data_version:*'
@@ -1703,11 +1842,9 @@ func (d *DB) CopySessionMetadataFrom(
 		}
 	}
 
-	// The session_deletion_changes journal is deliberately NOT copied from
-	// the source: its only consumers (the DuckDB mirror and internal/db)
-	// full-rebuild after every resync because the database_id changed, so
-	// journal continuity across the swap has no consumer. The fresh
-	// database's journal starts over with its own counter.
+	// The session_deletion_changes and usage_session_changes journals start
+	// over with their own counters. Consumers rebuild after a resync changes
+	// database_id, so they don't need journal continuity across the swap.
 
 	if oldDBHasTable(ctx, tx, "project_identity_observations") {
 		identityColumn := func(name, fallback string) string {
@@ -1795,6 +1932,14 @@ func (d *DB) CopySessionMetadataFrom(
 			WHERE NOT (
 				session_project_identity_snapshots.recorded_git_remote != ''
 				AND (excluded.remote_resolution = 'ambiguous' OR trim(excluded.git_remote) = '')
+			) AND NOT (
+				-- An old placeholder with no identity key and no recorded root
+				-- carries no historical evidence, so it never replaces a
+				-- publishable identity the rebuild just recorded.
+				trim(excluded.key_source) = '' AND trim(excluded.worktree_root_path) = ''
+				AND trim(excluded.root_path) = ''
+				AND (trim(session_project_identity_snapshots.key_source) != ''
+					OR trim(session_project_identity_snapshots.worktree_root_path) != '')
 			)`); err != nil {
 			return fmt.Errorf("copying session project identity snapshots: %w", err)
 		}
@@ -2113,8 +2258,10 @@ func orphanSessionCols(ctx context.Context, tx *sql.Tx) string {
 	if oldDBHasColumn(ctx, tx, "sessions", "parser_parent_session_id") {
 		cols = append(cols, "parser_parent_session_id")
 	}
-	if oldDBHasColumn(ctx, tx, "sessions", "parser_relationship_type") {
-		cols = append(cols, "parser_relationship_type")
+	for _, c := range []string{"parser_relationship_type", "relationship_inferred", "spawn_linked"} {
+		if oldDBHasColumn(ctx, tx, "sessions", c) {
+			cols = append(cols, c)
+		}
 	}
 	for _, c := range []string{"agent_label", "entrypoint", "session_kind"} {
 		if oldDBHasColumn(ctx, tx, "sessions", c) {
@@ -2154,7 +2301,7 @@ func orphanSessionCols(ctx context.Context, tx *sql.Tx) string {
 		"missing_verification_count",
 		"duplicate_prompt_count", "no_code_context_count",
 		"runaway_tool_loop_count",
-		"cwd", "git_branch", "pr_links", "source_session_id",
+		"cwd", "git_branch", "pr_links", "structured_pr_links", "source_session_id",
 		"source_version", "group_key", "transcript_fidelity", "parser_malformed_lines",
 		"is_truncated", "last_write_incremental",
 		"termination_status", "transcript_revision",
@@ -2301,7 +2448,7 @@ func reconcileTranscriptRevisionsTx(
 					FROM main.tool_result_events WHERE session_id = current.id
 				)
 			THEN old.transcript_revision
-			ELSE CAST(CAST(old.transcript_revision AS INTEGER) + 1 AS TEXT)
+			ELSE CAST(old.transcript_revision AS INTEGER) + 1
 			END
 			FROM old_db.sessions AS old
 			WHERE old.id = current.id
@@ -2353,6 +2500,20 @@ func copySessionDataForIDs(
 		}
 	}
 
+	if oldDBHasTable(ctx, tx, "codex_fork_state") {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO codex_fork_state (session_id, state_json)
+ SELECT copied.id, state.state_json FROM old_db.codex_fork_state state
+ JOIN `+tempIDsTable+` copied ON copied.source_id = state.session_id`); err != nil {
+			return fmt.Errorf("copying Codex fork provenance: %w", err)
+		}
+	}
+	if oldDBHasTable(ctx, tx, "codex_cloud_accounts") {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO codex_cloud_accounts (session_id, account_key)
+ SELECT copied.id, account.account_key FROM old_db.codex_cloud_accounts account
+ JOIN `+tempIDsTable+` copied ON copied.source_id = account.session_id`); err != nil {
+			return fmt.Errorf("copying Codex cloud accounts: %w", err)
+		}
+	}
 	if oldDBHasTable(ctx, tx, "claude_subagent_sources") {
 		if _, err := tx.ExecContext(ctx,
 			"INSERT OR IGNORE INTO claude_subagent_sources (session_id, file_path) "+
@@ -2437,17 +2598,26 @@ func copySessionDataForIDs(
 		"source_type", "source_subtype", "prompt_source",
 		"source_uuid", "source_parent_uuid",
 		"is_sidechain", "is_compact_boundary",
-		"thinking_text", "dialogue_text",
+		"thinking_text", "dialogue_text", "dialogue_is_content",
 	} {
 		if oldDBHasColumn(ctx, tx, "messages", c) {
 			msgCols.WriteString(", " + c)
 		}
 	}
+	insertCols := msgCols.String()
+	selectCols := strings.TrimPrefix(insertCols, "session_id, ")
+	// Compute the stored usage counters from the copied JSON, so a source
+	// archive from before those columns copies the same values a write stores.
+	if oldDBHasColumn(ctx, tx, "messages", "token_usage") {
+		insertCols += ", usage_output_tokens, usage_web_search_requests"
+		selectCols += ", agentsview_usage_output_tokens(token_usage)" +
+			", agentsview_usage_web_search_requests(token_usage)"
+	}
 	// Restrict the source scan as well as mapping IDs. The join alone scans
 	// the whole archive even when only one session is missing.
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO messages ("+msgCols.String()+") "+
-			"SELECT copied.id, "+strings.TrimPrefix(msgCols.String(), "session_id, ")+" FROM old_db.messages old_m "+
+		"INSERT INTO messages ("+insertCols+") "+
+			"SELECT copied.id, "+selectCols+" FROM old_db.messages old_m "+
 			"JOIN "+tempIDsTable+" copied ON copied.source_id = old_m.session_id "+
 			"WHERE old_m.session_id IN (SELECT source_id FROM "+tempIDsTable+")",
 	); err != nil {
@@ -2469,12 +2639,16 @@ func copySessionDataForIDs(
 				input_tokens, output_tokens,
 				cache_creation_input_tokens, cache_read_input_tokens,
 				reasoning_tokens, cost_microdollars, cost_status, cost_source,
-				occurred_at, dedup_key`
+				occurred_at, dedup_key, occurred_at_us`
+		// Derive occurred_at_us from the text rather than copy it, so rows
+		// from an archive that predates the column get one too.
 		usageEventSelect += `,
 				input_tokens, output_tokens,
 				cache_creation_input_tokens, cache_read_input_tokens,
 				reasoning_tokens, cost_microdollars, cost_status, cost_source,
-				occurred_at, dedup_key`
+				occurred_at, dedup_key,
+				CASE WHEN typeof(occurred_at) = 'text'
+					THEN agentsview_timestamp_unix_micro(occurred_at) END`
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO usage_events (`+usageEventCols+`)
 			SELECT `+usageEventSelect+`
@@ -2496,6 +2670,18 @@ func copySessionDataForIDs(
 			)`,
 		); err != nil {
 			return fmt.Errorf("copying session_plan_usage: %w", err)
+		}
+	}
+	if oldDBHasTable(ctx, tx, "session_usage_totals") {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_usage_totals (session_id, `+SessionUsageTotalColumns+`)
+			SELECT session_id, `+SessionUsageTotalColumns+`
+			FROM old_db.session_usage_totals
+			WHERE session_id IN (
+				SELECT id FROM `+tempIDsTable+`
+			)`,
+		); err != nil {
+			return fmt.Errorf("copying session_usage_totals: %w", err)
 		}
 	}
 
@@ -2561,19 +2747,29 @@ func copySessionDataForIDs(
 	}
 
 	if oldDBHasTable(ctx, tx, "tool_result_events") {
+		var metadataColumns []string
+		for _, column := range []string{"raw_content_digest", "summary_participates"} {
+			if oldDBHasColumn(ctx, tx, "tool_result_events", column) {
+				metadataColumns = append(metadataColumns, column)
+			}
+		}
+		metadata := ""
+		if len(metadataColumns) > 0 {
+			metadata = ", " + strings.Join(metadataColumns, ", ")
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO tool_result_events
 				(session_id, tool_call_message_ordinal,
 				 call_index, tool_use_id, agent_id,
 				 subagent_session_id, source, status,
 				 content, content_length, timestamp,
-				 event_index)
+				 event_index`+metadata+`)
 			SELECT
 				`+sessionID+`, tool_call_message_ordinal,
 				call_index, tool_use_id, agent_id,
 				subagent_session_id, source, status,
 				content, content_length, timestamp,
-				event_index
+				event_index`+metadata+`
 			FROM old_db.tool_result_events
 			WHERE session_id IN (
 				SELECT source_id FROM `+tempIDsTable+`
@@ -2582,6 +2778,15 @@ func copySessionDataForIDs(
 			return fmt.Errorf(
 				"copying tool_result_events: %w", err,
 			)
+		}
+	}
+
+	if oldDBHasTable(ctx, tx, "commit_links") {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO commit_links
+   (session_id,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,project)
+   SELECT `+sessionID+`,sha,branch,subject,repository,message_ordinal,call_index,tool_use_id,committed_at,project
+   FROM old_db.commit_links WHERE session_id IN (SELECT source_id FROM `+tempIDsTable+`)`); err != nil {
+			return fmt.Errorf("copying commit links: %w", err)
 		}
 	}
 
@@ -3149,10 +3354,24 @@ func prepareCodexSessionIDMap(ctx context.Context, conn *sql.Conn, includeLegacy
 	return version, nil
 }
 
+// codexFormatAgentsSQL is the quoted SQL IN list of agents whose sessions are
+// Codex rollout pages, and codexFormatIDGlobSQL matches their session IDs with
+// or without a host prefix. Agent names are fixed identifiers, so inlining
+// them is safe.
+var codexFormatAgentsSQL, codexFormatIDGlobSQL = func() (string, string) {
+	var in, globs []string
+	for _, agent := range parser.CodexFormatAgents() {
+		in = append(in, "'"+string(agent)+"'")
+		globs = append(globs,
+			"id GLOB '"+string(agent)+":*'", "id GLOB '*~"+string(agent)+":*'")
+	}
+	return strings.Join(in, ", "), strings.Join(globs, " OR ")
+}()
+
 func codexThreadCorrections(ctx context.Context, conn *sql.Conn) (map[string]string, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT old.id, fresh.id
 		FROM old_db.sessions old JOIN main.sessions fresh ON fresh.file_path = old.file_path
-		WHERE old.agent IN ('codex', 'traex', 'augure-code') AND fresh.agent = old.agent
+		WHERE old.agent IN (`+codexFormatAgentsSQL+`) AND fresh.agent = old.agent
 		  AND old.id != fresh.id AND fresh.deleted_at IS NULL AND old.deleted_at IS NULL
 		  AND old.id NOT IN (SELECT id FROM main.excluded_sessions)`)
 	if err != nil {
@@ -3183,10 +3402,8 @@ func isCodexThreadCorrection(threads map[string]string, targets map[string]bool,
 func codexRowsReparsedElsewhere(ctx context.Context, conn *sql.Conn) (map[string]string, error) {
 	rows, err := conn.QueryContext(ctx, `
 		SELECT id, file_path FROM old_db.sessions
-		WHERE agent IN (?, ?, ?)
-		  AND file_path IS NOT NULL`,
-		string(parser.AgentCodex), string(parser.AgentTraeX), string(parser.AgentAugureCode),
-	)
+		WHERE agent IN (`+codexFormatAgentsSQL+`)
+		  AND file_path IS NOT NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("finding stale codex rows: %w", err)
 	}
@@ -3216,9 +3433,7 @@ func excludeLegacyCodexPagesByFileName(ctx context.Context, conn *sql.Conn) erro
 	rows, err := conn.QueryContext(ctx, `
 		SELECT id, file_path, created_at FROM old_db.excluded_sessions
 		WHERE file_path IS NOT NULL
-		  AND (id GLOB 'codex:*' OR id GLOB '*~codex:*'
-		    OR id GLOB 'traex:*' OR id GLOB '*~traex:*'
-		    OR id GLOB 'augure-code:*' OR id GLOB '*~augure-code:*')`)
+		  AND (`+codexFormatIDGlobSQL+`)`)
 	if err != nil {
 		return fmt.Errorf("reading excluded Codex file names: %w", err)
 	}

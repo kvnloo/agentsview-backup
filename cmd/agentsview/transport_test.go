@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -364,7 +366,7 @@ func TestDetectTransport_LocalDaemonUnreachableDoesNotSetDirectIncompatible(t *t
 // The startup-wait hook reports no daemon, then discovery falls back to direct.
 func TestDetectTransport_DaemonStarting_FallsBackToDirect(t *testing.T) {
 	dir := daemonRuntimeDir(t)
-	MarkDaemonStarting(dir)
+	MarkDaemonStarting(t.Context(), dir)
 	t.Cleanup(func() { UnmarkDaemonStarting(dir) })
 	waited := false
 	stubWaitForDaemonStartupForTransport(t, func(
@@ -383,6 +385,66 @@ func TestDetectTransport_DaemonStarting_FallsBackToDirect(t *testing.T) {
 	// only the start lock and returns direct (writable) since
 	// no runtime record means no daemon claim.
 	assert.Equal(t, transportDirect, tr.Mode)
+}
+
+func TestDetectTransportRoutesStartupProgress(t *testing.T) {
+	setup := func(t *testing.T) (string, context.Context, *bytes.Buffer) {
+		t.Helper()
+		dir := daemonRuntimeDir(t)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		progress := new(bytes.Buffer)
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond) //nolint:kennlint // deadlinetest: the held startup must time out after reporting progress
+		t.Cleanup(cancel)
+		return dir, context.WithValue(ctx, daemonProgressContextKey{}, progress), progress
+	}
+	t.Run("detect", func(t *testing.T) {
+		dir, ctx, progress := setup(t)
+		MarkDaemonStarting(t.Context(), dir)
+		t.Cleanup(func() { UnmarkDaemonStarting(dir) })
+		stubWaitForDaemonStartupForTransport(t, func(context.Context, string, time.Duration, ...string) bool { return false })
+		_, err := detectTransportContext(ctx, dir, "", time.Second)
+		require.NoError(t, err)
+		assert.Contains(t, progress.String(), "server is starting up, waiting")
+	})
+	t.Run("detect external", func(t *testing.T) {
+		dir, ctx, progress := setup(t)
+		holdExternalStartupLockForTest(t, dir)
+		newStartupStateWriter(dir, time.Now).SetPhase("Opening archive")
+		_, err := detectTransportContext(ctx, dir, "", 50*time.Millisecond) //nolint:kennlint // deadlinetest: the held startup ends at the deadline
+		require.ErrorIs(t, err, errServeStartupInProgress)
+		assert.Contains(t, progress.String(), "server is starting up, waiting")
+	})
+	t.Run("startup wait", func(t *testing.T) {
+		dir, ctx, progress := setup(t)
+		MarkDaemonStarting(t.Context(), dir)
+		t.Cleanup(func() { UnmarkDaemonStarting(dir) })
+		newStartupStateWriter(dir, time.Now).SetPhase("Opening archive")
+		WaitForDaemonStartupContext(ctx, dir, 50*time.Millisecond) //nolint:kennlint // deadlinetest: the held startup ends at the deadline
+		assert.Contains(t, progress.String(), "Opening archive")
+	})
+}
+
+func TestEnsureBackgroundServeRoutesLaunchProgress(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := daemonRuntimeDir(t)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	var progress bytes.Buffer
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, daemonProgressContextKey{}, &progress)
+	old := startServeBackgroundProcessForEnsure
+	startServeBackgroundProcessForEnsure = func(ctx context.Context, _ config.Config, _ []string) (*exec.Cmd, string, error) {
+		child := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
+		if err := child.Start(); err != nil {
+			return nil, "", err
+		}
+		return child, "test.log", nil
+	}
+	t.Cleanup(func() { startServeBackgroundProcessForEnsure = old })
+	cfg := config.Config{DataDir: dir}
+	_, err := ensureBackgroundServe(ctx, &cfg, time.Second, false)
+	require.Error(t, err)
+	assert.Contains(t, progress.String(), "Starting agentsview")
 }
 
 func TestEnsureTransport_ReadIntentStartsDaemon(t *testing.T) {
@@ -419,6 +481,22 @@ func TestEnsureTransport_ReadIntentNoDaemonEnvRefusesDirectRead(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "direct SQLite reads are not supported")
 	assert.Contains(t, err.Error(), "agentsview daemon start")
+}
+
+func TestEnsureTransportStalledDaemonRespectsCallerDeadline(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AGENTSVIEW_NO_DAEMON", "")
+	cfg := config.Config{DataDir: dir}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(server.Close)
+	host, port := splitTestServerURL(t, server.URL)
+	writeDaemonRuntimeForTest(t, dir, host, port, version, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: a stalled daemon must obey the caller's deadline.
+	defer cancel()
+	started := time.Now()
+	_, err := ensureTransportContext(ctx, &cfg, transportIntentRead, time.Second)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(started), 500*time.Millisecond)
 }
 
 func TestEnsureTransport_ReadIntentUnreachableDaemonRefusesDirectRead(t *testing.T) {
@@ -478,7 +556,7 @@ func TestEnsureTransport_ReplacesDifferentDaemonVersion(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/intent-%d", tt.name, intent), func(t *testing.T) {
 				dir := daemonRuntimeDir(t)
 				host, port := testPingServer(t)
-				_, err := WriteDaemonRuntimeWithAuthAndNoSync(
+				_, err := WriteDaemonRuntimeWithAuthAndNoSync(nil,
 					dir, host, port, tt.daemon, "", false, false, true, nil,
 				)
 				require.NoError(t, err)
@@ -535,7 +613,7 @@ func TestEnsureTransport_ReadIntentPreservesExplicitNoSyncWhenRestartingOlderDae
 ) {
 	dir := daemonRuntimeDir(t)
 	host, port := testPingServer(t)
-	_, err := WriteDaemonRuntimeWithAuthAndNoSync(
+	_, err := WriteDaemonRuntimeWithAuthAndNoSync(nil,
 		dir, host, port, "1.0.0", "", false, false, false, nil,
 	)
 	require.NoError(t, err)
@@ -898,7 +976,7 @@ func TestEnsureTransport_ArchiveWriteUsesAutoStartWaitForStartingDaemon(
 	t *testing.T,
 ) {
 	dir := daemonRuntimeDir(t)
-	MarkDaemonStarting(dir)
+	MarkDaemonStarting(t.Context(), dir)
 	t.Cleanup(func() { UnmarkDaemonStarting(dir) })
 
 	var gotWait time.Duration
@@ -997,7 +1075,7 @@ func TestBackgroundLaunchWaitReportsProgressAndExtendsWhileWorking(t *testing.T)
 		launchLock, ok := acquireBackgroundLaunchLock(dir)
 		require.True(t, ok)
 		t.Cleanup(func() { _ = launchLock.Unlock() })
-		MarkDaemonStarting(dir)
+		MarkDaemonStarting(t.Context(), dir)
 		t.Cleanup(func() { UnmarkDaemonStarting(dir) })
 		state := newStartupStateWriter(dir, time.Now)
 		state.SetPhase("Opening archive")
@@ -1132,7 +1210,7 @@ func TestWaitForBackgroundLaunchBeforeArchiveWriteRejectsFileDataDir(
 
 func TestEnsureTransportContextCancelDuringStartupWait(t *testing.T) {
 	dir := daemonRuntimeDir(t)
-	MarkDaemonStarting(dir)
+	MarkDaemonStarting(t.Context(), dir)
 	t.Cleanup(func() { UnmarkDaemonStarting(dir) })
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1338,7 +1416,7 @@ func TestServicesUseRunningDaemonBrowserURL(t *testing.T) {
 	defer server.Close()
 	host, port := splitTestServerURL(t, server.URL)
 	dir := t.TempDir()
-	path, err := WriteDaemonRuntimeWithAuthAndNoSync(dir, host, port, "test", "https://viewer.example/base", false, false, false, nil)
+	path, err := WriteDaemonRuntimeWithAuthAndNoSync(nil, dir, host, port, "test", "https://viewer.example/base", false, false, false, nil)
 	require.NoError(t, err)
 	rt := daemonRuntimeFromRecord(readRuntimeRecord(t, path))
 	tr := transportFromRuntime(rt)
@@ -1381,4 +1459,53 @@ func TestServicePreservesIPv6BrowserURL(t *testing.T) {
 	detail, err := svc.Get(t.Context(), "codex:session:42")
 	require.NoError(t, err)
 	assert.Equal(t, "http://[::1]:8080/sessions/codex/session:42", detail.WebURL)
+}
+
+func TestNewServiceDocbankConfigured(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		invalid bool
+	}{{"direct", false}, {"pg", false}, {"direct", true}, {"pg", true}} {
+		mode := tc.mode
+		t.Run(fmt.Sprintf("%s/invalid=%t", mode, tc.invalid), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "sessions.db")
+			seed, err := db.Open(t.Context(), path)
+			require.NoError(t, err)
+			defer seed.Close()
+			require.NoError(t, seed.UpsertSession(t.Context(), db.Session{ID: "session-a", Agent: "codex", Project: "example"}))
+			require.NoError(t, seed.InsertMessages(t.Context(), []db.Message{{SessionID: "session-a", Ordinal: 2, Role: "assistant", Content: `![image](asset://ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.png)`}}))
+			t.Setenv("DOCBANK_TEST_KEY", "test-key")
+			requests := 0
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+			}))
+			defer stub.Close()
+			cfg := config.Config{DBPath: path}
+			cfg.Integrations.Docbank = config.DocbankIntegration{URL: stub.URL, APIKeyEnv: "DOCBANK_TEST_KEY"}
+			if tc.invalid {
+				// Validation rejects a query string; the key must not reach the stub.
+				cfg.Integrations.Docbank.URL += "?token=1"
+			}
+			var svc service.SessionService
+			var cleanup func()
+			if mode == "pg" {
+				stubPGReadStore(t, seed)
+				svc, cleanup, err = newPGReadService(t.Context(), cfg, config.PGConfig{})
+			} else {
+				svc, cleanup, err = newService(t.Context(), cfg, transport{Mode: transportDirect})
+			}
+			require.NoError(t, err)
+			defer cleanup()
+			out, err := service.FileReferences(t.Context(), svc, "session-a")
+			require.NoError(t, err)
+			if tc.invalid {
+				assert.Zero(t, requests)
+				assert.Equal(t, "disabled", out.Integration)
+				return
+			}
+			assert.Equal(t, 1, requests)
+		})
+	}
 }

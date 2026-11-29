@@ -8,9 +8,12 @@ export interface VersionInfo {
   build_date: string;
   commit: string;
   data_version: number;
+  docbank_enabled?: boolean;
+  friction_auto_file?: boolean;
   friction_available: boolean;
   friction_build_allowed: boolean;
   friction_readable?: boolean;
+  host_paths_detached?: boolean;
   insight_generation_available: boolean;
   kata_available: boolean;
   read_only?: boolean;

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-04
+last_edited: 2026-11-28
 ---
 
 # Session Format Source Inventory
@@ -155,6 +155,89 @@ evidence; they do not establish whether a tool helped the task.
 
 ## Claude Code (`claude`)
 
+- **Modified-time refresh without a write (observed 2026-11-15):** On a machine
+  running Claude Code 2.1.325, four transcripts of open sessions received new
+  modified times exactly 3,600 seconds apart while their size and SHA-256
+  stayed the same. The producer code that does this was not identified, and no
+  public source was searched. Sync therefore treats a same-size transcript
+  whose content hash equals the stored hash as unchanged: it records the new
+  modified time on the session row and parser checkpoint and does not parse. A
+  same-size transcript whose hash differs is still parsed in full. See
+  `sourceOnlyTouched` in `internal/sync/engine_incremental.go` and
+  `internal/sync/claude_touch_test.go`.
+
+- **Hook output (checked 2026-11-04):** The parser reads the `hook_success`
+  attachment shape reported in
+  [#2456](https://github.com/kenn-io/agentsview/issues/2456) with `content`,
+  and in two first-hand reports with `stdout` and `stderr`:
+  [claude-code#88086](https://github.com/anthropics/claude-code/issues/88086),
+  [claude-code#85951](https://github.com/anthropics/claude-code/issues/85951).
+  It accepts only a JSON object whose `type` is `attachment` and whose
+  `attachment.type` is `hook_success`, `hook_additional_context`, or
+  `hook_cancelled`, reads the optional `hookName`, `hookEvent`, `command`,
+  `toolUseID`, `content`, `stdout`, and `stderr` string members, and keeps
+  each channel's text as written. Null optional strings are treated as absent;
+  other non-string values reject the hook. For `hook_additional_context`, it
+  joins the `content` string array with newlines and skips empty output.
+  Cancelled hooks keep their metadata even without output. Typed `timedOut`
+  and `timeoutMs` fields distinguish timeouts from explicit cancellation. Hook
+  error attachments are still not imported. The parser also imports `system`
+  records with subtype `stop_hook_summary`, retaining `hookLabel` as the Hook
+  event line, `hookCount`, each `hookInfos` command and optional `promptText`,
+  the `hookAdditionalContext` string array joined with newlines, string
+  elements of `hookErrors`, `preventedContinuation`, `stopReason`, and
+  `toolUseID` as labeled body sections. Non-string error elements are skipped
+  individually. A summary needs errors, prompt text, additional context, a
+  stop reason, or `preventedContinuation: true` to become a card; commands
+  alone add no card. Claude Code 2.1.301's installed producer constructs this
+  summary with `Lhs`, including `hookLabel`; its `wno` schema defines each
+  hook info's `command` and optional `promptText` strings, and `Cno` validates
+  `hookAdditionalContext` as a string array. Its HTTP, MCP, and command
+  cancellation constructors supply boolean `timedOut` and numeric `timeoutMs`.
+  These are installed producer evidence, rather than a public persistence
+  schema. The [hooks documentation](https://code.claude.com/docs/en/hooks)
+  defines the hook protocol's stdout and stderr, not transcript persistence.
+  Full and incremental parsing emit system rows with a null dialogue field,
+  like queued system rows and compact boundaries, so content search can find
+  hook text when system messages are included in substring, regex, and
+  full-text search. The plain body separates hook name, hook event, command,
+  tool-use id, content, stdout, and stderr without trimming or interpreting
+  their text. Native identity fields are retained only when supplied. Claude
+  Code 2.1.301's installed bundle routes all seven `hook_success` constructors
+  through `en`, whose attachment envelope stamps hooks with
+  `new Date().toISOString()`. Its other attachment constructors also supply or
+  preserve timestamps. The same bundle has eight `hook_cancelled` constructors
+  with `hookName`, `hookEvent`, and `toolUseID`. Three also carry `command`;
+  none require output text. The timestamp-free example in the original report
+  is explicitly synthetic. Each owner's attachments sort stably by timestamp
+  before merging, with undated attachments last. File order can differ from
+  timestamp order when a queued prompt is persisted after a later hook.
+  Incremental parsing falls back to a full parse when any dated appended
+  attachment precedes the stored tail's timestamp. Timestamp ordering can
+  place a hook after an assistant even when its source bytes precede the
+  response. A continuation of the same message ID uses a full parse when
+  stored hooks trail the last assistant, so suffix replacement cannot discard
+  those earlier attachments. Runs with only trailing queued prompts keep the
+  bounded suffix reparse. Hooks follow their native parent into the main
+  conversation or a fork, including parents hidden by `isMeta` and attachment
+  chains through skipped empty hooks, cancelled hooks, and other attachment
+  types. Hooks attached to discarded retry branches are dropped. Unresolved
+  parents and linear parsing use the original conversation timeline, alongside
+  queued prompts. Linear parsing skips parent lookup because all hooks use
+  that timeline. This parser stage uses existing message fields. Deferred hook
+  identities stay on stored rows but do not advance the ordinary entry-chain
+  resume cursor for any imported hook subtype. In normal transcript mode, hook
+  rows use a collapsed Hook output card and an independent Hooks filter.
+  Cancelled hooks have a Hook cancelled label. Focused mode hides these rows
+  without treating them as new prompts. The card preserves escaped body text.
+  Data version 167 reparses readable Claude, Cowork, Qoder, and iCodeMate CLI
+  sources in place. The upgrade preserves session and public message
+  identities, pins, notes, names, stars, and retained rows whose sources are
+  gone; archive-only archives retain their pending state without source sync.
+  The messages API preserves the existing system/source fields and body.
+  PostgreSQL preserves source identity, the system flag, and dialogue
+  projection fields. ClickHouse runtime behavior remains unverified.
+
 - **Protected skill paths (2026-10-28):** Reverified against a local Claude
   transcript containing a `tool_use` block named `Read` with `input.file_path`
   pointing to a `SKILL.md` in Downloads. Shared local skill inference applies
@@ -187,8 +270,9 @@ evidence; they do not establish whether a tool helped the task.
   [#2400](https://github.com/kenn-io/agentsview/issues/2400), kept in
   `internal/parser/testdata/claude/channel_messages.jsonl`. Inbound channel
   questions are `user` entries with `isMeta: true` and `origin.kind: channel`.
-  They remain user turns; other `isMeta` entries stay hidden. Transcript text
-  retains the `<channel>` envelope, while session previews show its body.
+  They remain user turns. Peer-origin meta entries are system messages, and
+  other `isMeta` entries stay hidden. Transcript text retains the `<channel>`
+  envelope, while session previews show its body.
 
 - **Dialogue projection:** Reverified 2026-10-17 against the shared block parser
   and ingest fixtures. Text blocks retain literal thinking and tool markers;
@@ -203,9 +287,17 @@ evidence; they do not establish whether a tool helped the task.
   for interactive terminal launches; SDK libraries use `sdk-py` or `sdk-ts`.
   Worker prompts record `turnOrigin=sdk`; relayed human prompts record
   `turnOrigin=human` and `origin.kind=human`, even when `promptSource=sdk`.
-  AgentsView assigns `relationship_type=subagent` for parentless `sdk-cli`
-  sessions with no existing relationship when the first real normalized prompt
-  has SDK origin, after queued prompts merge. SDK ingress discards queued SDK
+  AgentsView records `parser_relationship_type=subagent` for parentless
+  `sdk-cli` sessions with no existing relationship when the first real
+  normalized prompt has SDK origin, after queued prompts merge. When such a
+  parentless headless run is classified as automated, AgentsView leaves
+  `relationship_type` empty so it counts as Automated instead of Subagents,
+  and restores `relationship_type=subagent` if automation clears (for example,
+  on a second user turn or after removing a user `[automated]` pattern).
+  Sessions with `entrypoint=roborev` (from `CLAUDE_CODE_ENTRYPOINT=roborev`,
+  which Claude Code preserves verbatim on `-p` launches) count as automated
+  directly via `IsAutomatedSessionMetadata` without subagent promotion. SDK
+  ingress discards queued SDK
   origin before attachments are persisted. A queued first prompt supplies no
   SDK evidence and blocks later-turn inference. Human origin wins conflicting
   markers; missing origin remains ambiguous. Explicit provider kinds remain
@@ -248,7 +340,8 @@ fixtures retain this field; missing identities remain source-local.
   disagrees with its repository or number. The record does not say whether the
   session opened the pull request. Undocumented upstream; evidence is
   `no-public-source`. See `claudePRLink` in `internal/parser/claude.go` and
-  `internal/parser/pr_links.go`.
+  `internal/parser/pr_links.go`. AgentsView also extracts URLs from retained
+  user prompts across providers; a mention does not establish active work.
 
 - **Continuation parsing (2026-10-01):** Rechecked the native provider with the
   synthetic two-parent fixture in
@@ -315,13 +408,37 @@ fixtures retain this field; missing identities remain source-local.
   `promptSource:"system"` carrying a delivery notice. Native parsing
   classifies a prompt that starts with `<cross-session-message` as a system
   row with `source_subtype` `peer_message`, keeping the wrapper so the sender
-  stays visible; non-channel `isMeta` user records remain dropped. Task
-  notifications in the same release are `type:"user"` records with
-  `origin:{"kind":"task-notification"}` and a `<task-notification>` body,
-  which the existing `task_notification` rule already covers. Checked against a
-  local transcript corpus; the synthetic fixture
+  stays visible. That parser version dropped non-channel `isMeta` user
+  records. Task notifications in the same release are `type:"user"` records
+  with `origin:{"kind":"task-notification"}` and a `<task-notification>` body,
+  which the existing `task_notification` rule already covers. Checked against
+  a local transcript corpus; the synthetic fixture
   `internal/parser/testdata/claude/queued_peer_messages.jsonl` mirrors these
   shapes. Data version 126 reparses existing sessions once.
+
+- **Peer user records (2026-11-06):** The Claude Code 2.1.310 transcript excerpt
+  in [#2718](https://github.com/kenn-io/agentsview/issues/2718) contains
+  inbound `type:"user"` records with `isMeta:true`, `promptSource:"system"`,
+  `turnOrigin:"peer"`, and `origin.kind:"peer"`. Their content starts with
+  `Another Claude session sent a message:` before the cross-session wrapper.
+  This is a reported artifact, not a capture made for this change. Static
+  inspection of the installed 2.1.314 producer corroborates peer-origin queue
+  entries with `isMeta:true` and preservation of `origin` in user messages.
+  Its turn-origin classifier also maps channels and other origins to `peer`,
+  so `turnOrigin` alone does not identify a cross-session message. No live
+  delivery was run. Searches for
+  `"cross-session-message" repo:anthropics/claude-code` and
+  `"turnOrigin" repo:anthropics/claude-code` returned no code hits. The public
+  tree at `90380efca7f9d73e206fac453f841b6acd664f4d` does not expose the
+  persistence implementation. The evidence class remains `no-public-source`.
+  Agentsview retains peer-origin user records as system `peer_message` rows,
+  preserving their text and excluding them from human turn counts and
+  previews. Synthetic regressions in `internal/parser/claude_peer_test.go`
+  cover full and incremental parsing, content blocks, delivery notices, and
+  rewind identity. Data version 166 reparses Claude, Cowork, Qoder, and
+  iCodeMate sources in place. The archive regression checks that unchanged
+  sources recover the message without changing session identity. Deleted sources
+  cannot recover messages omitted by the previous parser.
 
 - **Evidence:** `no-public-source`.
 
@@ -395,6 +512,28 @@ fixtures retain this field; missing identities remain source-local.
   it, and an absent or malformed breakdown falls back to the 5m rate for the
   whole write total (issue #1452).
 
+- **Session cost total (`cost-state`, checked 2026-11-11):** Claude Code appends
+  `cost-state` records with `totalCostUSD`, `hasUnknownModelCost`, and
+  per-model `modelUsage` (`inputTokens`, `outputTokens`, `thinkingTokens`,
+  `cacheReadInputTokens`, `cacheCreationInputTokens`, `webSearchRequests`,
+  `costUSD`). No public producer source exists; this is observed evidence from
+  1,480 records in 917 local Claude Code 2.1 transcripts. The records are
+  cumulative snapshots: every record in a file shares one `startTime`, and no
+  total decreases, so the last record is the file's total. Subagent
+  transcripts never carry one. The total includes subagent calls: across 81
+  sessions with subagents, transcript output was 49% of `outputTokens` for the
+  parent file alone and 103.5% with its subagent files, while 817 sessions
+  without subagents matched within 1-3%. It also includes side calls that are
+  never written to the transcript: 130 of the 131 sessions whose transcript
+  output is more than 10% below the total have an `ai-title` record, and
+  titled sessions run a median of 31 output and 1,520 input tokens above their
+  transcripts while untitled ones match. Agentsview keeps the last record with
+  usage as the session total, with subagent scope `included`, in
+  `session_usage_totals` (data version 177). It is never added to usage or cost;
+  `session usage` shows it as `session_total` and an `Agent total:` line. An
+  appended record with usage makes the incremental parser fall back to a full
+  parse.
+
 - **Server tool use (web search):** Anthropic bills server-side web search at
   $10 per 1,000 requests on top of tokens and reports the count in
   `message.usage.server_tool_use.web_search_requests`, which Claude Code
@@ -441,33 +580,37 @@ fixtures retain this field; missing identities remain source-local.
   `5` then `631` and `6` then `798`). Usage reporting therefore keeps the
   greatest output-token snapshot for each message/request identity across the
   included sessions, attributes it to the earliest transcript, and then
-  applies cross-session replay deduplication. Session-owned dimensions and
-  display metadata also come from that earliest transcript. Numeric-string
-  token values remain accepted as compatibility input and are normalized
-  before snapshot comparison on every backend. The SQLite and PostgreSQL read
-  the exact top-level token path and nested server-tool path even in supported
-  malformed legacy JSON. Reverified 2026-08-06 with end-truncated objects
-  containing earlier nested decoy keys; PostgreSQL and its
-  Cockroach-compatible helper repair the truncated object before extracting
-  the requested path, while irreparable input contributes no counter rather
-  than an ambiguously scoped value. Equal snapshots are selected
-  deterministically by timestamp, session id, and message ordinal; equivalent
-  RFC3339 spellings use the semantic tie-breakers rather than raw timestamp
-  text. Reverified 2026-08-04 against the cross-backend stored-usage fixtures.
-  Replaying the three captured sessions after this correction matched all
-  transcript-visible output; each full-wire total remained 15 output tokens
-  higher because Claude Code's separate session-title request is not
-  persisted. Reverified 2026-08-06 that session-summary export loads matching
-  snapshots across excluded sessions and pagination before applying the same
-  snapshot, attribution, web-search, and generic deduplication rules. These
-  accounting semantics are exposed by usage, activity, and session-summary
-  schema version 5 and reporting schema version 2; reporting version 1 retains
-  its frozen first-seen, token-only semantics. Reverified 2026-08-06 that
-  DuckDB records a web-search-only flat fee as computed pricing provenance, so
-  combining it with a provider-reported cost is labeled `mixed` like the
-  SQLite archive. Reverified 2026-08-22 that activity buckets carry the
-  selected Claude input-token snapshots identically across SQLite, PostgreSQL,
-  and DuckDB.
+  applies cross-session replay deduplication. Reverified 2026-11-09 against
+  local transcripts written by Claude Code 2.1.300 through 2.1.319 and
+  [#2917](https://github.com/kenn-io/agentsview/issues/2917): records written
+  through the Claude Agent SDK (`entrypoint: "sdk-ts"`) and other embedding
+  hosts omit `requestId`, and a `tool_result` record can separate assistant
+  records of one `message.id`, so the parser cannot coalesce them. No
+  `message.id` appeared with more than one `requestId`. The `message.id` alone
+  therefore identifies the response; `requestId` joins the identity only when
+  the transcript records it. Session-owned dimensions and display metadata
+  also come from that earliest transcript. Numeric-string token values remain
+  accepted as compatibility input and are normalized before snapshot
+  comparison on every backend. The SQLite and PostgreSQL read the exact
+  top-level token path and nested server-tool path even in supported malformed
+  legacy JSON. Reverified 2026-08-06 with end-truncated objects containing
+  earlier nested decoy keys; PostgreSQL and its Cockroach-compatible helper
+  repair the truncated object before extracting the requested path, while
+  irreparable input contributes no counter rather than an ambiguously scoped
+  value. Equal snapshots are selected deterministically by timestamp, session
+  id, and message ordinal; equivalent RFC3339 spellings use the semantic
+  tie-breakers rather than raw timestamp text. Reverified 2026-08-04 against
+  the cross-backend stored-usage fixtures. Replaying the three captured sessions
+  after this correction matched all transcript-visible output; each full-wire
+  total remained 15 output tokens higher because Claude Code's separate
+  session-title request is not persisted. Reverified 2026-08-06 that
+  session-summary export loads matching snapshots across excluded sessions and
+  pagination before applying the same snapshot, attribution, web-search, and
+  generic deduplication rules. These accounting semantics are exposed by
+  usage, activity, and session-summary schema version 5 and reporting schema
+  version 2; reporting version 1 retains its frozen first-seen, token-only
+  semantics. Reverified 2026-08-22 that activity buckets carry the selected
+  Claude input-token snapshots identically across SQLite and PostgreSQL.
 
 - **Agentsview:** `internal/parser/claude.go` and
   `internal/parser/claude_provider.go`; local observations and fixtures are
@@ -504,10 +647,21 @@ fixtures retain this field; missing identities remain source-local.
   replayed chain entries are byte-identical to the originals (same `uuid`,
   `parentUuid`, `timestamp`, `requestId`, `message.id`, and usage) except for
   a rewritten `sessionId` and, when spawned by the background launcher, an
-  injected `sessionKind:"bg"` on every chain entry. The new transcript carries
-  no pointer back to the original session (no Codex-style `forked_from_id`),
-  so `internal/parser/claude_lineage.go` establishes lineage from sibling
-  content overlap anchored on the asymmetric `bg` stamp. Reverified 2026-08-09
+  injected `sessionKind:"bg"` on every chain entry. Older Claude Code versions
+  write no pointer back to the original session (no Codex-style
+  `forked_from_id`) into the new transcript, so `internal/parser/claude_lineage.go`
+  establishes lineage from sibling content overlap anchored on the asymmetric
+  `bg` stamp. Verified 2026-11-27 against Claude Code 2.1.332 by forking a
+  transcript with `--resume <session> --fork-session`: ahead of the replayed
+  chain, the fork writes a uuid-less
+  `{"type":"derived-from","v":1,"sessionId":...,"sessions":[...]}` record whose
+  entries list inherited links first; the last `via:"fork"` entry,
+  `{"id":"<original>","via":"fork"}`, names the original, and launcher
+  (`subprocess`) entries can follow it. The parser takes the last `fork` entry
+  in a version 1 record before the first chain entry as the parent, unless a
+  later `clear` entry started unrelated work, finds its
+  transcript in the fork's project directory or another one under the same
+  root, and skips the sibling election. Reverified 2026-08-09
   by fork-resuming a transcript containing a uuid-less `queued_command`
   attachment: only uuid-bearing chain entries are replayed into the fork;
   uuid-less records (queued commands, queue-operations, ai-title, mode) never
@@ -635,18 +789,86 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Codex (`codex`)
 
-- **Code-mode wait output (checked 2026-11-03):** A local rollout records
-  `wait` arguments with `cell_id`, `yield_time_ms`, and `max_tokens`. Its
+- **Reasoning, compaction, and usage repeats (checked 2026-11-11 at
+  `87b7bdbf2efb9cb6fb15d821ef535061012c0138`):** The pinned
+  [response schema](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/protocol/src/models.rs)
+  defines `reasoning` items with a `summary` array of `summary_text` parts,
+  an optional `content` array of `reasoning_text` or `text` parts, and
+  `encrypted_content`. The
+  [rollout policy](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/rollout/src/policy.rs)
+  persists reasoning items and top-level `compacted` records. A
+  [`compacted` record](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/history/src/rollout_payload.rs)
+  carries `message` and `replacement_history`. Local compaction stores its
+  summary in `message`
+  ([compact.rs](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/core/src/compact.rs)),
+  and remote compaction leaves it empty. A read-only scan of 17,779 local
+  rollouts found 230,292 reasoning items: 27,822 had summary text, none had
+  raw `content`, and the rest were encrypted only. It also found 177
+  `compacted` records, 160 with a summary. Local compaction writes the summary
+  model's reply as an ordinary assistant message, followed by its
+  `token_count`, before the `compacted` record. Agentsview stores readable
+  reasoning as an assistant thinking row: summary text first, raw content only
+  when there is no summary, and no row for encrypted-only reasoning. Each
+  `compacted` record becomes a system compact-boundary row whose content is
+  `message`. When remote compaction leaves it empty, the row has no content,
+  because the transcript divider already labels every compaction.
+  `replacement_history` is not replayed. Usage attachment skips boundary rows.
+  A reasoning row takes usage only while it is the newest assistant row of the
+  turn, so the message or call that follows it in the same response keeps that
+  response's usage. In the scan, 9 `token_count` events from responses that
+  produced only reasoning used to be dropped and now count, and 57 move from
+  an older assistant message to their own response. Native
+  `token_usage_record` rows carry `response_id`, per-response `usage`, and
+  running turn and thread totals
+  ([protocol.rs](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/protocol/src/protocol.rs)).
+  They mirror `token_count` (291,310 records against 292,444 `token_count`
+  events with usage in a second scan of the same, still-growing corpus), so
+  the parser still reads only `token_count` and adds no session totals.
+  Repeated `token_count` events are now recognized by their whole `info`
+  object, including the cumulative `total_token_usage`, so two calls with
+  equal per-call counts both count. The scan suppressed the same 753 repeats
+  under both keys. Usage that still finds no row stays unattached. Data
+  version 174 reparses Codex, TraeX, Augure Code, Open Interpreter, and Codex
+  Cloud sources in place, and the parser checkpoint moves to version 6, so a
+  stored cursor makes the next append a full parse. Covered by
+  `TestCodexReasoningKeptAsThinking`, `TestCodexReasoningUsageAttachment`,
+  `TestCodexCompactedRecordBecomesBoundary`,
+  `TestCodexTokenCountDedupUsesCumulativeTotal`,
+  `TestCodexFidelityUsageReachesCost`,
+  `TestCodexFidelityAppendMatchesFullParse`, and
+  `TestCodexTranscriptFidelityUpgradeReparsesInPlace`.
+
+- **Archived shell argv:** Older Codex shell calls record `command` as an
+  argument array, including `bash -lc` scripts. Commit links read these arrays
+  as shell words. Data version 170 reparses Codex sources.
+
+- **Code-mode wait output (checked 2026-11-03):** A local rollout records `wait`
+  arguments with `cell_id`, `yield_time_ms`, and `max_tokens`. Its
   `function_call_output.output` is an array of `input_text` blocks containing
   completion timing and script output; running polls return plain text.
   Agentsview treats `wait` calls with a non-empty `cell_id` and no `ids` or
   `targets` arguments as code-mode polls and stores their output as normal
   tool results. Subagent waits keep their existing `status` handling,
-  including empty timeout statuses. They add no result event when `status`
-  is absent. Synthetic coverage in
-  `TestParseCodexSession_FunctionCalls` and
+  including empty timeout statuses. They add no result event when `status` is
+  absent. Synthetic coverage in `TestParseCodexSession_FunctionCalls` and
   `TestCodexCodeModeWaitOutputUpgradeReparsesInPlace` verifies the result and
   an in-place reparse for Codex at data version 164.
+
+- **Code-mode waits (checked 2026-11-03 at
+  `b34808060a51e98b8cb3dcf77824703757737cda`):** The pinned
+  [wait handler](https://github.com/openai/codex/blob/b34808060a51e98b8cb3dcf77824703757737cda/codex-rs/core/src/tools/code_mode/wait_handler.rs)
+  resumes an exec cell using a string `cell_id`. The pinned
+  [response schema](https://github.com/openai/codex/blob/b34808060a51e98b8cb3dcf77824703757737cda/codex-rs/protocol/src/models.rs)
+  stores function-call arguments as a JSON string. The
+  [output formatter](https://github.com/openai/codex/blob/b34808060a51e98b8cb3dcf77824703757737cda/codex-rs/core/src/tools/code_mode/output.rs)
+  emits text blocks with script status, wall time, and output. These polls
+  stay on the incremental parse path when they bind no agent IDs through `ids`
+  or `targets`. Subagent waits still require a full parse, including the empty
+  `status` object returned on timeout by the
+  [subagent wait handler](https://github.com/openai/codex/blob/b34808060a51e98b8cb3dcf77824703757737cda/codex-rs/core/src/tools/handlers/multi_agents/wait.rs).
+  Covered by `TestParseCodexSessionFrom_CodeModeWaitStaysIncremental` and
+  `TestParseCodexSessionFrom_WaitOutputRequiresFullParse`. TraeX and Augure
+  Code share this parser. Parsed content and cursor encoding are unchanged.
 
 - **Hosted capacity (reverified 2026-11-01):** The pinned
   [message schema](https://github.com/openai/codex/blob/3535c22b43e5d7a67322f6e85b267ef65577c227/codex-rs/protocol/src/models.rs)
@@ -654,8 +876,8 @@ fixtures retain this field; missing identities remain source-local.
   [rollout policy](https://github.com/openai/codex/blob/3535c22b43e5d7a67322f6e85b267ef65577c227/codex-rs/rollout/src/policy.rs)
   persists message items. `TestSandboxCodexOutcomesAboveFormerLimit` scales
   this existing shape synthetically through native capture, materialization
-  and the isolated parser, with one large string and many smaller messages.
-  It verifies lossless outcomes above the former transport ceiling, not a
+  and the isolated parser, with one large string and many smaller messages. It
+  verifies lossless outcomes above the former transport ceiling, not a
   producer size limit or a new provider format.
 
 - **Generated images (checked 2026-10-29 at
@@ -757,7 +979,80 @@ fixtures retain this field; missing identities remain source-local.
   `TestParseCodexSessionForkLineage` and
   `TestCodexOrdinaryForkLinkSurvivesSyncAndUpgrade` cover the link and the
   upgrade, using the shape reported in
-  [issue #2468](https://github.com/kenn-io/agentsview/issues/2468).
+  [issue #2468](https://github.com/kenn-io/agentsview/issues/2468). Rechecked
+  the pinned fork writer and subagent snapshot path on 2026-11-05: copied
+  forks retain their inherited prefix. Synthetic fixtures reproduce frozen
+  appends and copied usage after PR #2698. Fork writes now commit replay
+  membership and message origins with the transcript. Available messages keep
+  updating when the parent is missing. Previously observed parent turns filter
+  replay; otherwise sync warns about possible inherited messages and withholds
+  unverified token usage. Parent recovery removes confirmed replay and
+  restores child usage. `TestRebuildMissingParentRemainsRetryableAcrossRestart`,
+  `TestMissingParentForkPreservesShortenedHistoryAcrossReopen`, and
+  `TestCodexForkProvenanceFailureRollsBackContent` cover delayed recovery,
+  permanently unresolved retries, real database reopen, source truncation,
+  retained tool results and usage, staged publication, and atomic rollback.
+  `TestMissingParentForkPreservesLegacySourceHistory` also retains history
+  stored under the pre-version-40 source identity. Follow-up synthetic
+  fixtures in `TestCodexForkReview*` verify content-checked occurrence
+  matching, shared TraeX record origins, idless child turns, restored result
+  events, category filtering, retained activity bounds and previews, usage
+  ownership and ordinals, and provenance after archive policy projection.
+  These shortened-source fixtures exercise AgentsView's preservation policy;
+  they do not establish that Codex rewrites a rollout in that shape.
+  `TestCodexForkRetainsSpawnLinkWithoutOutput` covers the spawn output's link
+  metadata without result events.
+  `TestCodexForkStagedRetryKeepsPayloadsInScratch` checks the staged retry's
+  bounded payload representation, including when the source shrinks below the
+  staging threshold. Result-order and summary-participation fixtures cover
+  restored prefixes and sanitized empty updates. The accounting fixtures
+  exercise independently imported usage accepted by
+  `ApplyArtifactImportedSession`; current native Codex rollouts still provide
+  message usage rather than these archive event rows.
+  `TestCodexForkRetainsSummaryWithoutOutput` covers summary-only archived output
+  and blocked length retention with the call present or absent.
+  `TestCodexForkArchivedIdlessAfterChildBoundary` and
+  `TestCodexForkArchivedPreTurnReplayRecovery` cover saved replay boundaries
+  and the resulting transcript and preview.
+  `TestCodexForkLegacyDuplicateUsageOwnership` seeds pre-provenance rows
+  through the real parser, row preparation, and archive writer. Identical
+  parent and child occurrences retain unknown usage until source evidence
+  identifies it; complete occurrence sets, distinct timestamps, and current
+  usage are controls. `TestCodexForkMessageFreeChildBoundary` distinguishes
+  the parser's correct boundary from reconciliation, with named-parent and
+  message-bearing controls. `TestCodexForkReorderedArchivedReplay` covers
+  child-only then replay-only snapshots.
+  `TestCodexForkMessageFreeBoundarySurvivesShortening` preserves that source
+  context through a shortened source and archive rebuild.
+  `TestCodexForkRestoredOrderKeepsUsage` exercises descending match indices in
+  unresolved and resolved writes. `TestCodexForkImportedResultOccurrences`
+  reaches nullable raw event metadata through `ApplyArtifactImportedSession`;
+  repeated blocked retries retain summary lengths, image projection preserves
+  unknown identities, and archived calls without IDs retain output. Native
+  digests remain a separate control in `TestCodexForkNativeResultIdentity`.
+  `TestCodexForkMatchedMessageKeepsSourceBoundary` covers a matching child
+  whose earlier message-free boundary disappears, followed by parent recovery.
+  `TestCodexForkMatchedContextSurvivesResolvedRefreshes` retains context-only
+  evidence through resolved refreshes before a delayed idless parent page.
+  `TestCodexForkReplayCannotClaimIdlessChild` distinguishes identical pre-turn
+  or idless parent replay and idless child messages through unresolved
+  shortened-source retries; their separate 40- and 5-token fixtures recover
+  only the child's five tokens. `TestCodexForkImportedMultiAgentSummaryLength`
+  preserves imported participant evidence through blocked retries, an orphan
+  archive copy, database reopen, a partial agent update, and parent recovery,
+  without changing raw NULL metadata. Reordered, length-only, and
+  participation-only artifact replacements clear saved contributor hints
+  atomically while preserving other fork provenance.
+  `TestCodexForkNativeResultIdentity` also verifies that archive copies retain
+  known raw metadata and deduplicate returning source events after a rebuild.
+  `TestCodexForkRebuildBeforeProvenanceSchema` covers older archives without
+  local fork provenance, orphan preservation, and delayed parent recovery.
+  `TestCodexForkIdlessResultSignalsKeepOccurrences` preserves distinct result
+  outcomes for calls without provider IDs.
+  `TestCodexForkImportedOrdinalUsageSurvivesResolvedShortening` retains a
+  message referenced by imported usage after resolved refreshes and source
+  shortening. These synthetic archive cases were rechecked on 2026-11-05 in
+  both publication paths; they do not describe additional producer fields.
 
 - **Compressed rollouts (checked 2026-10-16, source at commit
   `6b991972c5b539198dcea9bac4fc14e57559c3af`):** A background worker started
@@ -824,6 +1119,15 @@ fixtures retain this field; missing identities remain source-local.
   for the day of the undo, and archiving moves every file of the thread into
   `archived_sessions/`
   ([archive_thread.rs](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/thread-store/src/local/archive_thread.rs#L42-L113)).
+  Codex stores the current rollout path in `state_5.sqlite` and updates it
+  after a revert persists the replacement page
+  ([state database](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/state/src/sqlite.rs#L25-L50),
+  [revert](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/thread-store/src/local/revert_thread.rs#L783-L799)).
+  Codex looks up `threads.rollout_path` by thread ID
+  ([threads.rs](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/state/src/runtime/threads.rs)).
+  Its `sqlite_home` configuration chooses the database directory, falling back
+  to `CODEX_SQLITE_HOME` and then `CODEX_HOME`
+  ([config_toml.rs](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/config/src/config_toml.rs)).
   Resume and thread lookup take the thread id and open its newest file
   ([list.rs](https://github.com/openai/codex/blob/6b9826e3aa83b1a5947db50f4332cb9c65f1b340/codex-rs/rollout/src/list.rs#L1602-L1616)).
   A reported archive written by Codex `0.153.4` and `0.155.0-alpha.16.3`
@@ -906,17 +1210,18 @@ fixtures retain this field; missing identities remain source-local.
   eligible for retry, and raw capture rejects an incomplete parent inventory.
   Reverified cold and warm inventories through denied and restored directory
   access on 2026-10-09. If the original exists but an archived parent page is
-  missing, copied turns from that page can still be imported and counted
-  again; turn IDs are read from files, not retained in the archive. When
-  upgrading an archive older than data version 131, newly split pages inherit
-  the thread's permanent deletion or trash state. Permanent deletions and
-  trash retain their whole-thread scope, including pages whose files return at
-  another path after the upgrade. Restoring a thread or one of its pages
-  clears the inherited trash scope; purging the thread transfers it to
-  permanent exclusions. New deletions affect only the selected file. Pins
-  follow the page named by the old row's file. PostgreSQL also moves remote-only
-  pins and notes before replacing the thread's messages. When the original
-  rollout is absent, PostgreSQL retires its duplicate transcript and usage after
+  missing, copied turns from that page can still be imported and counted again
+  if those turns were never observed. Fork provenance now retains previously
+  observed parent turn IDs across source removal. When upgrading an archive
+  older than data version 131, newly split pages inherit the thread's
+  permanent deletion or trash state. Permanent deletions and trash retain
+  their whole-thread scope, including pages whose files return at another path
+  after the upgrade. Restoring a thread or one of its pages clears the
+  inherited trash scope; purging the thread transfers it to permanent
+  exclusions. New deletions affect only the selected file. Pins follow the
+  page named by the old row's file. PostgreSQL also moves remote-only pins and
+  notes before replacing the thread's messages. When the original rollout is
+  absent, PostgreSQL retires its duplicate transcript and usage after
   preserving page curation; an empty thread row retains any inherited trash
   scope. Empty thread rows preserve page curation across push batch
   boundaries, including when a local restore has already cleared their trash
@@ -1043,6 +1348,42 @@ fixtures retain this field; missing identities remain source-local.
   structural `source.subagent` marker and a top-level `parent_thread_id`; that
   pair defines the parent edge. `thread_source` is a legacy fallback, and
   `session_id` identifies the root or tree rather than the parent.
+
+- **Home directory files (observed 2026-11-15, codex-cli 0.167.0):** Besides the
+  transcript roots, `session_index.jsonl`, and `history.jsonl`, a local Codex
+  home held Codex's own SQLite databases with their `-wal` and `-shm` files
+  (`logs_2.sqlite`, `state_5.sqlite`, `goals_1.sqlite`, `memories_1.sqlite`,
+  `queue_1.sqlite`), lock files such as `session_index.jsonl.lock` and
+  `auth.json.lock`, `installation_id`, configuration, caches, and tool
+  directories. Watching the directory showed the log, state, and memory
+  databases, lock files, and `installation_id` changing constantly with no
+  session activity. Agentsview watches the home directory without recursion
+  only for the title index, so its Codex provider classifies every other
+  direct child as non-data, except a transcript root. `history.jsonl` is
+  non-data for the watch because the live-activity poller reads it on its own
+  schedule. Observational evidence from one installation, not a pinned-source
+  guarantee.
+
+- **Roborev run homes (verified 2026-11-23):** [Roborev's Codex
+  sandbox](https://github.com/kenn-io/roborev/pull/1845) creates a
+  `.codex-run-v1-*` home beneath the caller's label path and reserves that
+  prefix in labels. Codex writes dated rollouts under the home's `sessions`
+  directory and its `session_index.jsonl` beside that directory. The sandbox
+  omits `--thread-source`, so Agentsview identifies parentless `codex_exec`
+  sessions in these homes as roborev runs from their path. Raw capture keeps
+  the marked home in its paths so replay preserves that classification.
+
+- **Roborev recorded labels (2026-11-26):** [Roborev's recorded-label
+  change](https://github.com/kenn-io/roborev/pull/1865) makes `CodexSandbox.prepare` in
+  `internal/agent/codex_sandbox.go` write `roborev.json` in the retained
+  `.codex-run-v1-*` home before the run starts, with a `label` string.
+  AgentsView reads it from the parent of the rollout's `sessions` directory on
+  a full parse; `docs/configuration.md` lists what can replace it later.
+  A missing, malformed, or empty label leaves the project derived from the
+  configured folder or the session's working directory; a read error fails the
+  parse for retry. `TestCodexLabeledRunDiscoveryAndParse` covers the missing
+  and malformed fallbacks, and `TestCodexRecordedLabelReadErrorRetries` covers
+  the read error.
 
 - **Launch classification (reverified 2026-10-08):**
   `session_meta.payload.originator=codex_exec` is durable producer evidence of
@@ -1176,6 +1517,25 @@ fixtures retain this field; missing identities remain source-local.
     [review model selection](https://github.com/openai/codex/blob/ca466061d64f0b44f416135c7fd06aa7af850bbc/codex-rs/model-provider/src/provider.rs#L122-L126)
     and
     [Bedrock override](https://github.com/openai/codex/blob/ca466061d64f0b44f416135c7fd06aa7af850bbc/codex-rs/model-provider/src/amazon_bedrock/mod.rs#L290-L295).
+
+- **Usage-only records (checked 2026-11-11 at
+  `3535c22b43e5d7a67322f6e85b267ef65577c227`):**
+  [turn.rs](https://github.com/openai/codex/blob/3535c22b43e5d7a67322f6e85b267ef65577c227/codex-rs/core/src/session/turn.rs#L3238-L3278)
+  sends a `token_count` on every completed response, including a
+  reasoning-only one, and
+  [compact.rs](https://github.com/openai/codex/blob/3535c22b43e5d7a67322f6e85b267ef65577c227/codex-rs/core/src/compact.rs#L898-L918)
+  sends one for a compaction request.
+  [policy.rs](https://github.com/openai/codex/blob/3535c22b43e5d7a67322f6e85b267ef65577c227/codex-rs/rollout/src/policy.rs#L128-L141)
+  always persists `TokenCount`. A response whose reasoning has readable text
+  keeps its usage on its thinking row. When no row in the turn can take the
+  usage, Agentsview stores it as a hidden usage-only row. Examples are
+  encrypted-only reasoning, a compaction request, or a later call after the
+  reasoning row has stopped taking usage. Rate-limit updates resend the
+  previous usage, and the existing digest check drops the repeat. An
+  incremental parse with no stored target still falls back to a full parse.
+  The prefix seed applies the same attach rule as the full parse, so later
+  ordinals do not shift. TraeX, Augure Code, and Open Interpreter share this
+  decoder.
 
 - **Agentsview:** `internal/parser/codex.go` and
   `internal/parser/codex_provider.go`; usage is taken from the last-turn
@@ -1314,6 +1674,32 @@ fixtures retain this field; missing identities remain source-local.
   state, which can contain trailing source bytes. This is an Agentsview
   storage change; the pinned producer format is unchanged.
 
+- **Commit result evidence reverified 2026-11-02:** the pinned
+  [tool result formatter](https://github.com/openai/codex/blob/406dc9239492aff6d295cca5eebe2a548548d42f/codex-rs/core/src/tools/context.rs)
+  emits `session_id` beside `output` in code mode and
+  `Process running with session ID N` in text mode. A read-only archive query
+  confirmed code-mode JSON inside `input_text` blocks; that archive contained
+  only `Bash`, `bash`, and `exec` shell tool names. Native `write_stdin`
+  arguments keep `session_id` and `chars` separately from the tool name, as
+  verified against `codex/fc_stdin.jsonl` and the parser's function-call path.
+  `TestCommitLinksNativePollOwnership` writes both representations through the
+  public archive API and checks the originating commit call's location.
+  Reverified 2026-11-05 with `TestCommitLinksCodeModeWithoutExecutionID` and
+  `TestCommitLinksNativePollOwnership`: scripts with exactly one tool call and
+  a fixed command literal can link commits without an output process ID.
+  `TestCommitLinksCodeModeFixedCommand` covers command decoding, workdir,
+  loops, and subjects mentioning tool names. Call syntax determines the number
+  of tool calls; bare tool names in commit subjects don't count. Command
+  literals containing `${` produce no links. A single-call `write_stdin`
+  script can poll an earlier commit execution without an output process ID.
+  Scripts with several tool calls cannot start new commit links. Their polls
+  need output process IDs matching earlier commit calls. The reused-process-ID
+  case checks that a new native commit execution owns its repository and
+  prompt after a batch poll. An archived `shell` call records `command` as an
+  array. Scripts passed to `sh`, `bash`, or `zsh` with `-c` or `-lc` are read
+  as-is; direct Git arguments are quoted word by word. Other executables are
+  not classified.
+
 - **Pending calls reverified 2026-09-07:** the pinned upstream
   [task abort path](https://github.com/openai/codex/blob/406dc9239492aff6d295cca5eebe2a548548d42f/codex-rs/core/src/tasks/mod.rs#L846-L915)
   cancels work, allows a short grace period, and emits `turn_aborted`; it
@@ -1425,6 +1811,50 @@ fixtures retain this field; missing identities remain source-local.
 - **Archive projection (2026-09-13):** Augure Code sessions share the Codex
   unmarked-notification shape, so the archive curation user-row removal that
   covers Codex and TraeX also covers `augure-code`.
+
+## Open Interpreter (`open-interpreter`)
+
+- **Format:** Codex rollout JSONL under a dated `YYYY/MM/DD` tree at
+  `~/.openinterpreter/sessions`, plus the flat `archived_sessions` directory.
+  `INTERPRETER_HOME` replaces `~/.openinterpreter`; the fork deliberately
+  ignores `CODEX_HOME`. Records carry a top-level `ordinal`, and rollouts add
+  `world_state` snapshots, `event_msg:item_completed` items, and
+  `session_meta` fields such as `session_id`, `runtime_workspace_roots`, and
+  `history_mode: "paginated"`. The parser reads the same `session_meta`,
+  `turn_context`, `response_item`, and `event_msg` records as Codex and skips
+  the rest without counting them as malformed. A failed turn ends in
+  `task_complete` with an `error` object and no assistant message.
+- **Evidence:** `source`.
+- **Upstream:** Clone `https://github.com/openinterpreter/openinterpreter.git`
+  at `771f9ef1e8a04db21f3c0925aa6df24f32339916` (checked 2026-11-07). The
+  [home directory resolver](https://github.com/openinterpreter/openinterpreter/blob/771f9ef1e8a04db21f3c0925aa6df24f32339916/codex-rs/utils/home-dir/src/lib.rs#L25)
+  picks `INTERPRETER_HOME` or `~/.openinterpreter`, the
+  [rollout crate](https://github.com/openinterpreter/openinterpreter/blob/771f9ef1e8a04db21f3c0925aa6df24f32339916/codex-rs/rollout/src/lib.rs#L84)
+  names the `sessions` and `archived_sessions` subdirectories, the
+  [rollout line](https://github.com/openinterpreter/openinterpreter/blob/771f9ef1e8a04db21f3c0925aa6df24f32339916/codex-rs/history/src/lib.rs#L277)
+  adds the optional `ordinal`, and the
+  [rollout item enum](https://github.com/openinterpreter/openinterpreter/blob/771f9ef1e8a04db21f3c0925aa6df24f32339916/codex-rs/history/src/rollout_payload.rs#L48)
+  defines `world_state`. The
+  [product identity](https://github.com/openinterpreter/openinterpreter/blob/771f9ef1e8a04db21f3c0925aa6df24f32339916/codex-rs/product-info/src/lib.rs#L3)
+  names the `interpreter` command used for resume. A rollout from Open
+  Interpreter 0.0.59 attached to agentsview issue 2745 has
+  `originator: "codex-tui"` and the Codex record shapes.
+- **Usage and cost:** Each model response persists both a `token_count` event
+  and a `token_usage_record` with the same per-response usage. The parser
+  counts `token_count` alone, as for Codex, and skips `token_usage_record`,
+  which only TraeX reads because its rollouts lack `token_count`. Reading both
+  would add a response's usage once per tool call it issued. Open Interpreter
+  targets open models through third-party providers (the sample used
+  `glm-5.2`); slugs absent from the pricing catalog price as unpriced.
+- **Agentsview:** `internal/parser/openinterpreter.go` relabels the shared Codex
+  parser (`internal/parser/codex.go`, `internal/parser/codex_provider.go`)
+  onto the `open-interpreter:` ID namespace, and `parser.IsCodexFormatAgent`
+  gates the Codex-format branches in sync, archive rebuilds, and the
+  PostgreSQL mirror. The fork writes `session_index.jsonl`, but thread titles
+  from it are read for Codex only, so Open Interpreter sessions are titled by
+  their first prompt. S3 import and raw capture also stay Codex-only. Fixture:
+  `internal/parser/testdata/openinterpreter/rollout_session.jsonl`, covered by
+  `TestOpenInterpreterProviderParsesRollout`.
 
 ## Augure Desktop v3 (`augure-desktop`)
 
@@ -1613,6 +2043,12 @@ fixtures retain this field; missing identities remain source-local.
   tool, and total tokens derived from Gemini API usage metadata. Some records
   are cumulative or streamed, so Agentsview normalizes deltas. Model IDs are
   available; monetary cost is catalog-derived.
+- **Usage-only records (checked 2026-11-11 at the pinned commit, low
+  priority):**
+  [geminiChat.ts](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/core/geminiChat.ts#L1306-L1322)
+  records a thoughts-only or empty reply as a `gemini` message with empty
+  `content`, and the queued tokens attach to it. Agentsview stores it as a
+  hidden usage-only row.
 - **Agentsview:** `internal/parser/gemini.go` and
   `internal/parser/gemini_provider.go`; both JSON and JSONL generations remain
   supported. Reverified the pinned recording source on 2026-09-11: token
@@ -1642,42 +2078,290 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Gemini Apps (`gemini-apps`)
 
-- **Format:** Google Takeout `My Activity` HTML containing Gemini Apps activity
-  cells. Each compatible `Prompted` record is imported as one one-turn session
-  with exactly one user message containing the complete visible plain text;
-  HTML presentation does not infer speaker roles or generate Markdown. Canvas,
-  feedback, and unknown record kinds are counted as skipped. Explicitly
-  identified cells from other Takeout products are ignored. The current parser
-  supports the observed English rendering for Gemini Apps cells and reports
-  declared non-English or otherwise unsupported localized Gemini candidates
-  before emitting sessions. Inline code remains inline text, while
-  preformatted text preserves authored spaces, tabs, newlines, and backticks
-  as data. Session IDs use the canonical UTC timestamp plus a zero-based
-  occurrence index among admitted `Prompted` records sharing that timestamp.
-  Records with other timestamps can be inserted or reordered without changing
-  existing IDs; order remains a tie-breaker only for exact timestamp
-  collisions.
+- **Format:** Google Takeout `My Activity` HTML, normally
+  `Takeout/My Activity/Gemini Apps/MyActivity.html`. Each record is an
+  `outer-cell` whose `header-cell` holds the product name in
+  `<p class="mdl-typography--title">Gemini Apps<br></p>`. The body content
+  cell (`content-cell mdl-typography--body-1`) holds, as direct children
+  separated by `<br>`, the activity line (`Prompted&nbsp;<prompt>`, with
+  further prompt lines after it), the timestamp line, and then the response
+  HTML. An empty right-aligned content cell and a caption cell listing
+  products follow.
+- **Mapping:** each `Prompted` record becomes one session with a user message
+  for the prompt and, when the record has a response, one assistant message
+  with its visible plain text. Other activity lines count as skipped, and
+  cells from other products are ignored. Inline code stays inline text;
+  preformatted text keeps authored spaces, tabs, newlines, and backticks.
+  Session IDs use the canonical UTC timestamp plus a zero-based occurrence
+  index among `Prompted` records sharing that timestamp. Records with other
+  timestamps can be inserted or reordered without changing existing IDs; order
+  remains a tie-breaker only for exact timestamp collisions.
+- **Timestamps:** English rendering such as `Nov 9, 2026, 9:15:42 PM PST`, with
+  a plain or narrow no-break space before `AM`/`PM`. The zone is an
+  abbreviation for the account's zone when the export ran, so a summer
+  abbreviation can label a winter record. When the importing machine's zone
+  uses the same abbreviation in the record's year, its offset wins; this
+  resolves abbreviations such as `IST` and `CST` that name different zones in
+  different countries. Otherwise the fixed US and UTC/GMT names and complete
+  `GMT±H`, `GMT±HH`, `GMT±H:MM`, and `GMT±HH:MM` forms apply. Unknown
+  abbreviations, malformed zones, declared non-English documents, and
+  date-and-clock lines in other renderings fail the whole import before any
+  session is written, and the error tells the user to rerun with `TZ` set. The
+  zone comes from `timeutil.LocalLocation`, which honors `TZ` on every platform.
+  A record with more than one line matching the timestamp format is counted
+  as an error, because a prompt can contain such a line and the markup does not
+  mark which one is metadata.
 - **Evidence:** `no-public-source`.
-- **Upstream:** Google's Takeout documentation and public format references were
-  searched 2026-08-01. Google does not publish a versioned Gemini Apps
-  activity HTML schema, so markup, labels, timestamp zones, and future record
-  kinds remain observed compatibility evidence from sanitized exports. No
-  translated label or timestamp vocabulary is claimed. Timestamp compatibility
-  includes the existing named zones and complete `GMT±H`, `GMT±HH`,
-  `GMT±H:MM`, and `GMT±HH:MM` forms, with omitted minutes treated as zero;
-  unsupported localized formats and malformed zone tokens return an explicit
-  compatibility error.
+- **Upstream:** Google publishes no schema for this HTML; public references were
+  searched 2026-08-01 and again 2026-11-12. Two independent parsers of real
+  exports agree on the cell layout:
+  [`google_takeout_parser` `_parse_activity_div`](https://github.com/purarue/google_takeout_parser/blob/aebb2dcade4b9156c59ea04a4ced6063dc209c82/google_takeout_parser/parse_html/activity.py#L271-L330)
+  and its recorded
+  [`My Activity` fixture](https://github.com/purarue/google_takeout_parser/blob/aebb2dcade4b9156c59ea04a4ced6063dc209c82/tests/testdata/HtmlTakeout/My%20Activity/Chrome/MyActivity.html)
+  show the header title paragraph and the body, right-aligned, and caption
+  content cells.
+  [`split-gemini-activities-by-chats` `parseContentCell`](https://github.com/spookyrunt/split-gemini-activities-by-chats/blob/2153a01d7fb00f3591a47a1b48d058793be0391d/main.go#L517-L589)
+  reads Gemini Apps records as prompt lines, a timestamp line, then response
+  nodes, and its
+  [timestamp pattern](https://github.com/spookyrunt/split-gemini-activities-by-chats/blob/2153a01d7fb00f3591a47a1b48d058793be0391d/main.go#L45)
+  expects zone abbreviations.
+  [`parse_html_dt`](https://github.com/purarue/google_takeout_parser/blob/aebb2dcade4b9156c59ea04a4ced6063dc209c82/google_takeout_parser/parse_html/html_time_utils.py#L43-L71)
+  documents that the abbreviation reflects the export-time offset. Issue
+  [#2947](https://github.com/kenn-io/agentsview/issues/2947) confirmed this
+  layout on real `Takeout/My Activity/Gemini Apps/MyActivity.html` exports
+  (2026-11-10 and 2026-11-22), including `\u00a0` after `Prompted`, `\u202f`
+  before `AM`/`PM`, and skipped non-prompt activities such as `Created`,
+  `Cleared`, and `Used`, that the earlier parser written against an assumed
+  `<h3>` header layout rejected. Activity labels other than `Prompted` and
+  translated vocabulary are not documented; the scrubbed fixture at
+  `internal/parser/testdata/gemini-apps/MyActivity.html` follows the layout
+  above.
 - **Usage and cost:** Takeout activity records expose no authoritative token,
   cache, reasoning, credit, or monetary-cost fields to Agentsview.
 - **Agentsview:** `internal/parser/gemini_apps_takeout.go` and
   `internal/importer/gemini_apps.go`; the CLI-only import path does not affect
   Gemini CLI discovery or parsing.
+- **Chrome Sync format:** gemini.google.com answers batchexecute POSTs to
+  `/_/BardChatUi/data/batchexecute` with a `)]}'` prefix, length lines, and
+  chunks whose `["wrb.fr", <rpc>, "<payload JSON>", ...]` entry carries the
+  result. `MaZiqc` lists chats: payload `[_, cursor, [entry...]]`, entry `[0]`
+  is the `c_` chat ID, `[1]` the title, and `[5]` the `[seconds, nanos]`
+  update time. `hNvQHb` returns `[turns, cursor, ...]` with turns newest
+  first; turn `[0]` is `[chat, response]`, `[2][0][0]` the prompt, `[3][0]`
+  the reply drafts (`[id, [text, ...], ...]`), `[3][3]` the shown draft's ID,
+  and the last `[seconds, nanos]` child the turn time. Turn `[1]` names the
+  previous turn, not this one. Cursors are base64 text with `+` and `/`. A
+  `wrb.fr` entry with a null payload is Gemini refusing the call; Sync counts
+  that chat as failed without counting it toward the two-failures stop
+  (`TestSyncGeminiRefusedConversationsDoNotEndRound`).
+- **Chrome Sync evidence:** `no-public-source`. A read-only probe of a signed-in
+  web app (build `boq_gemini-web-uiserver_20261020.01_p0`) on 2026-10-21
+  checked the RPC IDs `MaZiqc` and `hNvQHb`, every position above, list and
+  turn paging with real cursors, and that the list update time equals the
+  newest turn time. Sanitized captures with the real array layout are
+  `internal/importer/testdata/gemini_web/`, exercised by
+  `TestSyncGeminiCapturedPages` and `TestGeminiRPCPayload`. Gemini publishes
+  no schema; RPC names and positions can change with any web app build.
+- **Chrome Sync requests:** `internal/importer/browser_requests/gemini-apps.txt`
+  names the two RPCs with `chat` and `cursor` parameters. The server never
+  sends a request body. `frontend/chrome-extension/gemini_fetch.js` builds
+  each RPC's `f.req` argument from those parameters inside the page, adds the
+  page's `SNlM0e` request token, and posts through `pageFetch`. The token
+  never leaves the page. Signed-out pages have no token, which reads as HTTP
+  401\.
+- **Pending replies:** A newest turn with no reply text, including a turn with
+  only an attachment, is written but its freshness is not recorded, so the
+  next Sync fetches it again. This applies only while the chat's list update
+  time is within 24 hours of the current time
+  (`TestSyncGeminiRefetchesReplyInProgress`,
+  `TestSyncGeminiRefetchesAttachmentOnlyTurn`, `TestSyncGeminiPendingWindow`).
+- **Identities and history:** User rows carry the turn's response ID and reply
+  rows the shown draft ID as source identities. Appends and completed replies
+  keep message IDs and pins (`TestSyncGeminiKeepsPinsInPlace`). Another draft,
+  a regenerated reply, or a shorter chat replaces the chat and keeps the
+  previous version in Trash, also when the stored text is equal
+  (`TestSyncGeminiIncrementalAndHistory`,
+  `TestSyncGeminiDraftSwitchKeepsHistory`,
+  `TestSyncGeminiSameTextDraftSwitchKeepsPins`). Under usage-only storage, a
+  chat with fewer messages than stored also keeps a Trash copy when its stored
+  replies still match as a prefix
+  (`TestSyncGeminiUsageArchiveShorterChatKeepsTrashedCopy`).
+- **Chrome Sync evidence limits:** The account probed had no pinned chats, so
+  whether pinned chats appear in the default list is unchecked. Attachments,
+  images, and Canvas content are not imported. Takeout and Sync sessions use
+  different IDs and are not deduplicated. Whether the list update time moves
+  when a reply completes is unverified; the 24-hour pending bound keeps a
+  reply that never completes from being fetched forever. The live probe
+  predates the 2026-11-17 move onto the shared Sync runner; the move was
+  verified with synthetic tests and the sanitized captures only.
+- **Chrome Sync code:** `internal/parser/gemini_apps_web.go`,
+  `internal/importer/gemini_apps_sync.go`, and
+  `frontend/chrome-extension/gemini_fetch.js`.
+
+## Grok Web (`grok-web`)
+
+- **Format:** grok.com REST JSON read by Chrome Sync.
+  `GET /rest/app-chat/conversations?pageSize=100` lists chats newest first as
+  `{conversations, nextPageToken}`; later pages add `&pageToken=<uuid>`, an
+  empty token is rejected with HTTP 400, and the last page omits
+  `nextPageToken`. Entries carry `conversationId` (UUID), `title`, and RFC
+  3339 `createTime` and `modifyTime`.
+  `GET /rest/app-chat/conversations/{id}/responses` returns
+  `{responses, inflightResponses}` with every branch in one body. Each
+  response has `responseId`, `parentResponseId` (absent on the root), `sender`
+  (`human`, `assistant`, `ASSISTANT`, or `model`), Markdown `message`,
+  `createTime`, `model`, and `partial`. A failed regeneration is an assistant
+  response with an empty `message`.
+- **Evidence:** `no-public-source`.
+- **Upstream:** xAI publishes no schema for the grok.com web API; public
+  references were searched 2026-10-21. A read-only probe of a signed-in web
+  app checked 2026-10-21 listed 79 chats (23 with branches, up to 74 responses
+  and 287 KB in one unpaged `/responses` body) and compared two branched chats
+  with the rendered page: every rendered response lay on the path from the
+  newest non-empty leaf, and its older siblings were not shown. Earlier turns
+  were not rendered by the virtualized page, so the rule is inferred for them.
+  No reply was in progress during the probe, and signed-out responses were not
+  observed. Sanitized captures with the real keys and branch structure are
+  `internal/importer/testdata/grok_web/`, exercised by
+  `TestSyncGrokCapturedPages`. `responses-branched.json` keeps the captured
+  branch points but was trimmed on 2026-11-17: two linear prompt-and-reply
+  pairs were cut, so the next prompt now follows the reply before them, and
+  each array keeps its first entry.
+- **Usage and cost:** responses name a `model` but expose no token, credit, or
+  monetary-cost fields.
+- **Agentsview:** `internal/parser/grok_web.go` and
+  `internal/importer/grok_web_sync.go`. The `grok-web` type is import-only and
+  does not affect Grok Build discovery or parsing.
+- **Chrome Sync requests:** `internal/importer/browser_requests/grok-web.txt`
+  names the first list page, a later list page by `pageToken`, and one chat's
+  `/responses`. The extension's `grok-web` entry in
+  `frontend/chrome-extension/platforms.js` pins chat IDs and page tokens to
+  UUIDs and adds `Accept: application/json` to plain cookie GETs through
+  `pageFetch`.
+- **Shown branch:** Sync stores the path from the root to the newest response
+  with text that has no descendant with text. Failed regenerations are empty,
+  so they never end the shown branch (`TestParseGrokWebConversation`,
+  `TestSyncGrokCapturedPages`).
+- **Pending replies:** A chat with an entry in `inflightResponses`, a `partial`
+  response that ends the shown branch, or an empty `partial` reply directly
+  below the end of the shown branch is written but its freshness is not
+  recorded, so the next Sync fetches it again. A chat with an empty `partial`
+  reply below an earlier response of the shown branch is pending too while
+  that reply is newer than the end of the shown branch, because that is how a
+  regeneration looks while Grok writes it. An older one is a failed
+  regeneration the chat has moved past, and one below a branch no longer shown
+  does not count. A `partial` response with later turns below it on the shown
+  branch is finished history and does not count either. The capture holds a
+  failed regeneration that stayed `partial` with no text, so a regeneration
+  that fails as the newest response is refetched until the bound below. This
+  applies only while the chat's list `modifyTime` is within 24 hours of the
+  current time. A missing or unreadable `modifyTime` counts as within that
+  window and gives freshness no list marker, so a finished chat with one is
+  fetched once (`TestGrokWebPending`, `TestSyncGrokRefetchesReplyInProgress`,
+  `TestSyncGrokRefetchesRegeneration`, `TestSyncGrokPendingWindow`,
+  `TestSyncGrokUnreadableListTime`).
+- **Sign-in:** HTTP 401 and 403 both read as an expired sign-in and end Sync
+  (`TestSyncGrokStops`).
+- **Identities and history:** Each message carries its `responseId` as the
+  source identity. Appends and completed replies keep message IDs and pins
+  (`TestSyncGrokIncrementalAndHistory`, `TestSyncGrokCompletionFillsModel`). A
+  changed shown branch replaces the chat and keeps the previous version in
+  Trash, also when the new branch repeats the stored text.
+- **Chrome Sync evidence limits:** The branch rule was checked on two chats.
+  Earlier turns were not rendered by the virtualized page, so the rule is
+  inferred for them. No reply was in progress and no signed-out response was
+  observed during the probe, so the pending rule follows the `partial` and
+  `inflightResponses` field names and the sign-in rule follows the HTTP status
+  codes. `/responses` was not seen to page: the largest body held 74 responses
+  and 287 KB. Whether `modifyTime` moves when a reply completes is unverified;
+  the 24-hour pending bound keeps a reply that never completes from being
+  fetched forever. Reasoning steps, attachments, images, search results, and
+  workspaces are not imported. The live probe predates the 2026-11-17 move
+  onto the shared Sync runner; the move was verified with synthetic tests and
+  the sanitized captures only.
 
 ## Grok Build (`grok`)
+
+- **Account CSV export (observed 2026-11-06):** A user-supplied xAI unified
+  usage export has `Billing Item ID`, `Event Time`, `Product`,
+  `Charge Category`, `Usage Type`, `Principal Type`, `Principal ID`, `Usage`,
+  `Pricing Currency`, `Pricing Contracted`, `Model`, and `User Email` columns.
+  This is observed export evidence, separate from the native session format
+  below. Synthetic examples are tested in `internal/xaiusage/csv_test.go`.
+  `Usage` is a JSON object of string-valued integer counters. Observed names
+  include `Prompt text tokens`, `Cached prompt text tokens`,
+  `Completion text tokens`, and the hyphenated forms `prompt-text-tokens`,
+  `cached-prompt-text-tokens`, `completion-text-tokens`, and
+  `cache-write-text-tokens`. Missing counters mean zero. Account counters may
+  aggregate many requests and are preserved without the native request-level
+  plausibility cap. `Event Time` is RFC3339; `Pricing Contracted` is a decimal
+  USD amount, including authoritative zero for included usage. Products
+  observed are `grok-build`, `grok-bot`, and `cursor`. Grok models can be
+  blank. Billing IDs identify account events, with no native session or
+  request identity for cross-source reconciliation. Unknown per-request
+  context sizes keep cache savings estimates at base model rates.
+  `agentsview usage grok` imports these events without reconstructing
+  conversations or inferring models.
 
 - **Format:** Workspace-scoped session directories containing `summary.json`, a
   derived `chat_history.jsonl` model-message cache, and an authoritative
   `updates.jsonl` stream of timestamped ACP and xAI session notifications.
+
+- **Compaction (reverified 2026-11-12):** A compaction appends a
+  `compaction_checkpoint` record to `updates.jsonl`, writes
+  `compaction_checkpoints/<id>.json`, and replaces `chat_history.jsonl` with
+  the compacted history. The pinned
+  [chat rebuild reducer](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/storage/mod.rs#L256-L620)
+  truncates the cache at each checkpoint, so only `updates.jsonl` keeps the
+  turns before it. The
+  [compacted history](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-chat-state/src/compaction_utils.rs#L920-L1000)
+  opens with the system prompt, a user-info `compaction_meta` row, the
+  carried user query, and recent messages, then the summary row. That row is
+  the `compaction_meta` row whose text starts with the
+  [continuation preamble](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-chat-state/src/compaction_utils.rs#L811-L819);
+  the checkpoint file's `compacted_history` holds the same rows. Agentsview
+  rebuilds each pre-checkpoint segment from `updates.jsonl` with the reducer's
+  turn rules: a switch between user and agent output closes the open item, and
+  a finished tool call closes the agent item before its result. Unlike the
+  reducer, it keeps `agent_thought_chunk` text as thinking. It names calls
+  from `_meta["x.ai/tool"].name`, because later updates replace `title` with
+  display text. Chunks marked `hostTurn` close the open items, and user chunks
+  marked `syntheticPrompt` are dropped. Each checkpoint becomes a compact
+  boundary carrying its summary. The replayed prefix before the summary row in
+  `chat_history.jsonl` is dropped when the stream supplied those turns. Local
+  sessions written from 2026-09-20 to 2026-11-12 match this shape: 11
+  compacted sessions with up to 8 checkpoints each, every checkpoint file
+  present, and only the latest compaction's rows in `chat_history.jsonl`.
+  Sessions do not record the Grok Build version that wrote them. A fresh
+  session from Grok Build 1.0.77, the latest stable release on 2026-11-12,
+  compacted twice with `/compact`, matches the same shape and parses to 23
+  rows with 2 boundaries. The `syntheticPrompt` marker was observed in the
+  older sessions and is absent from the pinned source.
+
+- **Rebuilt models and web searches (observed 2026-11-12):** Agent output in
+  `updates.jsonl` carries no model. Each turn's `turn_completed` record names
+  its model as the one key of `usage.modelUsage`, such as `grok-4.7-build`,
+  the name `chat_history.jsonl` writes as `model_id`. Agentsview stamps that
+  model on the turn's rebuilt assistant rows, including rows before a
+  checkpoint the turn ran across. User chunks carry `_meta.modelId` without
+  the `-build` suffix, so it is not used. In local sessions, 310 of 311 turns
+  name one model; a turn naming several leaves its rows without one. A backend
+  web search starts with title `Web search:` and `rawInput`
+  `{"variant":"WebSearch","backend":true}`; its query arrives in the finished
+  update's `rawOutput.action`. Agentsview rebuilds it as `web_search` with
+  that action as input, as `chat_history.jsonl` records it.
+
+- **Archive writes:** Later records change rows an earlier sync stored: a result
+  pairs onto a stored call, and a compaction renumbers rebuilt rows. A Grok
+  parse with every source file present therefore replaces the stored
+  transcript. A parse missing `chat_history.jsonl`, `updates.jsonl` after a
+  compaction, or a needed checkpoint file appends instead and keeps the
+  archived rows.
+
+- **Tool rows:** Assistant rows keep their calls in `tool_calls` and add a
+  rendered block per call to the row text, as Claude rows do. Results pair
+  onto their calls by `tool_call_id`. This matches the Claude and Codex
+  layout, so Grok emits no standalone tool-role rows.
 
 - **Evidence:** `source`.
 
@@ -1693,7 +2377,9 @@ fixtures retain this field; missing identities remain source-local.
   confirm that the derived chat rows themselves carry no message timestamps.
   Agentsview maps timestamped `tool_call` and terminal `tool_call_update`
   records to the existing tool-result event model, so Activity can use tool
-  completion time without adding derived transcript messages.
+  completion time. Transcript rows after the last compaction come from
+  `chat_history.jsonl`; earlier rows are rebuilt from the stream, as the
+  compaction entry below describes.
 
 - **Usage and cost:** Durable `turn_completed` updates may carry per-model
   input, output, cache-read, cache-creation, and reasoning tokens plus
@@ -1750,9 +2436,11 @@ fixtures retain this field; missing identities remain source-local.
   [copied-fork](https://github.com/xai-org/grok-build/blob/d71f6e0c1f5acc5469e503e192fe14824e6f8c90/crates/codegen/xai-grok-shell/src/agent/subagent/mod.rs#L1291-L1306)
   summary writes in `subagent/mod.rs` at the commit above.
 
-- **Agentsview:** `internal/parser/grok.go`, `internal/parser/grok_provider.go`,
-  colocated tests, and the sanitized upstream-generated fixtures in
-  `internal/parser/testdata/grok-build`.
+- **Agentsview:** `internal/parser/grok.go`,
+  `internal/parser/grok_compaction.go`, `internal/parser/grok_provider.go`,
+  colocated tests, and the sanitized fixtures in
+  `internal/parser/testdata/grok-build`. The `compacted` fixture follows the
+  record shapes of local Grok Build sessions with invented content.
 
 - **Watcher evidence (2026-09-20):** Rechecked the pinned session guide above:
   `summary.json` indexes the session, while transcript and signal files are
@@ -1777,8 +2465,17 @@ fixtures retain this field; missing identities remain source-local.
   [usage normalization and cost calculation](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/session/session.ts).
 - **Usage and cost:** Assistant message data persists input, output, reasoning,
   cache-read, cache-write, model, and a calculated currency cost. Agentsview
-  reads the token/model fields but deliberately ignores the stored cost and
-  catalog-prices the normalized usage.
+  catalog-prices the normalized usage. Reverified 2026-11-11: `getUsage`
+  estimates each step's cost from models.dev rates (0 when unpriced) and
+  writes it on the `step-finish` part; in max mode the message `cost` also
+  includes losing candidates and the judge
+  ([processor](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/session/processor.ts#L982)).
+  Agentsview keeps the sum of the `step-finish` costs as a recorded cost, as
+  for OpenCode. The pinned `getUsage` stores `output` as the SDK output minus
+  reasoning and bills `reasoning` separately at the output rate. Every tagged
+  release from v0.1.1 through v0.1.16 (where the file moved to `packages/cli`)
+  and the 2026-11-09 default branch do the same. Stored output adds reasoning
+  back; see the shared rule in the `opencode` entry.
 - **Agentsview:** `internal/parser/mimocode.go` delegates to
   `internal/parser/opencode.go`; compare MiMo's pinned schema with OpenCode
   whenever their shared parser changes.
@@ -1864,6 +2561,12 @@ Normal sync tests use the captured beta database schema and check archived
 payloads, image keep/drop behavior, unchanged PDF/text files and references, and
 an unchanged second sync. Data version 108 makes existing imports eligible to
 recover omitted file payloads. This adds retention, not a PDF previewer.
+`TestRetainedToolResultFilesProducerFixture` uses `tool_files.json` to check
+PDF/text sizes and the text digest. Service and UI tests use separate inputs.
+Reverified the retained-file decoder on 2026-10-22 against the parser's
+unchanged `file.uri` retention. Constructed service and API regressions cover
+empty base64 bodies and MIME parameters before the base64 marker, asserting
+decoded-byte digests and visible file occurrences.
 
 **V2 projection check (2026-09-08):** Cloned upstream at
 `dff8fbc149fb7492e4f07b713ac31ea70d9a541c` and checked the
@@ -2052,13 +2755,58 @@ preservation of archived messages for OpenCode, Kilo, MiMoCode, and Icodemate.
   user message and falls back to the title only when there is none. Kilo and
   MiMo Code share this parser.
 
-- **Usage and cost:** Assistant messages persist input, output, cache-read, and
-  cache-write tokens, plus model/provider identity. Agentsview computes price
-  from those tokens rather than consuming a persisted USD total. Reverified
-  2026-09-07: the pinned `message-v2.ts` hydrates message data independently
-  of its part rows. Agentsview retains model identity even when no recognized
-  token fields are available; usage-only resync guards check model loss before
-  checking token counts.
+- **Usage and cost:** Assistant messages persist input, output, reasoning,
+  cache-read, and cache-write tokens, plus model/provider identity. Agentsview
+  computes price from those tokens. Reverified 2026-11-11 at the pinned
+  commit: each `step-finish` part stores the `cost` of one model request,
+  which
+  [`Session.getUsage`](https://github.com/anomalyco/opencode/blob/dff8fbc149fb7492e4f07b713ac31ea70d9a541c/packages/opencode/src/session/session.ts#L338)
+  estimates in USD from models.dev or configured rates (0 when a model has
+  no rate; GitHub Copilot responses use the provider's nano-AIU charge). The
+  [processor](https://github.com/anomalyco/opencode/blob/dff8fbc149fb7492e4f07b713ac31ea70d9a541c/packages/opencode/src/session/processor.ts#L458)
+  adds each step's cost to the message `cost` but overwrites the message
+  `tokens` with the last step's, so a multi-step message's tokens cover only
+  its last request. Agentsview keeps the sum of the message's `step-finish`
+  costs as a recorded cost (data version 176), which prices the message only
+  when the catalog has no rate for its model. The message `cost` is not used,
+  because Kilo and MiMo Code add costs that belong to other requests to it.
+  The experimental `session_message` table always stores `cost: 0`, so the v2
+  path records none. Reverified 2026-09-07: the pinned `message-v2.ts`
+  hydrates message data independently of its part rows. Agentsview retains
+  model identity even when no recognized token fields are available;
+  usage-only resync guards check model loss before checking token counts.
+
+- **Usage-only records (checked 2026-11-11 at `v1.19.5`, the last release that
+  writes the v1 tables):** On every `step-finish`,
+  [processor.ts](https://github.com/anomalyco/opencode/blob/810c0eba1a7348036f8bdf61e6632d0c36c6876c/packages/opencode/src/session/processor.ts#L435-L470)
+  saves the step's tokens on the assistant message, whatever parts the step
+  produced. A v1 message can therefore carry usage with no text, reasoning
+  text, or tool part. Agentsview stores it as a hidden usage-only row, as the
+  v2 projection already did. Kilo, MiMo Code, and ICodeMate share this
+  decoder.
+
+- **Reasoning tokens (2026-11-11):** The `tokens.output` convention changed.
+  Through v1.3.15, `getUsage` stored the SDK output count, which includes
+  reasoning. Commit
+  [`280eb16e`](https://github.com/anomalyco/opencode/commit/280eb16e7704791b031481bc5415fbecfdec0319)
+  (#21047, first released in v1.3.16) stores output minus reasoning and
+  bills reasoning separately; the pinned
+  [session.ts](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/session/session.ts#L338)
+  still does. The v2 `session_message` writer,
+  [publish-llm-event.ts](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/core/src/session/runner/publish-llm-event.ts#L18),
+  stores `visibleOutputTokens`, also output minus reasoning, and first
+  shipped in v1.16.0; its tokens carry no `total`. Since v1.1.57 (commit
+  `0fd6f365`) v1 records also persist `tokens.total`, the SDK
+  input-plus-output total. Agentsview stores `output_tokens` with reasoning
+  included and `reasoning_tokens` as the subset, which pricing bills once. For
+  a v1 record it adds reasoning back only when `total` equals input,
+  cache-read, cache-write, output, and reasoning combined; a record without
+  `total` (all older than the change) or matching neither sum keeps its stored
+  output. v2 projections always add it. Kilo, MiMo Code, and ICodeMate share
+  this rule. `TestParseOpenCodeDB_ReasoningTokens` and
+  `TestOpenCodeFamilyReasoningTokensArePricedOnce` cover both conventions
+  through parse, storage, and cost. Data version 179 reparses the four
+  providers in place.
 
 - **Working directory:** SQLite sessions store a per-session `directory` and a
   `project_id`. The synthetic `global` project uses `worktree=/`. Agentsview
@@ -2200,17 +2948,17 @@ preservation of archived messages for OpenCode, Kilo, MiMoCode, and Icodemate.
   at a local Ollama server therefore yields Ollama tags such as
   `kimi-k2.7-code:cloud`, and `data.providerID` is that config's own key
   rather than a catalog provider, so the parser does not retain it. OpenCode
-  writes `cost: 0` for such models because it has no rate for them, and the
-  parser never imports OpenCode cost, so every such turn is priced by
+  writes `cost: 0` for such models because it has no rate for them. A recorded
+  $0 never prices a row, so every such turn is priced by
   agentsview. Ollama's [pricing page](https://ollama.com/pricing) bills cloud
   models per million tokens; on the check date it listed `kimi-k2.7-code` at
-  $0.95 input, $0.19 cached input, and $4.00 output, equal to the `moonshotai`
-  row in the embedded GenAI Prices document. `PricingResolver.ResolveAt`
-  therefore retries the untagged name (`pricing.OllamaCloudBaseModel`) only
-  after every exact, custom, historical, and canonical attempt on the tagged
-  name fails. The pinned LiteLLM snapshot lists `ollama/*-cloud` rows at $0;
-  those exact rows still win, and local tags such as `:27b-mlx` or `:latest`
-  stay unpriced.
+  $0.95 input, $0.19 cached input, and $4.00 output, equal to the
+  `moonshotai` row in the embedded GenAI Prices document.
+  `PricingResolver.ResolveAt` therefore retries the untagged name
+  (`pricing.OllamaCloudBaseModel`) only after every exact, custom, historical,
+  and canonical attempt on the tagged name fails. The pinned LiteLLM snapshot
+  lists `ollama/*-cloud` rows at $0; those exact rows still win, and local tags
+  such as `:27b-mlx` or `:latest` stay unpriced.
 
 - **Agentsview:** `internal/parser/opencode.go`,
   `internal/parser/opencode_provider.go`, and
@@ -2235,8 +2983,20 @@ preservation of archived messages for OpenCode, Kilo, MiMoCode, and Icodemate.
   and
   [message.ts](https://github.com/Kilo-Org/kilocode/blob/938919ab72e3977d1512e0363417270e3337c7b1/packages/core/src/session/message.ts).
 - **Usage and cost:** Compatible message data includes input, output,
-  cache-read, and cache-write tokens with model identity. The parser does not
-  consume a Kilo-reported currency total; Agentsview catalog-prices tokens.
+  cache-read, and cache-write tokens with model identity. Agentsview
+  catalog-prices tokens. Reverified 2026-11-11: Kilo's `getUsage` prefers the
+  provider's reported charge (OpenRouter, the Kilo gateway, Vercel AI Gateway)
+  and otherwise estimates from rates, and the stored value does not say which.
+  [`KiloCostPropagation`](https://github.com/Kilo-Org/kilocode/blob/938919ab72e3977d1512e0363417270e3337c7b1/packages/opencode/src/kilocode/session/cost-propagation.ts#L63)
+  adds child subagent session costs into the parent message `cost`, so
+  Agentsview keeps only the sum of the message's `step-finish` costs as a
+  recorded cost, as for OpenCode. Kilo merged OpenCode's reasoning change
+  (`280eb16e`) in v7.2.6; v7.2.5 and earlier store output with reasoning
+  included. The pinned
+  [session.ts](https://github.com/Kilo-Org/kilocode/blob/938919ab72e3977d1512e0363417270e3337c7b1/packages/opencode/src/session/session.ts#L443)
+  subtracts reasoning, and its v2 writer stores `visibleOutputTokens`. Kilo
+  had no `session_message` writer before v7.2.6. The `opencode` entry's
+  reasoning rule applies.
 - **Agentsview:** `internal/parser/kilo.go` uses the OpenCode family parser.
   Kilo migrations mean the pinned current source must be compared with legacy
   fixtures when changing compatibility.
@@ -2333,6 +3093,14 @@ schemas keep their existing ordering behavior.
   Individual assistant messages also carry per-turn `metrics` (input, output,
   cache read/write tokens). Agentsview consumes the reported cost, including
   explicit zero, and tracks the peak context window across turns.
+- **Usage-only records (checked 2026-11-11 at the pinned commit):**
+  [agent-runtime.ts](https://github.com/cline/cline/blob/595f1dbf2ea819e987afeadb4ed4dd9a0ae9a55e/sdk/packages/agents/src/agent-runtime.ts#L745-L761)
+  keeps an assistant message with empty `content` when the turn was only
+  provider-executed tool activity, which lives in
+  `metadata.modelToolActivities`. Every assistant message carries `metrics`.
+  Agentsview stores such a message as a hidden usage-only row. When any
+  message carries metrics, the session aggregate event keeps only the reported
+  cost, so the row does not double count.
 - **Agentsview:** `internal/parser/cline.go` and
   `internal/parser/cline_provider.go`. User input in `<id>.messages.json` is
   wrapped in `<user_input mode="...">` envelopes and can contain internal
@@ -2360,9 +3128,8 @@ schemas keep their existing ordering behavior.
   Structured text blocks retain literal markers separately from reasoning and
   tool calls. Unpaired observations retain their stored-content `message`
   search behavior and add no tool call. The `thinking` source on SQLite,
-  PostgreSQL, DuckDB, and ClickHouse searches reasoning with substring or
-  regex mode; source-less sessions and v4 imports retain their stored-content
-  fallback.
+  PostgreSQL, and ClickHouse searches reasoning with substring or regex mode;
+  source-less sessions and v4 imports retain their stored-content fallback.
 - **Format:** A CLI conversation directory containing `base_state.json` and one
   JSON file per event under `events/`; Agentsview also fingerprints optional
   legacy `TASKS.json` files.
@@ -2400,9 +3167,24 @@ schemas keep their existing ordering behavior.
 
 ## Cursor (`cursor`)
 
+- **Team usage:** The
+  [Admin API](https://cursor.com/docs/account/teams/admin-api), reverified
+  2026-11-24, documents numeric user IDs in paginated daily usage data and as a
+  filter for usage events and an optional `conversationId` identifying the
+  originating conversation; its usage-event example does not include a user ID.
+  An unfiltered sync uses member-filtered responses to match accounts and
+  records the matched account and unfiltered fetch completion time in separate
+  columns. Events absent from that unfiltered fetch wait for a later sync. A
+  later empty poll replaces an earlier covered account-hour with zero usage.
+  Archives with account stamps require data version 185 or newer. The event's
+  original `user_id`, `user_email`, and dedup key remain unchanged. Reporting
+  schema 7 exports event identities and account poll times for cross-archive
+  reconciliation and includes the conversation ID when available.
+
 - **Dialogue projection:** Reverified 2026-10-17 against the JSONL parser and
   shared block fixtures. Assistant text and thinking blocks remain separate.
   Cursor IDE uses a different parser.
+
 - **Format:** Legacy text and newer JSONL transcripts under per-project
   `agent-transcripts` directories in three layouts: flat (`<id>.ext`), nested
   (`<id>/<id>.ext`), and subagent (`<parent>/subagents/<id>.ext`), where a
@@ -2413,17 +3195,21 @@ schemas keep their existing ordering behavior.
   and `latestRootBlobId`. The selected root's protobuf field-8 turn index
   supplies assistant reasoning and producer epoch-millisecond timestamps;
   field-1 system/context blobs are not transcript messages.
+
 - **Turn timestamps:** Cursor user messages can carry a leading metadata tag in
   the form
   `<timestamp>Weekday, Mon D, YYYY, H:MM AM|PM (UTC±H[:MM])</timestamp>`
   immediately before `<user_query>`. Agentsview parses the explicit offset and
   stores a UTC instant with zero seconds and nanoseconds. The source has
   minute precision, so the encoded `:00` does not provide second precision.
+
 - **Session bounds:** Agentsview uses the earliest and latest usable tagged user
   turns. A transcript with no usable tag retains the file modification time
   for both bounds. The latest user turn gives a lower bound for assistant
   completion because the Cursor format supplies no assistant completion time.
+
 - **Evidence:** `documentation`.
+
 - **Upstream:** Cursor's first-party
   [history documentation](https://docs.cursor.com/en/agent/chat/history)
   confirms local chat persistence and the separate SQLite history index.
@@ -2442,6 +3228,7 @@ schemas keep their existing ordering behavior.
   that captured producer version. Its main database was a 4096-byte header
   while schema and rows lived in `store.db-wal`, so the reader must keep the
   WAL attached.
+
 - **Legacy result evidence (rechecked 2026-09-09):**
   [Issue #1627](https://github.com/kenn-io/agentsview/issues/1627), based on
   read-only inspection of live transcripts on 2026-09-04, reports discarded
@@ -2460,6 +3247,7 @@ schemas keep their existing ordering behavior.
   regression also exercises incremental S3 sync from data version 101 with an
   unchanged object, verifying recovered output and a skipped fetch on the next
   pass. This uses synthetic input, not additional format evidence.
+
 - **Subagent evidence:** The subagent layout comes from direct inspection of a
   live local `~/.cursor/projects` tree (macOS, 2026-09-04): a delegating
   session records a `Subagent` `tool_use` block whose input carries
@@ -2475,9 +3263,11 @@ schemas keep their existing ordering behavior.
   [agent-sessions](https://github.com/jazzyalex/agent-sessions/blob/7a3f1f402ed9a2cf6c47aa04c1ed87a0c35fa391/AgentSessions/Services/CursorSessionParser.swift)
   and
   [cc_transcript_viewer](https://github.com/tim-hua-01/cc_transcript_viewer/blob/4157ac3575c4c0e9d742048f494be7ee10c589fc/cursor_parser.py).
+
 - **Usage and cost:** The consumed text/JSONL transcripts have no reliable
   per-message token, cache, reasoning, credit, or monetary-cost fields. The
   captured store adds no priced usage fields consumed by agentsview.
+
 - **Agentsview:** `internal/parser/cursor.go`,
   `internal/parser/cursor_paths.go`, and `internal/parser/cursor_provider.go`;
   workspace identity uses a filesystem-backed unique-match resolver, while
@@ -2508,6 +3298,7 @@ schemas keep their existing ordering behavior.
   unavailable, missing store tables or columns, and recovery after access
   failures for cached or newly observed stores. A custom root fixture keeps
   reasoning from sibling live stores out of archived transcripts.
+
 - **Duplicate transcripts:** Reverified 2026-09-10 with local parser and sync
   fixtures: a child filename can appear under multiple parents. Changed-path
   and stored-path lookup compare that filename across the project, using the
@@ -2558,6 +3349,14 @@ schemas keep their existing ordering behavior.
   update (3.16.29) has shrunk or wiped some users' `cursorDiskKV` rows, so the
   parser tolerates a `fullConversationHeadersOnly` entry whose `bubbleId` row
   is missing rather than failing the whole session.
+- **Chunked headers:**
+  [Issue #2863](https://github.com/kenn-io/agentsview/issues/2863) reports a
+  `_v: 18` composer with an empty inline header list and a `headerLog`
+  containing `count` and `chunkCount`. Its ordered headers live in
+  `composerConvHeaders:<composerId>:<six-digit index>` rows. The synthetic
+  parser and sync tests reproduce this reported shape. Agentsview reads only
+  the declared chunks and marks missing, empty, or short sets truncated.
+  Malformed chunk JSON fails the chat.
 - **Tool results:**
   [Issue #1798](https://github.com/kenn-io/agentsview/issues/1798) supplies
   one redacted `todo_write` bubble with an object-valued
@@ -2607,19 +3406,20 @@ schemas keep their existing ordering behavior.
   SQLite transaction-state hash over just the database and WAL headers, so a
   rewrite that leaves size and mtime unchanged still misses the skip cache; a
   member-level fingerprint digests every parse input of that one composer (the
-  raw `composerData` document plus its bubble rows' keys and values), so an
-  equal-length bubble rewrite, a header reorder, or a rename that leaves
-  `lastUpdatedAt` untouched still reads as changed. A chat deleted inside
-  Cursor IDE is retired through stored-source-hint tombstones on `state.vscdb`
-  change events and through complete-container ownership reconciliation. A
-  `state.vscdb` watcher event hashes each composer's `composerData` document
-  and parses only composers whose hash differs from the archived one; chats
-  trashed or permanently deleted in agentsview are skipped. Edits confined to
-  bubble rows, composers whose value became NULL or headerless, and a
-  replacement database whose composer documents are byte-identical wait for
-  the 15-minute scheduled reconciliation, which reparses the whole database
-  whenever its container fingerprint moved. A malformed `composerData` value
-  fails that scheduled pass until it is fixed.
+  raw `composerData` document plus its bubble and header rows' keys and
+  values), so an equal-length bubble rewrite, a header reorder, or a rename
+  that leaves `lastUpdatedAt` untouched still reads as changed. A chat deleted
+  inside Cursor IDE is retired through stored-source-hint tombstones on
+  `state.vscdb` change events and through complete-container ownership
+  reconciliation. A `state.vscdb` watcher event hashes each composer's
+  `composerData` document and parses only composers whose hash differs from
+  the archived one; chats trashed or permanently deleted in agentsview are
+  skipped. Edits confined to bubble or header rows, composers whose value
+  became NULL or headerless, and a replacement database whose composer
+  documents are byte-identical wait for the 15-minute scheduled reconciliation,
+  which reparses the whole database whenever its container fingerprint
+  moved. A malformed `composerData` value fails that scheduled pass until it
+  is fixed.
 
 ## Amp (`amp`)
 
@@ -2833,7 +3633,13 @@ schemas keep their existing ordering behavior.
   cache-read and cache-write/creation values in nested or historical flat
   shapes. Model IDs are present. Agentsview catalog-prices the tokens. Data
   version 81 reparses existing Pi-family archives after adding the flat
-  `cacheWrite` spelling.
+  `cacheWrite` spelling. Each assistant message also stores `usage.cost.total`
+  in USD, which
+  [`calculateCost`](https://github.com/earendil-works/pi/blob/f1c587dde39025c75d7397bc14532d8fa5c001d9/packages/ai/src/models.ts#L639)
+  estimates from the model registry; custom models have zero rates and
+  record $0. Agentsview keeps it as a recorded cost (data version 176), which
+  prices the message only when the catalog has no rate for its model.
+  Reverified 2026-11-11.
 - **Reasoning effort:** Assistant messages store the Pi thinking level as
   `message.thinkingLevel`, written since Pi v0.99.0 (2026-09-29, upstream
   commit `540e174c72`, "Virtual models"). Older logs carry only
@@ -2885,6 +3691,55 @@ schemas keep their existing ordering behavior.
   against 133 local run directories, with and without the header: all type as
   subagents with a parent, none resolve to themselves, and the other Pi
   sessions keep their fork type. Data version 156 reparses Pi-format archives.
+- **Scoped recovery:** Reverified 2026-11-10 against the shared JSONL source set
+  and Pi's streaming discovery adapter. Pi forwards requested scopes to the
+  shared walker, so inaccessible session paths use
+  [scoped retries][pi-scoped-retries] without changing configured source
+  identities. The transcript format, parsed output, and data version are
+  unchanged.
+- **Artifact directories:** Reverified 2026-11-12 against pi-subagents at
+  `7e2794efba0b727af51d08c36614ea939f1a827b`: the
+  [artifact writer](https://github.com/nicobailon/pi-subagents/blob/7e2794efba0b727af51d08c36614ea939f1a827b/src/shared/artifacts.ts),
+  the
+  [session-root helper](https://github.com/nicobailon/pi-subagents/blob/7e2794efba0b727af51d08c36614ea939f1a827b/src/extension/index.ts),
+  and the
+  [child launcher](https://github.com/nicobailon/pi-subagents/blob/7e2794efba0b727af51d08c36614ea939f1a827b/src/runs/foreground/subagent-executor.ts).
+  Session-local outputs go into a `subagent-artifacts` directory beside the
+  transcript. Child transcripts use the parent transcript's stem as their
+  directory, separately from artifacts. A local reproduction with a dangling
+  package-cache symlink inside an artifact output caused incomplete Pi
+  discovery and repeated reconciliation. Pi, OMO, and StepCode exclude
+  `subagent-artifacts` descendants from discovery, changed-path mapping, and
+  source lookup. They classify excluded changes as non-data so remote delta
+  planning does not scan the provider. An explicitly configured root with that
+  basename remains supported, including when a broader root also contains it.
+  Nested child transcripts outside artifact directories remain discoverable,
+  and unreadable session directories still report incomplete discovery. The
+  transcript format, parsed output, and data version are unchanged.
+- **Skill expansion (2026-11-20):** Reverified against the published
+  [pi-coding-agent 1.5.2 npm tarball](https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.5.2.tgz),
+  published 2026-11-10, SHA1
+  `26300ab187a9b5a6db0efc8dd4d41a6c6bfcd610`, in
+  `dist/core/agent-session.js` (`parseSkillBlock` near line 63,
+  `_expandSkillCommand` near line 1811); the source is
+  [badlogic/pi-mono](https://github.com/badlogic/pi-mono) at
+  `packages/coding-agent/src/core/agent-session.ts`. When the user types
+  `/skill:NAME args`, `_expandSkillCommand` replaces the message text with
+  `<skill name="NAME" location="PATH">\nReferences are relative to DIR.\n\nBODY\n</skill>`,
+  appending `\n\nARGS` only when args are present. Pi's own parser matches
+  `^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$`,
+  and Pi's TUI and HTML export render the block as a collapsed skill entry
+  followed by the user's text. Across roughly 3,500 local Pi session files,
+  all 101 `/skill:` expansions matched that regex and no other skill-injection
+  format appeared in user messages. OhMyPi uses a separate custom message
+  built from prompt templates, so it does not produce this format. Agentsview
+  splits a matching user message (`internal/parser/pi.go`,
+  `piSkillExpansionRE` / `parsePiUserMessages`) into a `skill_invocation`
+  system row (`[Skill: NAME]\nBODY\n[/Skill]`, source UUID
+  `<entry id>:skill`) and a user row with the trimmed args, or `/skill:NAME`
+  when there are none (source UUID `<entry id>`). Non-matching text is
+  unchanged. Data version 188 reparses Pi, OMP, OMO, StepCode, Direct API,
+  and Prime Agent in place.
 - **Agentsview:** `internal/parser/pi.go` and `internal/parser/pi_provider.go`;
   alternate branches remain in the file but only the active ancestry is a
   conversation. Reverified 2026-09-03 against 156 local Pi transcripts: the
@@ -3086,6 +3941,33 @@ schemas keep their existing ordering behavior.
   prefix StepCode's resume picker hides, and leaves them unlinked because the
   parent transcript doesn't record the child ID.
 
+## Direct API (`direct-api`)
+
+- **Format:** A body-free subset of Pi v3 JSONL, written by tools that call
+  model APIs directly instead of through a coding agent. Producers never write
+  prompts, documents, or replies.
+
+- **Evidence:** `no-public-source`.
+
+- **Upstream:** None. AgentsView owns this contract, a subset of the Pi v3
+  session format documented under Pi above; checked 2026-11-13.
+
+- **Usage and cost:** Each assistant line carries input, output, cache-read, and
+  cache-write tokens with a provider and model. Agentsview derives monetary
+  cost from the catalog.
+
+- **Contract:** The public line shapes and usage meaning are in
+  [Direct API Sessions](../token-usage.md#direct-api-sessions).
+
+- **Agentsview:** Direct API reuses the Pi-family provider in
+  `internal/parser/pi.go` and `internal/parser/pi_provider.go`; no separate
+  parser is needed. Its registry entry supplies the default directory
+  (`.agentsview/direct-api`), the `DIRECT_API_DIR` override, the
+  `direct_api_dirs` config key, and the `direct-api:` session-ID prefix, so
+  these sessions never merge into Pi's. Sessions are found at any depth below
+  the directory, and a bare header UUID falls back to a header scan. Cost is
+  derived from the catalog.
+
 ## Qwen Code (`qwen`)
 
 - **Format:** Gemini-derived project chat-record JSONL.
@@ -3099,6 +3981,12 @@ schemas keep their existing ordering behavior.
   cached-content, thoughts, and total tokens. Streaming records may repeat
   cumulative values, so Agentsview aggregates carefully. Price is
   catalog-derived.
+- **Usage-only records (checked 2026-11-11 at the pinned commit):**
+  [geminiChat.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/core/geminiChat.ts#L3906-L3931)
+  throws before recording a reply with no text, thought, or function call,
+  so no usage-only assistant record reaches the file. Thought-only replies
+  with `usageMetadata` are recorded, and Agentsview already keeps them. No
+  change was needed.
 - **Session names (2026-09-30):** `/rename` and the title generator append
   `{"type":"system","subtype":"custom_title","systemPayload":{"customTitle":"<name>","titleSource":"manual"|"auto"}}`
   to the same chat JSONL, and the last record wins. Records written before
@@ -3290,6 +4178,14 @@ schemas keep their existing ordering behavior.
     Users report v4 logs whose frames carry no checksum, so Agentsview also
     treats the checksum as optional per frame.
 
+    Message identity was reverified 2026-11-09 against release `dsh-v0.2.2-rc.1`,
+    commit `66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`, which still writes
+    generation 4. Every
+    [message](https://github.com/deepseek-ai/deepseek-harness/blob/66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db/packages/llm/llm/src/message.ts#L138-L141)
+    carries an `id` that the producer
+    [creates once as a random UUID](https://github.com/deepseek-ai/deepseek-harness/blob/66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db/packages/llm/llm/src/message.ts#L216-L229)
+    and keeps across every representation, including generation migrations.
+
 - **Usage and cost:** Each model response and summarizing compaction can persist
   disjoint input, output, cache-read, cache-write, and reasoning token counts.
   Assistant provenance, request headers, and compaction summaries carry model
@@ -3310,20 +4206,24 @@ schemas keep their existing ordering behavior.
   read embedded stream usage and finish reasons when the outer data omits
   them, and system and developer messages join the transcript as system rows.
   Developer tool changes retain their recorded names without rebuilding
-  schemas. Agentsview reversibly escapes `%` and the reserved remote-host
-  separator `~` in canonical session IDs. Explicit raw-ID lookups remain
-  literal; canonical escaping is decoded only when lookup starts from a full
-  session ID. Per-response usage events are the sole analytics rows, while
-  messages retain explicit context/output token fields without duplicating the
-  raw Harness usage blob into `token_usage`. Plain and zstd artifacts in one
-  session directory are treated as one logical source and rejected while both
-  exist; a change maps directly to the surviving sibling once that conflict is
-  removed. The version-0 inventory accepts all released event names, including
-  `model/selection`, delivery tracking, subagent model policy, and team
-  events; those metadata events do not add transcript rows. The version-0
-  provenance validator accepts mixed safe-integer and inclusive-range entries
-  without allocating an expanded list. Model-selection reasoning effort is not
-  imported. The optional Harness SQLite persistence backend is not supported.
+  schemas. User, assistant, tool-result, system, and developer rows keep the
+  native message `id` as their source UUID, so rescans of an appended log keep
+  stored rows and pins. A chunk-only live response has no native id until its
+  final assistant message arrives. Agentsview reversibly escapes `%` and the
+  reserved remote-host separator `~` in canonical session IDs. Explicit raw-ID
+  lookups remain literal; canonical escaping is decoded only when lookup
+  starts from a full session ID. Per-response usage events are the sole
+  analytics rows, while messages retain explicit context/output token fields
+  without duplicating the raw Harness usage blob into `token_usage`. Plain and
+  zstd artifacts in one session directory are treated as one logical source
+  and rejected while both exist; a change maps directly to the surviving
+  sibling once that conflict is removed. The version-0 inventory accepts all
+  released event names, including `model/selection`, delivery tracking,
+  subagent model policy, and team events; those metadata events do not add
+  transcript rows. The version-0 provenance validator accepts mixed safe-integer
+  and inclusive-range entries without allocating an expanded list.
+  Model-selection reasoning effort is not imported. The optional Harness
+  SQLite persistence backend is not supported.
 
 - **Later formats:** Agentsview reads the on-disk generations directly and does
   not run upstream's v0-to-v4 migrations. Generation-1 rows keep the version-0
@@ -3348,9 +4248,24 @@ schemas keep their existing ordering behavior.
   and
   [usage-accumulator.ts](https://github.com/openclaw/openclaw/blob/40d31f34813c2a01284b097c0d0d785fbb173400/src/agents/embedded-agent-runner/usage-accumulator.ts).
 - **Usage and cost:** Messages persist input, output, cache-read, cache-write,
-  model identity, and sometimes `usage.cost.total`. Agentsview intentionally
-  ignores the reported cost and catalog-prices normalized token fields to keep
-  pricing attribution consistent.
+  model identity, and sometimes `usage.cost.total`. Agentsview catalog-prices
+  normalized token fields and keeps `usage.cost.total` as a recorded cost
+  (data version 176), which prices the message only when the catalog has no
+  rate for its model. Reverified 2026-11-11:
+  [`calculateCost`](https://github.com/openclaw/openclaw/blob/40d31f34813c2a01284b097c0d0d785fbb173400/packages/ai/src/model-utils.ts#L9)
+  estimates it from catalog or configured rates (0 when unpriced), and
+  [`applyProviderReportedUsageCost`](https://github.com/openclaw/openclaw/blob/40d31f34813c2a01284b097c0d0d785fbb173400/packages/ai/src/model-utils.ts#L23)
+  replaces only `total` with the provider's charge and sets
+  `cost.totalOrigin` to `provider-billed`.
+- **Usage-only records (checked 2026-11-11 at the pinned commit):** The agent
+  loop emits the provider's final message, usage included, as `message_end`
+  without checking its content
+  ([agent-loop.ts](https://github.com/openclaw/openclaw/blob/40d31f34813c2a01284b097c0d0d785fbb173400/packages/agent-core/src/agent-loop.ts#L528-L542)),
+  and
+  [agent-session-base.ts](https://github.com/openclaw/openclaw/blob/40d31f34813c2a01284b097c0d0d785fbb173400/src/agents/sessions/agent-session-base.ts#L345-L367)
+  appends every assistant `message_end`. Agentsview stores an assistant
+  message with usage and no text or tool call, such as `content: []`, as a
+  hidden usage-only row. QClaw's own decoder applies the same rule.
 - **SQLite layout:** OpenClaw 2026.9.5 also stores each agent's transcript in
   `agent/openclaw-agent.sqlite`. Agentsview reads the ordered
   `transcript_events(session_id, seq, event_json, created_at)` rows and sends
@@ -3421,9 +4336,11 @@ schemas keep their existing ordering behavior.
   the compatible format family, not the exact QClaw build.
 - **Usage and cost:** Compatible records can contain input, output, cache-read,
   cache-write, model, and reported total cost. As for OpenClaw, Agentsview
-  ignores the reported monetary field and catalog-prices tokens.
-- **Agentsview:** `internal/parser/qclaw.go` delegates message decoding to
-  `internal/parser/openclaw.go`.
+  catalog-prices tokens and keeps `usage.cost.total` as a recorded cost.
+- **Agentsview:** `internal/parser/qclaw.go` has its own decoder for the
+  OpenClaw record shape. Like OpenClaw, it keeps an assistant message with
+  usage and no text or tool call as a hidden usage-only row (rechecked
+  2026-11-11).
 
 ## Kimi CLI (`kimi`)
 
@@ -3449,6 +4366,13 @@ schemas keep their existing ordering behavior.
   cache read, and cache creation. The aggregate fallback exposes only output
   and is therefore a lower bound. Agentsview catalog-prices usage with a
   model.
+
+- **Usage-only records (checked 2026-11-11 at the pinned commit):**
+  [\_generate.py](https://github.com/MoonshotAI/kimi-cli/blob/4a550effdfcb29a25a5d325bf935296cc50cd417/packages/kosong/src/kosong/_generate.py#L81-L96)
+  rejects empty and thinking-only replies before any usage is written. The
+  pinned source has no `step.end` or `usage.record`, so the Kimi Code wire
+  layout that carries per-step usage has no public producer to show a
+  usage-only step. Agentsview does not add hidden usage rows for Kimi.
 
 - **Agentsview:** `internal/parser/kimi.go` and
   `internal/parser/kimi_provider.go`.
@@ -3521,42 +4445,57 @@ schemas keep their existing ordering behavior.
 - **Usage and cost:** The export contains conversation content and timestamps,
   not authoritative token, cache, reasoning, credit, or USD accounting.
 - **Agentsview:** `internal/parser/claude_ai.go` parses exports;
-  `internal/importer/claude_ai_sync.go` imports browser-fetched chats.
+  `internal/importer/claude_ai_sync.go` imports browser-fetched chats through
+  the shared runner in `internal/importer/browser_sync.go`.
 - **Browser sync:** The browser reads organizations, paginated conversation
   summaries, and selected conversation trees from Claude.ai's private API.
   Request shapes are shared by Go, Rust, and the Chrome extension in
-  `internal/importer/claude_ai_requests.txt`. Lists use `data` and `has_more`
-  and include active, archived, and starred chats. Details select
-  `current_leaf_message_uuid` and follow string `parent_message_uuid` links to
-  the root sentinel `00000000-0000-4000-8000-000000000000`. Message text comes
-  from `content[].text` and thinking blocks. Malformed selected paths and
-  mismatched conversation UUIDs fail before writes. Exports preserve their
-  original message order.
+  `internal/importer/browser_requests/claude-ai.txt`;
+  `internal/importer/testdata/browser_paths/claude-ai.txt` lists the exact
+  paths Go builds, and the extension tests accept each one. Lists use `data`
+  and `has_more` and include active, archived, and starred chats. Details
+  select `current_leaf_message_uuid` and follow string `parent_message_uuid`
+  links to the root sentinel `00000000-0000-4000-8000-000000000000`. Message
+  text comes from `content[].text` and thinking blocks. Malformed selected
+  paths and mismatched conversation UUIDs fail before writes. Exports preserve
+  their original message order.
 - **Chrome transport:** Reverified 2026-10-09 against the canonical request file
   and reconstructed fixtures in `TestChromeHostSyncPrivateReplies`. Native
   messaging sends replies through a private Unix socket to the server; Chrome
   Sync's HTTP stream contains only progress, done, and error events. Setup
   pins the extension's public-key-derived ID. Native frames are capped at 64
-  MiB; oversized serialized replies become status 413. Both peers require
-  protocol revision 1 in each message, covering encoding and request shapes.
-  `TestChromeHostLocalOnly` refuses remote-auth, bind-all, and forwarded
-  requests before Chrome fetches. `TestChromeHostIncompatibleReply` checks
-  mismatched replies during organization, list, and detail fetches before
-  status or body consumption without imports. Sync cancels on compatibility
-  errors and returns `claude_ai_chrome_host_update_required`. Recovery is to
-  restart AgentsView if upgraded, rerun setup, reload the extension, then
+  MiB; oversized serialized replies become status 413. Protocol revision 2
+  covers encoding and request shapes. The server requires revision 2 on every
+  reply; the extension does not check the request revision and stamps each
+  reply with its own. Revision 2 (2026-11-17) adds a `platform` field to each
+  request. An extension that does not know the platform replies
+  `unsupported: true`; the server fails only that request with the update
+  message and keeps the connection, checked by
+  `TestChromeHostUnsupportedPlatformReply`. A revision 1 extension still
+  answers with revision 1, so the server disconnects and asks for the same
+  update. `TestChromeHostLocalOnly` refuses remote-auth, bind-all, and
+  forwarded requests before Chrome fetches. `TestChromeHostIncompatibleReply`
+  checks mismatched replies during organization, list, and detail fetches
+  before status or body consumption without imports. Sync cancels on
+  compatibility errors and returns `chrome_host_update_required`. Recovery is
+  to restart AgentsView if upgraded, rerun setup, reload the extension, then
   Sync. `TestClaudeAIChromeStatus` verifies live connection status through the
   local-only GET route. Registration is per OS user; the last setup wins.
   `TestChromeHostKeepsLiveConnection` checks that a second profile is rejected
   and subsequent fetches still reach the first profile. Reverified 2026-10-11
-  against the Unix socket test. The worker test `refuses before touching tabs`
-  checks absent and unknown request revisions before tab access or fetch.
-  `TestChromeSyncResults` checks the generated CLI operation with a base path,
-  Origin, bearer token, partial summaries, and pre-stream error messages,
-  including `claude_ai_chrome_host_required` and `claude_ai_sync_running`.
+  against the Unix socket test. The worker tests refuse unknown platforms with
+  `unsupported` and disallowed paths with an error before touching tabs, and
+  stamp every reply with the worker's own revision whatever revision the
+  request carried. `TestChromeSyncResults` checks the generated CLI operation
+  with a base path, Origin, bearer token, partial summaries, and pre-stream
+  error messages, including `chrome_host_required` and `chrome_sync_running`.
+  These codes and `browser_sync_auth_required` replaced the `claude_ai_` codes
+  on 2026-11-17; `claude_ai_config_invalid` is unchanged.
 - **Freshness:** Sync stores an FNV-64a hash of the list's `updated_at`, visible
   leaf, stored message count, transcript revision, title, and end time in
-  `provider_freshness`, keyed by `claude-ai` and session ID. Resync and
+  `provider_freshness`, keyed by `claude-ai` and session ID.
+  `TestClaudeAIFreshnessGolden` pins the hash bytes, so moving Claude.ai onto
+  the shared runner on 2026-11-17 did not invalidate stored hashes. Resync and
   `ResetAllMtimes` clear it. The hash includes a selected-branch-counts marker
   to refresh older cached counts once. A zip re-import that changes stored
   text, count, or title triggers a detail fetch. Title-only repairs count as
@@ -3584,8 +4523,8 @@ schemas keep their existing ordering behavior.
   [Sync Claude.ai chats](https://agentsview.io/docs/chat-import/#sync-claudeai-chats)
   for failure handling. Organization responses must decode to an array; null
   and other shapes fail. Organization and list failures, cancellation, and an
-  empty page with `has_more: true` stop Sync. Null and root-sentinel list
-  leaves skip detail fetches; absent or malformed leaves count as errors.
+  empty page with `has_more: true` stop Sync. Null, absent, and root-sentinel
+  list leaves skip detail fetches; malformed leaves count as errors.
 - **Observed 2026-10-07:** Authenticated Team and personal account checks found
   `current_leaf_message_uuid` on list items and byte-identical list and detail
   `updated_at` values with microseconds. Branch switches changed the leaf
@@ -3602,6 +4541,10 @@ schemas keep their existing ordering behavior.
   like zip import on main, stores text and thinking blocks only. Signed-out
   organization, list, and detail requests returned HTTP 403 with
   `error.details.error_code` equal to `account_session_invalid`.
+- **Observed 2026-11-13:** A contributor's live Sync runs found about five list
+  items per run with no `current_leaf_message_uuid` field at all. They have no
+  message tree to fetch, so Sync skips them like a null leaf. No fixture
+  captures them; the list-leaf test covers the absent case.
 - **Evidence limits:** Existing selected-path and Sync fixtures cover these
   shapes. Multiple chat organizations, web-search blocks, unanswered final
   prompts, and tree fields in official exports still need live verification.
@@ -3707,6 +4650,11 @@ schemas keep their existing ordering behavior.
   these items empty. The parser keeps each one as a message because each marks
   a real turn. The transcript shows a run of consecutive empty messages as one
   collapsed row.
+- **Compaction items (2026-11-11):** A `contextCompaction` item carries no
+  summary text. The parser stores it as a system compact-boundary row with no
+  content; the transcript divider supplies the "Context compacted" label.
+  Before data version 174 the row repeated that label as its content, so the
+  divider showed it twice. Covered by `TestCodexCloudMappingEveryItemType`.
 - **Generated images (2026-10-29):** An `imageGeneration` item carries `id`,
   `status`, `revisedPrompt`, and `result`, where `result` is base64 image data
   (`no-public-source`; the shape came from a session the maintainer viewed).
@@ -3733,6 +4681,80 @@ schemas keep their existing ordering behavior.
   data.
 - **Agentsview:** `internal/parser/chatgpt.go`; graph ancestry is flattened for
   display and the importer does not claim billing completeness.
+- **Chrome Sync:** `internal/importer/chatgpt_sync.go`, with request shapes in
+  `internal/importer/browser_requests/chatgpt.txt` and
+  `frontend/chrome-extension/chatgpt_fetch.js`. The contributor reports live
+  use of the private session, conversation list, and detail endpoints in
+  [agentsview#2226](https://github.com/kenn-io/agentsview/issues/2226),
+  checked 2026-10-17. The page fetches `/api/auth/session` for a short-lived
+  access token and sends it as a bearer header; the token never leaves the
+  page. Sync uses the export conversation parser. List timestamps accept ISO
+  strings or Unix seconds; detail timestamps use Unix seconds.
+- **Timestamps:** One supplied signed-in capture had a detail timestamp 0.68 s
+  after the list timestamp. Sync records freshness only when the two differ by
+  at most 5 s in either direction; a larger difference leaves the chat to be
+  fetched again on the next run, even if neither copy changed. Checked by
+  `TestSyncChatGPTEquivalentTimestampsSkipSecondDetail` (2026-10-18). ChatGPT
+  has no signal for a reply still being written, so a chat synced mid-reply
+  keeps that reply until the list timestamp moves.
+- **Lists:** The
+  [txcript ChatGPT format notes](https://github.com/skillsynchq/txcript/blob/main/docs/formats/chatgpt.md),
+  checked 2026-10-17, document separate active (`is_archived=false`) and
+  archived (`is_archived=true`) lists. Sync pages both lists every run,
+  checked by `TestSyncChatGPTPagesActiveAndArchivedLists`.
+- **Detail format:** The
+  [conversation export format notes](https://github.com/ThierryAbalea/chatgpt-conversation-export/blob/main/docs/format.md),
+  checked 2026-10-17, describe a newer flat `messages` array with
+  `page_info` pagination. Sync does not parse it. A detail without a `mapping`
+  object or without both `conversation_id` and `id` counts as one failed chat
+  toward the two-failures stop, and the run then reports that AgentsView needs
+  an update (`TestSyncChatGPTUnsupportedFormatCountsTowardDetailStop`,
+  `TestSyncChatGPTSingleUnsupportedDetail`). A detail that parses to no
+  messages records freshness and is not fetched again until the list timestamp
+  changes (`TestSyncChatGPTEmptyConversationFreshness`, 2026-11-17). Before
+  2026-11-17 such chats were fetched on every run.
+- **Identities and history:** The parser stores each user message's ChatGPT ID
+  and parent ID as source identities, for ZIP imports and Sync alike.
+  Assistant rows merge several nodes and carry no source identity, so a
+  regenerated reply with identical text keeps pins matched by role, text, and
+  occurrence rank. Sync fills missing identities and models in place; ZIP
+  re-imports do not (`TestImportChatGPTReimportLegacyRows`). A turn whose
+  stored and incoming IDs differ is an edit. Appends, completed tool results,
+  and extended text keep message IDs and pins. Edits, regenerations, and
+  shorter chats replace the chat and keep the previous version in Trash under
+  full, transcripts, and usage storage
+  (`TestSyncChatGPTAppendFreshnessAndBranchChanges`,
+  `TestSyncChatGPTReplacesShorterBranchAndPreservesLostPins`,
+  `TestSyncChatGPTBackfillsLegacyIdentityBeforeReplacingEditedTurn`,
+  `TestSyncChatGPTUsageArchiveShorterBranchKeepsTrashedCopy`). Since
+  2026-11-17, a usage-only chat whose stored rows still match as a prefix but
+  that has fewer messages also keeps a Trash copy
+  (`TestSyncChatGPTUsageArchiveShorterCompatiblePrefixKeepsTrashedCopy`).
+  Stored models stay when a later reply makes the parser infer another model
+  (`TestSyncChatGPTArchiveUpdatesAppendedTurns`,
+  `TestSyncChatGPTUpdatesRetainedModelAndCachesFreshness`,
+  `TestSyncChatGPTUsageArchiveFillsModelWithUnchangedTimestamp`).
+- **Images and start time:** Browser details carry no asset identity, so images
+  show as `[image unavailable]`. Sync keeps a ZIP-imported upload on a user
+  turn whose position, role, timestamp, sanitized surrounding text, and saved
+  IDs (when present) match (`TestSyncChatGPTZipImageReconciliation`).
+  Generated images become placeholders even when unchanged, so the first Sync
+  of a chat with a ZIP-imported generated image replaces it and keeps the
+  original in Trash. When detail `create_time` is null or absent, Sync keeps
+  the stored start time or uses the first dated message
+  (`TestSyncChatGPTMissingCreateTime`).
+- **ChatGPT Sync errors:** Before streaming, `chrome_host_required` reports a
+  disconnected host and `chrome_sync_running` an active Chrome Sync. Stream
+  errors use `browser_sync_auth_required` for an HTTP 401 and
+  `chrome_host_update_required` for an incompatible extension. HTTP 429 that
+  outlasts five tries, or a `Retry-After` over 60 s, ends the run
+  (`TestSyncChatGPTLongRetryAfterKeepsEarlierWrites`).
+- **Evidence limits:** The 5 s skew comes from one capture. Whether the list
+  timestamp moves when a reply finishes is unverified. Project chats, Business
+  workspaces, and the flat detail format are unverified. The live checks above
+  predate the 2026-11-17 move onto the shared Sync runner; the move was
+  verified with synthetic tests only. A live run on the moved code is still
+  needed.
 
 ## Kiro CLI (`kiro`)
 
@@ -3896,6 +4918,47 @@ schemas keep their existing ordering behavior.
   under the Hermes folder (`state.db`, `state.db-wal`, `sessions/<name>`)
   rather than its absolute local path, so an archive unpacked into a fresh
   folder keeps its fingerprints (`TestHermesFingerprintsIgnoreTheLocalFolder`).
+- **Watcher change check (2026-11-10):** Reverified the entire producer tree at
+  [Hermes `aca4f1df`](https://github.com/NousResearch/hermes-agent/tree/aca4f1df).
+  Stores with a positive integer schema version at most 33,
+  `transcript_revision`, and complete native message-update triggers use a
+  per-session token to skip unchanged members on database and WAL events. The
+  token includes parsed session fields, model usage ledger rows, transcript
+  revision, and a checksum over every message ID, timestamp, and finish
+  reason. The checksum scans message history. Tokens also include whether
+  rewrite tracking was verified when they were created, in both direct and
+  bulk fingerprint passes. Enabling tracking after an untracked edit therefore
+  requires a full check. Tokens created before this provenance was included
+  also receive one full check. The native `messages_transcript_revision_update`
+  and `messages_display_revision_update` definitions in
+  [hermes_state_common.py](https://github.com/NousResearch/hermes-agent/blob/aca4f1df/hermes_state_common.py)
+  cover payload and display rewrites. Coverage is rechecked on every event:
+  an older writer can recreate shorter triggers. Invalid or future schema
+  versions and incomplete trigger coverage retain full checks.
+  [Native recovery](https://github.com/NousResearch/hermes-agent/blob/aca4f1df/hermes_cli/session_recovery.py)
+  repairs all out-of-window timestamps in fresh recovery output. Installing
+  that output changes the timestamp checksum even when revision and live count
+  stay unchanged. No replacement tracker is used. Reverify these couplings
+  when the producer changes: additive changes can occur without a
+  schema-version bump. The pinned tree has no independent message session-ID
+  reassignment. A finish-reason change in
+  [transcript repair](https://github.com/NousResearch/hermes-agent/blob/aca4f1df/agent/transcript_repair.py#L317-L328)
+  names content and display metadata in the update, advancing the revision.
+  [Prune rewrites](https://github.com/NousResearch/hermes-agent/blob/aca4f1df/hermes_state_prune_rewrite.py#L225-L249)
+  first insert a retained row with a new ID, advancing the greatest message
+  ID. Transcript-file edits use their own `sessions/` events. Listing costs
+  session metadata, distinct lifetime ledger keys, and message history, not
+  only changed sessions. Auxiliary same-key ledger UPSERTs can leave session
+  fields/revision unchanged, so the full ledger read remains necessary under
+  the current producer contract. Ledger keys aggregate route/task usage; their
+  lifetime count has no verified constant bound per session. Database events
+  also scan transcript directory entries and check membership in the same read
+  snapshot, so transcripts for missing or unreadable rows remain discoverable.
+  Unchanged members need only indexed session lookups; selected members also
+  check message readability. Cron members still receive full fingerprint
+  checks because an ancestor can change their resolved job. Other selected
+  members read transcript payloads. The new fingerprint format causes one
+  reparse of previously imported sessions as they are checked.
 - **Raw capture check (2026-11-02):** Reverified
   [hermes_state.py](https://github.com/NousResearch/hermes-agent/blob/489c1ac298f8ed13ccd688c97e4097f161046c0b/hermes_state.py)
   and
@@ -3964,7 +5027,8 @@ schemas keep their existing ordering behavior.
   example was reverified on 2026-10-09. The `home scopes` subtest of
   `TestHermesCronStateGroups` verifies that rewritten Windows paths keep
   distinct homes separate by accepting both path separators. Names derive from
-  the recorded `session_name` at read time; usage-only archives show job IDs
+  the recorded `session_name`; the usage cache stores the derived label and
+  journals name changes on grouped runs. Usage-only archives show job IDs
   because their titles are discarded. Resync copies preserve stored job IDs,
   including imported sessions. Archived runs whose sources were gone before
   upgrading stay individual sessions unless they already have a stored job ID.
@@ -3983,7 +5047,58 @@ schemas keep their existing ordering behavior.
   clear surviving children's parent links. A cron continuation whose
   ancestors were pruned keeps its stored job, including transcript-only parses
   and Augure Desktop. Cron member fingerprints include the resolved job ID in
-  direct and cached reads for both providers.
+  direct and cached reads for both providers. Scoped reconciliation recognises
+  virtual state members from membership proofs or configured archive paths,
+  including after a profile disappears. Reverified 2026-11-12 with a state
+  session moved between two configured roots: syncing its former root, even
+  after removing the old profile, preserves the complete archived session as
+  source-present. This includes profiles named `sessions` or `state.db`.
+
+## Factory Droid (`factory`)
+
+- **Format:** One `<uuid>.jsonl` transcript per session under
+  `~/.factory/sessions/<cwd-slug>/` (the working directory with `/` replaced
+  by `-`), plus a `<uuid>.settings.json` sidecar. The transcript opens with a
+  `session_start` record (`id`, `title`, `cwd`, `owner`, and, for a session
+  started by another session's tool call, `callingSessionId` and
+  `callingToolUseId`) followed by `message` records whose `message.content`
+  uses Anthropic-shaped blocks (`text`, `thinking`, `tool_use`, `tool_result`,
+  `image`); `todo_state`, `agent_turn_outcome`, `compaction_state`, and
+  `session_end` records carry no transcript content. Assistant messages carry
+  `modelId` and `reasoningEffort`.
+- **Visibility:** User records with `visibility: "llm_only"` are Droid-injected
+  `<system-reminder>` context. `visibility: "user_only"` marks three things:
+  hook runs (`hookEventName` with empty `content`), UI notices such as
+  provider errors and MCP status (user text), and nested Script tool calls
+  (assistant `tool_use` and user `tool_result` pairs). A prompt with pasted
+  images carries `image` blocks and an "Attached image local file paths"
+  `<system-reminder>` text block ahead of the typed text.
+- **Evidence:** `no-public-source`.
+- **Upstream:** The [Factory documentation](https://docs.factory.ai) was checked
+  2026-09-02; the Droid CLI is closed source and no persistence schema is
+  published. The format above is recorded from local observation of
+  `version: 2` transcripts, rechecked 2026-11-16 against current Droid output;
+  see kenn-io/agentsview#1358.
+- **Usage and cost:** The transcript carries no per-message usage. The
+  `settings.json` sidecar keeps session-cumulative `tokenUsage`
+  (`inputTokens`, `outputTokens`, `cacheCreationTokens`, `cacheReadTokens`,
+  `thinkingTokens`) plus a proprietary `factoryCredits` figure that Agentsview
+  does not use, the session `model`, and the provider in `providerLock`
+  (earlier releases wrote `apiProviderLock`). `inclusiveTokenUsage` equals
+  `tokenUsage` plus every entry in `childInclusiveTokenUsageBySessionId`,
+  which holds the totals of subagent sessions this session started. Most
+  subagents leave no transcript; a persisted one sits beside its parent with a
+  `session_start.callingSessionId` link and matching totals in its own
+  sidecar. Agentsview emits one aggregate usage event from `tokenUsage`, plus
+  one event per child, priced as the parent's model because the sidecar does
+  not record the child's model. A session with `callingSessionId` emits no
+  usage, so each child is counted once, on its parent, whether or not its
+  transcript exists. All Factory events use the `session` source because they
+  are cumulative totals, so per-request token bounds do not apply and peak
+  context stays unknown. Bring-your-own-key models are recorded as
+  `custom:<name>-<index>` and stay unpriced without a custom pricing entry.
+- **Agentsview:** `internal/parser/factory.go` and
+  `internal/parser/factory_provider.go`.
 
 ## Forge (`forge`)
 
@@ -3999,6 +5114,12 @@ schemas keep their existing ordering behavior.
   cached tokens. Although Forge domain data can discuss cost, Agentsview does
   not consume a direct persisted currency total from this store and instead
   catalog-prices normalized tokens.
+- **Usage-only records (checked 2026-11-11 at the pinned commit):**
+  [result_stream_ext.rs](https://github.com/tailcallhq/forgecode/blob/c5698103bce973d1c569ae905bca6f34ba85c1d0/crates/forge_domain/src/result_stream_ext.rs#L270-L277)
+  rejects an empty completion only when it has no finish reason. A `stop` or
+  `length` reply with no text, reasoning, or tool call is stored as an
+  assistant message with usage and `content: ""`. Agentsview stores it as a
+  hidden usage-only row.
 - **Agentsview:** `internal/parser/forge.go`. Reverified 2026-09-10 with
   isolated SQLite fixtures: hosted WAL snapshots use immutable reads in
   read-only materializations; live reads retain uncheckpointed WAL rows.
@@ -4362,8 +5483,12 @@ schemas keep their existing ordering behavior.
   `internal/parser/antigravity_proto.go`,
   `internal/parser/antigravity_brain_transcript.go`, and
   `internal/parser/antigravity_provider.go`; field decoding is deliberately
-  marked as reverse engineering. The brain transcript needs no such decoding:
-  it is line-delimited JSON with named fields, verified 2026-09-26 against
+  marked as reverse engineering.
+  [agentsview#3135](https://github.com/kenn-io/agentsview/issues/3135) reports
+  `USER_INPUT` field 19 → 3 → 1 as typed text and 19 → 3 → 2 → 27 → 1 → 2 as
+  the skill expansion; the parser prefers the typed text, checked only against
+  a synthetic CLI fixture. The brain transcript needs no such decoding: it is
+  line-delimited JSON with named fields, verified 2026-09-26 against
   transcripts two Antigravity builds wrote, and it is read as untrusted
   structured input. Rechecked 2026-09-29 with synthetic transcripts through
   the parser and SQLite sync: read failures preserve archived messages, and
@@ -4380,7 +5505,12 @@ schemas keep their existing ordering behavior.
   uses `~/.gemini/antigravity/conversation_summaries.db` with
   `conversation_summaries(conversation_id PRIMARY KEY, title, ...)` in the
   desktop app. The IDE root is read the same way but remains unconfirmed;
-  `antigravity-cli` has no known title store. Titles stay out of the
+  `antigravity-cli` shares the same title store table and reconciliation path
+  (reverified 2026-11-26 against local `antigravity-acp` profiles under
+  `~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp`, where
+  `conversation_summaries.title` holds generated conversation titles, and
+  standalone `~/.gemini/antigravity-cli/conversation_summaries.db`, where
+  `title` was empty `""`). Titles stay out of the
   transcript fingerprint: parsing copies the saved title, and each sync pass
   copies changed titles onto stored sessions, including those whose transcript
   is gone. A NULL title or unreadable store keeps the stored title; a blank
@@ -4394,6 +5524,47 @@ schemas keep their existing ordering behavior.
   stores or querying their archived sessions. Title renames respect the
   archived session's working-directory filter during sync and rebuilds,
   rechecked with synthetic stores on 2026-10-13.
+
+- **Workspace and parent evidence (checked 2026-10-26):** The summary store also
+  records each conversation's `workspace_uris`, a JSON array of folder URIs,
+  and `parent_conversation_id`, the conversation that started a sub-agent
+  conversation. Verified against conversations Antigravity CLI 1.4.7 wrote on
+  Linux, whose store has the same `conversation_summaries` table: every row
+  held `["file:///<folder>"]`, and a `research` sub-agent the main
+  conversation invoked wrote its own `conversations/<uuid>.db` and a row
+  naming the main conversation, with `nesting_depth` 1. Top-level rows hold
+  `''`. The Antigravity app and IDE read the same table for titles, but their
+  values for these columns remain unconfirmed.
+
+- **Workspace and parent handling:** Agentsview takes the first `file:` URI as
+  the session CWD and derives the project from it. Windows drive URIs become
+  backslash paths, and a URI with a host becomes a UNC path. A non-`file:`
+  URI, such as a remote development folder, leaves CWD empty; a remote root
+  keeps the folder only as a project hint, as for the CLI. A parent that is a
+  conversation UUID other than the conversation itself links the session as a
+  sub-agent. A missing row or column changes nothing.
+
+- **Keeping archived sessions current:** Both values are part of each source's
+  fingerprint, and both providers require the fingerprint hash for freshness,
+  so a full sync reparses exactly the conversations whose store values
+  changed. A store write is not routed on its own: the change arrives with the
+  conversation's next file change or the next full sync, such as the periodic
+  sync. Data version 168 reparses existing `antigravity` and `antigravity-cli`
+  sources once in place, which also reaches remote mirrors that are otherwise
+  unchanged. Remote archives snapshot both providers' stores, so a checkpoint
+  during transfer cannot mix versions.
+
+- **Unreadable store:** The handling is eventually consistent, and an unreadable
+  store never blocks a transcript. A failed read stands for 15 seconds, so one
+  sync pass does not wait on a locked store once per conversation, and the
+  next pass reads again. While the store cannot be read, each source keeps its
+  stored working directory, and a reparse in that window can drop a parent or
+  a store-derived project. Each source hash ends with a digest of the
+  conversation's summary values. A parse that read different values than its
+  fingerprint, because the store became unreadable, disappeared, or changed in
+  between, leaves its source hash unset, so the next sync reparses it. Once
+  the store reads again, the digest changes back and the dropped values
+  return.
 
 - **Change detection (checked 2026-10-20):** Parsing opens conversation
   databases and the title store read-only, which rewrites their `-shm` WAL
@@ -4430,12 +5601,21 @@ schemas keep their existing ordering behavior.
   variant such as `gemini-3.7-flash-exp-b`. The matching
   `ExecutorMetadata.last_step_idx` range carries the effort-qualified model at
   `cascade_config.planner_config.model_name` (fields 10, 1, and 28).
-  Agentsview normalizes observed serving canary suffixes (such as `-exp-b`)
-  against the covering executor model, while preserving distinct product
-  models ending in generic `-exp` (such as `gemini-2.0-flash-exp`).
-  `ChatModelMetadata.model_display_name` (field 21) remains the complete label
-  when present. Agentsview avoids double counting and catalog-prices usage. No
-  provider USD cost is consumed.
+  Reverified 2026-11-23 against local Antigravity CLI conversation databases:
+  `ChatModelMetadata.model_display_name` (field 21) records human display
+  labels with parenthesized reasoning levels such as `Gemini 4 Neon (High)`,
+  `Gemini 4 Neon (Low)`, and `Gemini 3.5 Flash (High)`, while `response_model`
+  (field 19) records `gemini-4-neon` for Gemini 4 Neon and internal serving
+  aliases (`gemini-3-flash-a`, `gemini-default`) for Gemini 3.5 Flash.
+  Agentsview normalizes display labels and effort-qualified slugs into a base
+  model slug (`gemini-4-neon`, `gemini-3.5-flash`, `gemini-3.7-flash`) and
+  stores the reasoning level (`high`, `low`, `medium`, `minimal`, `xhigh`,
+  `max`, `thinking`) in `messages.reasoning_effort`. Observed serving canary
+  suffixes (such as `-exp-b`) still normalize against the covering executor
+  model while preserving distinct product models ending in generic `-exp`
+  (such as `gemini-2.0-flash-exp`). Data version 186 reparses existing
+  `antigravity` and `antigravity-cli` sources in place. Agentsview avoids
+  double counting and catalog-prices usage. No provider USD cost is consumed.
 - **Prompt envelope (checked 2026-11-01):** The brain transcript reported in
   [agentsview#2548](https://github.com/kenn-io/agentsview/issues/2548) wraps
   CLI prompts in `<USER_REQUEST>` alongside injected `<ADDITIONAL_METADATA>`
@@ -4465,11 +5645,16 @@ schemas keep their existing ordering behavior.
   `workspace` value and the current CLI's `cache/last_conversations.json`
   workspace-to-conversation mapping are authoritative session CWD sources when
   the workspace is an absolute path. Agentsview prefers the first valid
-  current-cache folder for an exact conversation ID, retains the strict
-  prompt/time fallback for older untagged history rows, and leaves CWD empty
-  when the value is missing or relative. The exact absolute workspace remains
-  the CWD. The project label is derived from the path text without probing the
-  recorded folder when filesystem discovery is disabled.
+  current-cache folder for an exact conversation ID. The cache keeps only each
+  folder's latest conversation, and CLI 1.4.7 `history.jsonl` rows carry no
+  `conversationId` (checked 2026-10-26), so conversations neither maps take
+  their folder from the root's `conversation_summaries.db`, as described in
+  the `antigravity` entry. Its `parent_conversation_id` links a sub-agent
+  conversation when the reader sidecar names no `parentCascadeId`. Agentsview
+  retains the strict prompt/time fallback for older untagged history rows, and
+  leaves CWD empty when the value is missing or relative. The exact absolute
+  workspace remains the CWD. The project label is derived from the path text
+  without probing the recorded folder when filesystem discovery is disabled.
 - **Change detection (checked 2026-10-20):** SQLite's
   [WAL-index format](https://sqlite.org/walformat.html#the_wal_index_or_shm_file)
   describes `-shm` as a transient index rather than database content.
@@ -4478,6 +5663,26 @@ schemas keep their existing ordering behavior.
   Main-database and WAL changes still resolve to their conversation. These are
   import-routing rules; the closed producer format and its evidence
   classification are unchanged.
+- **Meta-harness ACP isolation (checked 2026-11-23):** Verified on Linux and
+  macOS against T3 Code 0.1.11 launching `agy acp` (`cli-1.5.13`) with
+  `--gemini-dir <stateDir>/providers/antigravity/<sha256(instanceId)>` and
+  `--app-data-dir antigravity-acp`, where `<stateDir>` is
+  `$T3CODE_HOME/userdata` (default `~/.t3/userdata`). Each isolated
+  `antigravity-acp/` directory uses the same SQLite schema (`1.0.7-1.0.10`),
+  `conversations/<uuid>.db`, `implicit/<uuid>.pb`,
+  `brain/<uuid>/.system_generated/logs/transcript.jsonl`, and
+  `conversation_summaries.db` (`app_data_dir = 'antigravity-acp'`, populated
+  `workspace_uris` and `title`), without `history.jsonl` or
+  `cache/last_conversations.json`. Agentsview includes
+  `$T3CODE_HOME/userdata/providers/antigravity` (default
+  `~/.t3/userdata/providers/antigravity`) as a default container root for
+  `antigravity-cli`, expands per-instance roots dynamically across both T3
+  Code and user-configured meta-harness containers
+  (`internal/config/meta_harnesses.go`, `internal/parser/instance_container.go`,
+  and `internal/parser/antigravity_cli_provider.go`), and imports
+  `conversation_summaries.title` into `session_name` on parse and native-title
+  reconciliation (excluding `implicit/` sessions). Evidence remains
+  `no-public-source`.
 
 ## iFlow CLI (`iflow`)
 
@@ -4521,8 +5726,13 @@ schemas keep their existing ordering behavior.
   message.usage token fields) is compatible-family evidence from the `claude`
   entry.
 - **Usage and cost:** Compatible messages can persist input, output, cache-read,
-  cache-write, and model identity. Agentsview catalog-prices these values and
-  consumes no product-reported USD total.
+  cache-write, and model identity. Agentsview catalog-prices these values. On
+  the VSCode OpenCode path, a `step-finish` part `cost` is kept as a recorded
+  cost through the shared OpenCode parser, which prices a message only when
+  the catalog has no rate. No iCodeMate store with step costs was inspected.
+  Without producer source, the `opencode` entry's reasoning rule applies by
+  inference: a v1 record adds reasoning to output only when its own
+  `tokens.total` shows output excludes it, and a v2 projection always adds it.
 - **Agentsview:** `internal/parser/icodemate.go` delegates to
   `internal/parser/opencode.go` for the VSCode OpenCode path;
   `internal/parser/icodemate_cli.go` parses the Claude-format CLI projects
@@ -4760,29 +5970,39 @@ schemas keep their existing ordering behavior.
 
 - **Format:** A `shelley.db` SQLite database containing conversations, messages,
   and JSON usage data.
-- **Evidence:** `documentation`.
-- **Upstream:** The first-party
-  [Shelley launch and storage documentation](https://blog.exe.dev/shelley) was
-  checked 2026-07-19 and identifies the SQLite store at
-  `~/.config/shelley/shelley.db`. No public migration, table schema, or
-  producer source was found, so column-level details remain observed evidence.
-- **Usage and cost:** `usage_data` can persist input, cache-creation,
-  cache-read, output, model, and exact `cost_usd`. Agentsview intentionally
-  ignores `cost_usd` while emitting token usage, avoiding mixed/double cost
-  attribution and using catalog pricing instead.
+- **Evidence:** `source`.
+- **Upstream:** Clone `https://github.com/boldsoftware/shelley.git` at
+  `4c77f06f2b5596a01acca12eeee82e81a83481c1` (found 2026-11-11); see the
+  [messages schema](https://github.com/boldsoftware/shelley/blob/4c77f06f2b5596a01acca12eeee82e81a83481c1/db/schema/002-messages.sql)
+  and the
+  [`Usage` type](https://github.com/boldsoftware/shelley/blob/4c77f06f2b5596a01acca12eeee82e81a83481c1/llm/llm.go#L786).
+  The first-party
+  [launch and storage documentation](https://blog.exe.dev/shelley) identifies
+  the SQLite store at `~/.config/shelley/shelley.db`.
+- **Usage and cost:** `usage_data` persists input, cache-creation, cache-read,
+  output, model, and `cost_usd`. `cost_usd` is the exe.dev gateway's
+  `Exedev-Gateway-Cost` response header, or 0 when the header is missing
+  ([`CostUSDFromResponse`](https://github.com/boldsoftware/shelley/blob/4c77f06f2b5596a01acca12eeee82e81a83481c1/llm/llm.go#L769)).
+  Agentsview catalog-prices the tokens and keeps `cost_usd` as a recorded
+  cost (data version 176), which prices the message only when the catalog has
+  no rate for its model. Indirect calls in `other_usage_data` are not read.
 - **Agentsview:** `internal/parser/shelley.go` and
-  `internal/parser/shelley_provider.go`; schema and cost-field behavior are
-  observed implementation evidence.
+  `internal/parser/shelley_provider.go`.
 
 ## Mistral Vibe (`vibe`)
 
 - **Format:** Legacy sessions are a directory containing `messages.jsonl` and
   `meta.json`. Since the CLI's unified harness rollout (around September 2026)
   sessions are written under `unified/<session-id>/`. Agentsview reads store
-  v1 minors 1–8, manifest v1, projection v1, required runtime v3, and journal
-  record v1. Missing store, manifest, and projection versions default to v1; a
-  missing store minor defaults to 1. Newer versions return an error. The
-  session directory holds these files:
+  v1 at any minor, manifest v1, projection v1, and journal record v1. Missing
+  store, manifest, and projection versions default to v1; a missing store
+  minor defaults to 1. A different store format, manifest, projection, or
+  journal record version returns an error. The producer bumps the store minor
+  for changes an older writer must not attempt; minors 9 and 10 (Vibe 3.1)
+  changed runtime and checkpoint baselines that Agentsview does not read, so
+  the minor is not a compatibility gate for a read-only consumer.
+  `runtime-state.json` is not version-checked, because Agentsview reads only
+  its identity and session metadata. The session directory holds these files:
     - `CURRENT` names the newest generation and pins its `manifest.json` by
       `manifest_sha256`, the SHA-256 of the document without its trailing
       newline. Agentsview rejects a mismatch, as the producer does.
@@ -4796,10 +6016,15 @@ schemas keep their existing ordering behavior.
     - `journal/<sequence>.jsonl` holds digest-chained records. The producer
       journals every durable projection change as a `projection_delta`
       (`append_entry`, `replace_entry`, `remove_entry`, `set_history_entries`,
-      `set_envelope`) or `projection_advanced` record. It folds the journal into
-      a new generation only when the session settles, so a running turn exists
+      `set_envelope`) or `projection_advanced` record. Since store minor 9 a
+      session move journals `session_relocated`, which replaces the session
+      metadata and applies its own projection delta, usually a `checkpoint`
+      entry. Only `cwd` changes: `relocate_session` in `_runtime.py` copies
+      `active_model` from the stored runtime state. It folds the journal into a
+      new generation only when the session settles, so a running turn exists
       only in the journal. Agentsview replays these records like
-      `_apply_journal`, ignores runtime records, and skips a final record
+      `_apply_journal`, lets the relocated `cwd` supersede `runtime-state.json`
+      and `meta.json`, ignores other runtime records, and skips a final record
       without its newline.
 - **Evidence:** `source`.
 - **Upstream:** Clone `https://github.com/mistralai/mistral-vibe.git` at
@@ -4808,7 +6033,10 @@ schemas keep their existing ordering behavior.
   and
   [history_manager.py](https://github.com/mistralai/mistral-vibe/blob/0685654a40a4035966891289065379a751a7e617/vibe/cli/history_manager.py).
   The unified store is verified against v2.26.1, commit
-  `4ae5c5955da8e761318916bdb1a7f46f0b50c7d0`. See
+  `4ae5c5955da8e761318916bdb1a7f46f0b50c7d0`, and store minors 9–10 against
+  v3.1.2, commit `b20313e01d6926d4191da89c32d5da11e3a0a060`
+  ([\_storage.py](https://github.com/mistralai/mistral-vibe/blob/b20313e01d6926d4191da89c32d5da11e3a0a060/harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/_storage.py)
+  for `STORE_FORMAT_MINOR` and `SessionRelocatedRecordV1`). See
   [\_storage.py](https://github.com/mistralai/mistral-vibe/blob/4ae5c5955da8e761318916bdb1a7f46f0b50c7d0/harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/_storage.py)
   for `apply_projection_delta` at line 893 and `_apply_journal` at line
   3631,
@@ -4880,7 +6108,10 @@ schemas keep their existing ordering behavior.
   `meta.json`, and journal segments are data-bearing; publication temporaries,
   generation directories, chunks, and the `active/` session leases are not.
   Reverified 2026-10-16 with `TestVibeUnifiedProviderParseJournal` and
-  `TestSyncVibeUnifiedJournalAppends`.
+  `TestSyncVibeUnifiedJournalAppends`. Reverified 2026-11-16 by syncing a
+  session the Vibe 3.1.2 CLI wrote at store minor 10, before and after a
+  `session_relocated` record written through the producer's
+  `UnifiedSessionStore.relocate_session`.
 - **Agentsview:** `internal/parser/vibe.go`, `internal/parser/vibe_unified.go`,
   and `internal/parser/vibe_provider.go`.
 
@@ -5075,7 +6306,9 @@ schemas keep their existing ordering behavior.
   identities take precedence; do not parse display prose for billing facts.
 - **Agentsview:** `internal/parser/evener.go` and `evener_provider.go`. Fixtures
   are synthetic and cover semantic content, usage, metadata and fork behavior.
-  Capture discovery uses bounded directory batches and the raw-audit progress
+  Empty compaction labels and literal text matching those labels carry
+  distinct source types while retaining their transcript text. Capture
+  discovery uses bounded directory batches and the raw-audit progress
   contract. Remote imports verify content hashes rather than trusting copied
   filesystem timestamps. Remote Evener imports derive project names from the
   recorded path without probing that directory on the receiving machine. The
@@ -5321,7 +6554,12 @@ schemas keep their existing ordering behavior.
   The local daemon's startup sync establishes its baseline first. Failed
   metadata-only updates recover on the next full sync (normally within 15
   minutes) or transcript write. Direct session lookups refresh metadata
-  without consuming the watcher baseline.
+  without consuming the watcher baseline, including ID-only and unsuccessful
+  lookups. Reverified 2026-11-11 against two-session metadata edits and
+  metadata-only reconciliation fixtures: full and scoped discovery use shared
+  preparation for selected roots. Descendant scans refresh their active index
+  snapshot without acknowledging pending metadata changes for other sessions;
+  whole-root discovery still establishes the watcher baseline.
 
 ## fx (`fx`)
 
@@ -5360,7 +6598,9 @@ schemas keep their existing ordering behavior.
 - **Evidence:** `source`.
 - **Upstream:** Clone `https://github.com/vercel-labs/fx.git` at
   `b9ca60d0102cf84cea061456c41206f66149b311`. Reverified 2026-10-13. Fixtures
-  were captured with fx v0.0.13.
+  were captured with fx v0.0.13. Shell result `output_delta` reverified
+  2026-11-02 against
+  `internal/parser/testdata/fx/parent-session/events.jsonl`.
 - **Usage and cost:**
   [Session usage](https://github.com/vercel-labs/fx/blob/b9ca60d0102cf84cea061456c41206f66149b311/src/core/session/session_usage.zig)
   stores cumulative per-model totals in `usage-v2.json` under
@@ -5369,12 +6609,18 @@ schemas keep their existing ordering behavior.
   [vercel-labs/fx#1226](https://github.com/vercel-labs/fx/pull/1226), so only
   older sessions have it. Input includes cache reads and writes. AgentsView
   subtracts those tokens from fresh input and prices the separate token counts
-  from its catalog. It omits fx's reported cost, which can be zero for
-  subscription runs. Cumulative totals leave peak context unknown. Usage dates
-  use the earlier of the latest transcript event and the usage file's
-  modification time, falling back to the latest event or session start when
-  the modification time is unavailable. Optional counts can be null, which
-  AgentsView treats as unknown with zero tokens.
+  from its catalog. Each model entry's `total_cost` is the Vercel AI Gateway
+  charge
+  ([gateway client](https://github.com/vercel-labs/fx/blob/b9ca60d0102cf84cea061456c41206f66149b311/src/gateway/client.zig#L3359)),
+  and 0 for Codex and Grok subscription runs. Agentsview keeps it as a
+  recorded cost (data version 176) only when `snapshot.billing` is `complete`,
+  the same condition fx uses before it reports a cost; it prices the model's
+  usage only when the catalog has no rate. Reverified 2026-11-11. Cumulative
+  totals leave peak context unknown. Usage dates use the earlier of the latest
+  transcript event and the usage file's modification time, falling back to the
+  latest event or session start when the modification time is unavailable.
+  Optional counts can be null, which AgentsView treats as unknown with zero
+  tokens.
 - **Agentsview:** Sessions require schema 4. Event frames support schemas 1 to
   3, usage envelopes and owner markers schema 1, and usage snapshots schema 3.
   Unsupported session, event, or owner versions skip the source. Encrypted
@@ -5481,6 +6727,116 @@ schemas keep their existing ordering behavior.
   not been observed in a published log and are not rendered.
   `session-index.db` is not read.
 
+## Muse Personal (`muse-personal`)
+
+- **Format:** Meta's personal assistant writes version-1 transcripts under
+  `~/agents/agent-<uuid>/sessions/<session-uuid>.jsonl`, with an optional
+  sibling `sessions.json` index. This is a different product and persistence
+  format from Muse Code. The first record is `session_header` with `version`,
+  `session_id`, `agent_id` and RFC 3339 `created_at`. Each `item` has a
+  non-negative integer `seq`, open-ended `source`, RFC 3339 `created_at` and
+  typed `item`. Supported variants are `message`, `message_parts`, `thinking`,
+  `commentary_text`, `function_call` and `function_call_output`. Output
+  `metadata` is an optional JSON string. `compaction_checkpoint.created_at` is
+  integer Unix epoch seconds; its summary is visible and its nested
+  `details_json` history is opaque. The version-1 index has a `sessions` array
+  with identity, timestamps, transcript path, sequence-space counts and
+  optional context-window snapshots. Unknown index keys are ignored. Its
+  `transcript_path` is never a filesystem authority.
+- **Evidence:** `no-public-source`.
+- **Upstream:** Meta documentation was checked 2026-11-02. Searches of Meta's
+  public product and developer documentation did not locate this persistence
+  schema. The [Muse product page](https://ai.meta.com/muse/) identifies the
+  personal assistant only; it is not format evidence. Muse Code's public SDK
+  schema does not describe these files. Shapes were independently checked
+  against two private byte-preserved native captures on 2026-11-02: 7 and 92
+  items, 1 and 27 call/output pairs, and one compaction. These captures are
+  not repository fixtures. `internal/parser/testdata/muse_personal/` contains
+  only developer-authored synthetic examples; their six transcript/index
+  SHA-256 hashes were checked against the synthetic source packet on
+  2026-11-02. The captures confirmed out-of-order physical writes for late
+  finalized thinking, output records without metadata and additional unknown
+  index keys.
+- **Usage and cost:** None emitted. `context_window_usage` is a context
+  snapshot, not per-message usage. Internal `model_id` is not exposed as a
+  public model name. Titles remain unknown, and the format has no structured
+  parent field; see run classification for the derived subagent parent link.
+- **Run classification:** every `item` line carries a top-level `source`; the
+  header has none. A private check of all 3,939 transcripts from one Muse
+  Personal installation on 2026-11-25 found `source` on every item line.
+  Classified by the first user-role item's `source`: `scheduler.cron`,
+  `runtime.action`, `runtime.self_improvement`, `runtime.feed` and
+  `runtime.proactivity` covered 3,536 sessions; `runtime.browser_input` (88),
+  plain-`runtime` subagent envelopes (128) and plain-`runtime` delegated
+  assignments (82) covered 298; 100 stayed interactive; five had no user item.
+  None of the first two groups was a conversation. The delegated assignments
+  have `Carry out this assignment end to end, then report the result.` (45) or
+  `## Task and updates` (37) as their whole first line; every user item in them
+  is stamped `runtime`, and none carries chat context, voice items or a parent
+  reference. Conversations open with plain `runtime`, a voice source such as
+  `runtime.voice_audio`, or `runtime.onboarding`. Plain `runtime` also opens
+  subagent runs, whose first user item opens with a `[Subagent Context]`
+  envelope. Its first line had one shape in all 128:
+  `[Subagent Context] You are running as a subagent (depth N/M); your completed results are delivered to your parent agent automatically, so do not busy-poll for status.`
+  The check found no structured parent field: every header had `session_id`
+  equal to `agent_id`. Envelope fields sit one per line as `- Field: value.`
+  after the opening line. All 128 subagent envelopes carried
+  `- Requester agent id: <UUID>.`, and every one named an existing session. The
+  envelope's `Your session` field named the run itself in only 87 of 128, so it
+  is not used. `runtime.browser_input` runs and delegated assignments carry no
+  parent reference. Context items such as `runtime.skill_invalidation` and
+  `runtime.chats` can come first with a different role, so the first item is not
+  the signal. Scheduled runs can receive injected user items, such as approvals
+  (half of the 1,520 `scheduler.cron` sessions had two user items), so message
+  count does not separate them from conversations.
+  `internal/parser/testdata/muse_personal/sources/` holds one synthetic sample
+  per first-user source; none is a capture.
+  `TestMusePersonalSessionKindUsesFirstUserItem` covers sessions with no user
+  item and other edge cases inline.
+- **Agentsview:** `internal/parser/muse_personal.go` and
+  `internal/parser/muse_personal_provider.go` require UUID layout and matching
+  version-1 header identity. Recognized future transcript versions and
+  duplicate session identities leave discovery incomplete so they cannot
+  authorize raw custody tombstones. Sessions use `muse-personal:<session_id>`.
+  Visible assistant commentary participates in dialogue search and export.
+  The first user item, in sequence order, classifies the session. Scheduled and
+  upkeep sources are stored as `session_kind` `muse-background` and count as
+  automated at any message count. `runtime.browser_input`, plain-`runtime`
+  sessions whose first line is one of the two assignment openers and
+  plain-`runtime` subagent envelopes are stored as `non-interactive`, which
+  makes them Subagent workers. A subagent envelope needs the whole banner as its
+  first line. The envelope is that line plus the `- Field: value.` lines after
+  it. When its `- Requester agent id:` lines name exactly one other session, the
+  run links to it as its parent; otherwise the worker stays parentless. All
+  other sessions keep an empty kind.
+  Items are sorted by sequence before pairing; ties keep physical order. Only
+  byte-identical same-sequence records are deduplicated. A checkpoint is
+  anchored after the highest preceding physical item sequence; it does not
+  replay nested history or discard previous rows. Outputs attach only to a
+  unique preceding unmatched call ID; sequential reuse works, ambiguity leaves
+  outputs unpaired. Source/sequence occurrence provenance distinguishes
+  retained rows. Unknown variants retain a bounded sanitized type marker even
+  when their body fields have unfamiliar JSON shapes; their bodies stay
+  raw-only. Unknown records accept the RFC3339 and integer epoch-second
+  timestamp shapes already used by known records. Null or invalid record
+  timestamps count as malformed. File parts retain inert recorded references.
+  Thinking signatures, output metadata, checkpoint details and context snapshots
+  stay in raw custody. An unterminated final line defers publication. Raw
+  capture includes the original transcript and regular index, even when the
+  index version cannot enrich the session. Reverified against synthetic
+  fixtures on 2026-11-10: index freshness uses the matching session ID, agent
+  ID and normalized creation instant, with update timestamps in row order (the
+  first eligible row extends end time). Each verified index generation is
+  decoded once per sync pass. Arrival, edits and removal refresh only affected
+  session projections; unrelated fields, whitespace and sibling rows do not
+  force replacement. The complete index remains in raw custody, including
+  malformed or opaque bytes. Local and hosted parsing use the same provider;
+  logical hosted paths remain stable across generations. Nonregular
+  transcripts are rejected before opening; unreadable owned directories and
+  observed cancellation cannot authorize a complete discovery or replacement.
+  An unfinished header also defers parsing and makes discovery nonauthoritative
+  until the rewrite completes.
+
 [evener-source-1]: https://github.com/prime-radiant-inc/evener/blob/da7c06396c9848abfae362dcffce3861a6a0c95a/agent/transcript/transcript.go
 [evener-source-2]: https://github.com/prime-radiant-inc/evener/blob/da7c06396c9848abfae362dcffce3861a6a0c95a/agent/schema/turn.go
 [evener-source-3]: https://github.com/prime-radiant-inc/evener/blob/da7c06396c9848abfae362dcffce3861a6a0c95a/llm/types.go
@@ -5489,3 +6845,4 @@ schemas keep their existing ordering behavior.
 [grok-subagent-resume]: https://github.com/xai-org/grok-build/blob/d71f6e0c1f5acc5469e503e192fe14824e6f8c90/crates/codegen/xai-grok-shell/src/agent/subagent/mod.rs#L1180-L1195
 [omo-configuration-paths]: https://github.com/code-yeongyu/senpi/blob/b50f58c8a21b0e94b12c4269a9a8c608e03d308c/packages/coding-agent/src/config.ts
 [omo-session-manager]: https://github.com/code-yeongyu/senpi/blob/b50f58c8a21b0e94b12c4269a9a8c608e03d308c/packages/coding-agent/src/core/session-manager.ts
+[pi-scoped-retries]: ../configuration.md#sync-behavior

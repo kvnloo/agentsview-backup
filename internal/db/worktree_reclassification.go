@@ -14,6 +14,27 @@ import (
 
 const worktreeReclassificationSampleLimit = 10
 
+// Pinned indexes and CROSS JOIN keep lookups scoped to one transcript even with stale statistics.
+const worktreeMappingSessionScopeQuery = `
+	SELECT sessions.id, project, cwd, file_path,
+		EXISTS (
+			SELECT 1 FROM session_project_assignments spa
+			WHERE spa.session_id = sessions.id
+		)
+	FROM (
+		SELECT ? AS id
+		UNION
+		SELECT id FROM sessions INDEXED BY idx_sessions_file_path
+		WHERE file_path IS NOT NULL AND file_path != ''
+			AND file_path = (
+				SELECT file_path FROM sessions
+				WHERE machine = ? AND id = ? AND deleted_at IS NULL
+			)
+	) scope
+	CROSS JOIN sessions INDEXED BY sqlite_autoindex_sessions_1 ON sessions.id = scope.id
+	WHERE machine = ? AND deleted_at IS NULL
+	ORDER BY sessions.id`
+
 var ErrWorktreeMappingSetChanged = errors.New(
 	"worktree reclassification preview changed",
 )
@@ -78,8 +99,6 @@ func (db *DB) PreviewWorktreeReclassification(
 		ctx = context.Background()
 	}
 
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	tx, err := db.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return WorktreeReclassificationPreview{}, fmt.Errorf(
@@ -315,23 +334,8 @@ func evaluateWorktreeMappingsTx(
 		ORDER BY id`
 	args := []any{machine}
 	if sessionID != "" {
-		query = `
-			SELECT id, project, cwd, file_path,
-				EXISTS (
-					SELECT 1 FROM session_project_assignments spa
-					WHERE spa.session_id = sessions.id
-				)
-			FROM sessions
-			WHERE machine = ? AND deleted_at IS NULL
-				AND (id = ? OR (
-					file_path IS NOT NULL AND file_path != ''
-					AND file_path = (
-						SELECT file_path FROM sessions
-						WHERE machine = ? AND id = ? AND deleted_at IS NULL
-					)
-				))
-			ORDER BY id`
-		args = []any{machine, sessionID, machine, sessionID}
+		query = worktreeMappingSessionScopeQuery
+		args = []any{sessionID, machine, sessionID, machine}
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {

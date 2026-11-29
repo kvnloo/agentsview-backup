@@ -1,20 +1,15 @@
 <script lang="ts">
   import { modelPickerItems } from "../../utils/model-groups.js";
-  import { Card } from "@kenn-io/kit-ui";
+  import { Card, overlayScrollbars } from "@kenn-io/kit-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { usage, type UsageMode } from "../../stores/usage.svelte.js";
   import {
-    usage,
     buildUsageUrlParams,
     mergeUsageAndSessionUrlParams,
     parseWindowDays,
-    type UsageMode,
-  } from "../../stores/usage.svelte.js";
-  import {
-    sessions,
-    filtersToParams,
-    parseFiltersFromParams,
-    splitExcludeProjectParam,
-  } from "../../stores/sessions.svelte.js";
+  } from "../../stores/usageUrl.js";
+  import { sessions } from "../../stores/sessions.svelte.js";
+  import { filtersToParams, parseFiltersFromParams, splitExcludeProjectParam } from "../../stores/sessionFilters.js";
   import {
     SESSION_LABEL_PARAM,
     SESSION_PR_PARAM,
@@ -57,16 +52,59 @@
   } from "../../stores/yokedDates.svelte.js";
   import { m } from "../../i18n/index.js";
   import { usageChartStyleMaps } from "../../utils/usageChartStyles.js";
+  import { localDateStr } from "../../utils/dates.js";
+  import { resolveRootColor } from "../../utils/calmSeriesColor.js";
+  import { ui } from "../../stores/ui.svelte.js";
 
   let mounted = false;
   let unsubEvents: (() => void) | undefined;
-
-  const chartStyleMaps = $derived(
-    usageChartStyleMaps(
-      usage.colorSummary,
-      settings.chartPalette,
-    ),
+  let pendingRefresh = false;
+  let lastRefreshedSignature: string | null = null;
+  let visible = $state(!document.hidden);
+  let urlInitRan = $state(false);
+  let urlWritebackReady = $state(false);
+  const refreshReady = $derived(
+    visible && urlInitRan && urlWritebackReady && !sessions.machineFilterPending,
   );
+
+  function refreshUsage(): void {
+    if (!refreshReady) {
+      pendingRefresh = true;
+      return;
+    }
+    pendingRefresh = false;
+    void usage.fetchAll({ preserveTimeRange: true });
+  }
+
+  function onVisibilityChange(): void {
+    visible = !document.hidden;
+    if (document.hidden) {
+      if (usage.isQuerying) {
+        pendingRefresh = true;
+        usage.cancelInFlightReads();
+      }
+    } else {
+      if (pendingRefresh) refreshUsage();
+      else usage.markNewData();
+    }
+  }
+
+  $effect(() => {
+    if (!usage.hasNewData || !refreshReady || usage.isQuerying) return;
+    const timer = setTimeout(refreshUsage, Math.max(0, usage.lastFetchStartedAt + 60_000 - performance.now()));
+    return () => clearTimeout(timer);
+  });
+
+  // Series colors are calmed per theme, so reading the theme re-resolves
+  // the palette variables when it changes. High contrast keeps exact colors.
+  const chartStyleMaps = $derived.by(() => {
+    void ui.theme;
+    return usageChartStyleMaps(usage.colorSummary, settings.chartPalette, {
+      resolveColor: resolveRootColor,
+      calm: !ui.highContrast,
+      dark: ui.theme === "dark",
+    });
+  });
 
   // Keep projects already returned by the summary so a project remains
   // available after filtering removes it or the page is remounted.
@@ -87,14 +125,31 @@
       : 0,
   );
 
-  const agentItems = $derived(
-    sessions.agents.map((a) => ({
-      name: a.name,
-      count: a.session_count,
-    })),
-  );
+  $effect(() => {
+    const summaryAgents = ((usage.attributionSummary ?? usage.summary)?.agentTotals ?? [])
+      .map((agent) => ({ name: agent.agent }));
+    const sessionAgents = sessions.agents.map((agent) => ({
+      name: agent.name, count: agent.session_count,
+    }));
+    const filteredAgents = [usage.excludedAgents, sessions.filters.agent]
+      .flatMap((csv) => csv.split(",").filter(Boolean).map((name) => ({ name })));
+    untrack(() => {
+      const agents = new Map(usage.knownAgents.map((agent) => [agent.name, agent]));
+      for (const agent of [...summaryAgents, ...sessionAgents, ...filteredAgents]) {
+        agents.set(agent.name, { ...agents.get(agent.name), ...agent });
+      }
+      usage.knownAgents = [...agents.values()].sort((a, b) => a.name.localeCompare(b.name));
+    });
+  });
 
-  const earliestSession = $derived(sync.stats?.earliest_session ?? null);
+  const agentItems = $derived(usage.knownAgents);
+
+  const earliestUsage = $derived(
+    [sync.stats?.earliest_session, sync.stats?.earliest_account_usage]
+      .filter((timestamp): timestamp is string => !!timestamp)
+      .map((timestamp) => localDateStr(new Date(timestamp)))
+      .sort()[0] ?? null,
+  );
 
   const rangeSelection = $derived(
     selectionFromWindow({
@@ -102,7 +157,7 @@
       windowDays: usage.windowDays,
       from: usage.from,
       to: usage.to,
-      earliestSession,
+      earliestSession: earliestUsage,
     }),
   );
 
@@ -114,7 +169,7 @@
         windowDays: sel.days,
       }));
     } else {
-      const range = resolveRange(sel, earliestSession);
+      const range = resolveRange(sel, earliestUsage);
       usage.setDateRange(range.from, range.to);
       updateYokeFromUsage(panelDateState(range.from, range.to, {
         mode: "fixed",
@@ -226,8 +281,6 @@
     return supported;
   }
 
-  let urlInitRan = $state(false);
-  let urlWritebackReady = $state(false);
   let initialFetchDone = $state(false);
 
   function selectUsageMode(mode: UsageMode): void {
@@ -429,28 +482,32 @@
       if (!ready || !signature || router.route !== "usage" || !mounted) {
         return;
       }
+      if (signature === lastRefreshedSignature) return;
+      lastRefreshedSignature = signature;
       if (!initialFetchDone) {
         initialFetchDone = true;
       }
-      usage.fetchAll({ preserveTimeRange: true });
+      refreshUsage();
     });
   });
 
   onMount(() => {
     mounted = true;
+    document.addEventListener("visibilitychange", onVisibilityChange);
     // The Agent dropdown reads sessions.agents, which is otherwise loaded
     // lazily by the sidebar filter control; a direct /usage visit needs it too.
     sessions.loadAgents();
-    // SSE events only flag new data; RefreshControl owns the periodic refresh
-    // and the manual button. The initial and filter-change fetches run from the
-    // effects above once URL/filter state is hydrated.
-    unsubEvents = events.subscribe(() => usage.markNewData());
+    unsubEvents = events.subscribe((event) => {
+      if (event.scope === "sessions" || event.scope === "sync") sessions.refreshFilterOptions();
+      usage.markNewData();
+    });
     tick().then(() => {
       urlWritebackReady = true;
     });
   });
 
   onDestroy(() => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     usage.cancelInFlightReads();
     unsubEvents?.();
   });
@@ -488,7 +545,7 @@
       <RangePicker
         selection={rangeSelection}
         busy={usage.isQuerying}
-        {earliestSession}
+        earliestSession={earliestUsage}
         onSelect={applyRange}
       />
 
@@ -532,7 +589,7 @@
         querySteps={usage.lastQuerySteps}
         liveQuery={usage.liveQuery}
         busy={usage.isQuerying}
-        onRefresh={() => usage.fetchAll({ preserveTimeRange: true })}
+        onRefresh={(reason) => reason === "manual" ? refreshUsage() : usage.markNewData()}
         label={m.usage_refresh()}
         title={m.shared_refresh()}
       />
@@ -552,6 +609,7 @@
     class="usage-content"
     class:querying={usage.isQuerying}
     aria-busy={usage.isQuerying}
+    {@attach overlayScrollbars({ axis: "y" })}
   >
     {#if usage.isQuerying}
       <div class="query-progress" aria-hidden="true"></div>
@@ -581,10 +639,14 @@
 
     <div class="bottom-grid">
       <Card level="default" padding="none" class="chart-panel bounded">
-        <TopSessionsTable />
+        <div class="bounded-scroll" {@attach overlayScrollbars({ axis: "both" })}>
+          <TopSessionsTable />
+        </div>
       </Card>
       <Card level="default" padding="none" class="chart-panel bounded">
-        <CacheEfficiencyPanel />
+        <div class="bounded-scroll" {@attach overlayScrollbars({ axis: "both" })}>
+          <CacheEfficiencyPanel />
+        </div>
       </Card>
     </div>
 
@@ -624,6 +686,18 @@
     position: relative;
     display: flex;
     align-items: center;
+  }
+
+  /* In this chip row the filter button is the one funnel for the group,
+     so it gets the same framing as the Project/Agent/Model chips beside
+     it instead of floating as a bare glyph. */
+  .usage-filter-anchor :global(.filter-btn) {
+    width: var(--filter-chip-height);
+    height: var(--filter-chip-height);
+    background: var(--bg-raised, var(--bg-inset));
+    border: var(--border-width, 1px) solid var(--border-muted);
+    box-shadow: var(--shadow-raised, none);
+    border-radius: var(--kit-control-radius, var(--radius-sm));
   }
 
   .usage-content {
@@ -691,7 +765,24 @@
   }
 
   .usage-content :global(.chart-panel.bounded) {
+    display: flex;
+    flex-direction: column;
     max-height: min(420px, 48vh);
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .usage-content :global(.chart-panel.bounded > .kit-card__body) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .bounded-scroll {
+    flex: 1;
+    min-height: 0;
+    padding: 12px;
     overflow: auto;
   }
 

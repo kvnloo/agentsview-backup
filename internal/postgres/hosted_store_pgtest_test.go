@@ -15,6 +15,7 @@ import (
 )
 
 func TestDiscardedPromptClearsGroupLabelOnUpsert(t *testing.T) {
+	t.Parallel()
 	f := newHostedFixture(t, "tenant-group-label")
 	sess := db.Session{
 		ID: "group-label-discard", Machine: "device-a", Agent: "hermes", Project: "scheduled",
@@ -65,6 +66,7 @@ func TestDiscardedPromptClearsGroupLabelOnUpsert(t *testing.T) {
 // A physical Store passed through the hosted constructor cannot resolve the
 // provider alias and leaks storage identities in its list and transcript.
 func TestHostedPublicReadBoundary(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, _ := f.accept(t, "device-a", "capture-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("public transcript")))
@@ -114,7 +116,26 @@ func TestHostedPublicReadBoundary(t *testing.T) {
 	assert.Empty(t, search.Matches)
 }
 
+func TestHostedTrashedExactLegacyIDDoesNotResolveLiveAlias(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	m, _ := f.accept(t, "device-a", "capture-a", "")
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("live transcript")))
+	_, err := f.runtime.ExecContext(t.Context(), `INSERT INTO sessions(id,project,machine,agent,deleted_at) VALUES('portable','legacy','archive','codex','2026-01-01T00:00:00Z')`)
+	require.NoError(t, err)
+	h, err := NewHostedStore(t.Context(), f.dsn, f.schema, f.tenant, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, h.Close()) })
+	ids, err := h.FindSessionIDsByRawSuffix(t.Context(), "codex:portable", 5)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"codex:portable"}, ids)
+	ids, err = h.FindSessionIDsByRawSuffix(t.Context(), "portable", 5)
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+}
+
 func TestHostedPublicConflictCurationAndCursor(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	a, accepted := f.accept(t, "device-a", "capture-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, a), a, projectionOutcome("first transcript")))
@@ -178,6 +199,7 @@ func TestHostedPublicConflictCurationAndCursor(t *testing.T) {
 }
 
 func TestHostedSharedChildTraversesBothParentVariants(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	outcome := func(parentText string) rawderive.ParsedManifest {
 		p := projectionOutcome(parentText)
@@ -250,7 +272,60 @@ func TestHostedSharedChildTraversesBothParentVariants(t *testing.T) {
 
 }
 
+func TestHostedTreeMarkerTracksChildContent(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	outcome := projectionOutcome("parent")
+	child := projectionOutcome("child").Outcome.Results[0]
+	child.Result.Session.ID = "codex:child"
+	child.Result.Session.SourceSessionID = "child"
+	child.Result.Session.ParentSessionID = "codex:portable"
+	child.Result.Session.RelationshipType = "subagent"
+	outcome.Outcome.Results = append(outcome.Outcome.Results, child)
+	manifest, _ := f.accept(t, "device-a", "capture-a", "")
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, manifest), manifest, outcome))
+	h, err := NewHostedStore(t.Context(), f.dsn, f.schema, f.tenant, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, h.Close()) })
+	parent, err := f.sink.Resolve(t.Context(), "codex:portable")
+	require.NoError(t, err)
+	children, err := h.physical.GetChildSessions(t.Context(), parent.SessionID)
+	require.NoError(t, err)
+	entries := make([]db.SessionTreeEntry, 0, len(children)+1)
+	ids := []string{parent.SessionID}
+	for _, child := range children {
+		ids = append(ids, child.ID)
+	}
+	for _, id := range ids {
+		count, version, ok := h.physical.GetSessionVersion(t.Context(), id)
+		require.True(t, ok)
+		entries = append(entries, db.SessionTreeEntry{ID: id, Count: count, Version: version})
+	}
+	want, err := db.SessionTreeMarker(entries)
+	require.NoError(t, err)
+	physicalMarker, err := h.physical.GetSessionTreeMarker(t.Context(), parent.SessionID)
+	require.NoError(t, err)
+	assert.Equal(t, want, physicalMarker.Marker)
+	assert.Equal(t, entries[0].Count, physicalMarker.ParentCount)
+	assert.Equal(t, entries[0].Version, physicalMarker.ParentVersion)
+	before, err := h.GetSessionTreeMarker(t.Context(), "codex:portable")
+	require.NoError(t, err)
+	_, err = f.runtime.ExecContext(t.Context(), `UPDATE raw_corpus_state SET identity_revision=identity_revision+1 WHERE singleton=1`)
+	require.NoError(t, err)
+	same, err := h.GetSessionTreeMarker(t.Context(), "codex:portable")
+	require.NoError(t, err)
+	assert.Equal(t, before, same)
+	identity, err := f.sink.Resolve(t.Context(), "codex:child")
+	require.NoError(t, err)
+	_, err = f.runtime.ExecContext(t.Context(), `UPDATE sessions SET raw_content_revision='changed' WHERE id=$1`, identity.SessionID)
+	require.NoError(t, err)
+	after, err := h.GetSessionTreeMarker(t.Context(), "codex:portable")
+	require.NoError(t, err)
+	assert.NotEqual(t, before, after)
+}
+
 func TestHostedReadKeepsOneIdentitySnapshot(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, accepted := f.accept(t, "device-a", "capture-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("before")))
@@ -343,6 +418,7 @@ func TestHostedReadKeepsOneIdentitySnapshot(t *testing.T) {
 }
 
 func TestHostedUsageAndActivityReferences(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, _ := f.accept(t, "device-a", "capture-a", "")
 	p := projectionOutcome("usage transcript")
@@ -383,6 +459,7 @@ func TestHostedUsageAndActivityReferences(t *testing.T) {
 }
 
 func TestHostedCurationGuardChecksCollisionInsideTransaction(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, _ := f.accept(t, "device-a", "capture-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("raw transcript")))
@@ -402,6 +479,7 @@ func TestHostedCurationGuardChecksCollisionInsideTransaction(t *testing.T) {
 }
 
 func TestHostedBulkCurationResolvesEntireBatchBeforeWriting(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, _ := f.accept(t, "device-a", "capture-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("visible")))
@@ -422,6 +500,7 @@ func TestHostedBulkCurationResolvesEntireBatchBeforeWriting(t *testing.T) {
 }
 
 func TestHostedConstructorRejectsMissingRevisionProtection(t *testing.T) {
+	t.Parallel()
 	f := newHostedFixture(t, "tenant-projection")
 	_, err := f.admin.ExecContext(t.Context(), `DROP TRIGGER hosted_legacy_revision ON sessions`)
 	require.NoError(t, err)
@@ -430,6 +509,7 @@ func TestHostedConstructorRejectsMissingRevisionProtection(t *testing.T) {
 }
 
 func TestHostedConstructorRejectsWeakenedRevisionProtection(t *testing.T) {
+	t.Parallel()
 	for _, alteration := range []string{
 		`DROP TRIGGER hosted_legacy_revision ON sessions; CREATE TRIGGER hosted_legacy_revision AFTER INSERT OR UPDATE OR DELETE ON sessions FOR EACH ROW WHEN (false) EXECUTE FUNCTION hosted_legacy_revision()`,
 		`CREATE FUNCTION noop_revision() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; DROP TRIGGER hosted_legacy_revision ON sessions; CREATE TRIGGER hosted_legacy_revision AFTER INSERT OR UPDATE OR DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION noop_revision()`,
@@ -446,6 +526,7 @@ func TestHostedConstructorRejectsWeakenedRevisionProtection(t *testing.T) {
 }
 
 func TestHostedUnresolvedPinRetainsCreationTime(t *testing.T) {
+	t.Parallel()
 	f := newProjectionFixture(t)
 	m, accepted := f.accept(t, "device-a", "pin-time-a", "")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, projectionOutcome("original pinned message")))
@@ -464,4 +545,50 @@ func TestHostedUnresolvedPinRetainsCreationTime(t *testing.T) {
 	assert.True(t, after[0].Unresolved)
 	assert.Equal(t, before[0].CreatedAt, after[0].CreatedAt)
 	assert.NotEmpty(t, after[0].CreatedAt)
+}
+
+func TestHostedTrendsKeptPublication(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	ctx := t.Context()
+	m, accepted := f.accept(t, "device-a", "capture-a", "")
+	require.NoError(t, f.sink.Project(ctx, f.lease(t, m), m, projectionOutcome("alpha")))
+	h, err := newHostedAdapter(ctx, f.runtime, f.tenant)
+	require.NoError(t, err)
+	counter := &analyticsReadCounter{storeExecutor: h.physical.pg}
+	h.physical.pg = counter
+	filter := db.AnalyticsFilter{From: "2026-01-01", To: "2026-01-02", Timezone: "UTC"}
+	terms := []db.TrendTermInput{{Term: "alpha", Variants: []string{"alpha"}, Matchers: []string{"alpha"}}}
+	read := func(f db.AnalyticsFilter) db.TrendsTermsResponse {
+		result, err := h.GetTrendsTerms(ctx, f, terms, "day")
+		require.NoError(t, err)
+		return result
+	}
+	first := read(filter)
+	require.Equal(t, 1, first.Series[0].Total)
+	count := counter.count()
+	require.Equal(t, first, read(filter))
+	require.Equal(t, count, counter.count())
+	next, _ := f.accept(t, "device-a", "capture-b", accepted.Receipt)
+	require.NoError(t, f.sink.Project(ctx, f.lease(t, next), next, projectionOutcome("bravo")))
+	require.Zero(t, read(filter).Series[0].Total)
+
+	local := testDB(t)
+	session := db.Session{ID: "legacy-session", Project: "legacy", Machine: "device-b", Agent: "claude", StartedAt: new("2026-01-01T01:00:00Z"), MessageCount: 1}
+	messages := []db.Message{{SessionID: session.ID, Ordinal: 0, Role: "user", Content: "alpha", ContentLength: 5, Timestamp: "2026-01-01T01:00:00Z"}}
+	_, err = local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: session, Messages: messages, DataVersion: 1, ReplaceMessages: true}})
+	require.NoError(t, err)
+	syncer := &Sync{pg: f.runtime, local: local, machine: "device-b", schema: f.schema, schemaDone: true}
+	_, err = syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+	legacy := filter
+	legacy.Project = "legacy"
+	require.Equal(t, 1, read(legacy).Series[0].Total)
+
+	session.Project = "other"
+	_, err = local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: session, Messages: messages, DataVersion: 1, ReplaceMessages: false}})
+	require.NoError(t, err)
+	_, err = syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+	require.Zero(t, read(legacy).Series[0].Total)
 }

@@ -53,14 +53,19 @@ func TestProjectInventoryRulesAndCandidates(t *testing.T) {
 // same labels in another order share one kept map.
 func TestProjectIdentityMapKeptPerLabelSet(t *testing.T) {
 	t.Parallel()
-	store, _, _ := newPushedStore(t)
+	store := newClonedReadStore(t)
 	ctx := t.Context()
 	first, err := store.BuildProjectIdentityMap(ctx, []string{"alpha", "beta"})
 	require.NoError(t, err)
 	second, err := store.BuildProjectIdentityMap(ctx, []string{"beta", "alpha", "beta"})
 	require.NoError(t, err)
 	require.Equal(t, first, second)
-	require.Len(t, store.projectIdentityMaps.order, 1)
+	var slots []string
+	store.projectIdentityMaps.DeleteSlots(func(slot string) bool {
+		slots = append(slots, slot)
+		return false
+	})
+	require.Len(t, slots, 1)
 }
 
 func TestCHUsageGroups(t *testing.T) {

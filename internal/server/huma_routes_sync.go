@@ -31,15 +31,20 @@ func (s *Server) registerSyncRoutes() {
 	s.stream(group, http.MethodPost, "/sync/remotes",
 		"Sync remote hosts", s.humaSyncRemotes, streamJSONResponseSchema("RemoteSyncResponse"),
 	)
-	s.postLong(group, "/sessions/sync", "Sync a session", s.humaSyncSession)
+	registerRoute(group, http.MethodPost, "/sessions/sync", "Sync a session", s.humaSyncSession, func(op *huma.Operation) {
+		op.Description = "A usage refresh refused before acquiring the parent sync lock returns HTTP 409 with code session_refresh_not_started. Other conflicts do not carry this code."
+	})
 }
 
 func syncEventDescription(op *huma.Operation) {
-	op.Description = "Streams progress and done events. An error event preserves the error text and may include code sync_running when a sync is already running. Other errors omit code."
+	op.Description = "Streams progress and done events. An error event preserves the error text and may include code sync_running when a sync is already running, or archive_busy when another connection holds a read transaction on the archive. Other errors omit code."
 }
 
 type syncStatusResponse struct {
+	SyncPending    bool               `json:"sync_pending" doc:"Local ingestion is catching up after an idle period"`
 	ArchiveStale   bool               `json:"archive_stale" doc:"Results may reflect the archive before a required parser rebuild"`
+	UpgradePending bool               `json:"upgrade_pending" doc:"Some session results may be out of date after a scoped parser upgrade"`
+	WritesPaused   bool               `json:"writes_paused" doc:"Archive changes are paused during a maintenance pass"`
 	StartupPending bool               `json:"startup_pending" doc:"Startup ingestion has not completed successfully"`
 	LastSync       string             `json:"last_sync"`
 	Stats          *syncpkg.SyncStats `json:"stats"`
@@ -53,6 +58,7 @@ type sessionSyncInput struct {
 type syncInput struct {
 	Wait        bool `query:"wait" default:"false" doc:"Wait for an active sync or maintenance pass before starting this sync"`
 	StartupOnly bool `query:"startup_only" default:"false" doc:"Complete deferred startup ingestion without repeating a completed startup sync"`
+	ChangesOnly bool `query:"changes_only" default:"false" doc:"Sync only the changes the daemon's file watchers collected. The daemon runs a full discovery pass instead when its watchers cannot cover the archive, such as before its startup sync."`
 }
 
 type remoteSyncInput struct {
@@ -60,15 +66,26 @@ type remoteSyncInput struct {
 }
 
 type remoteSyncRequest struct {
-	Full         bool                `json:"full"`
-	IncludeLocal bool                `json:"include_local"`
-	Hosts        []config.RemoteHost `json:"hosts"`
+	Full         bool `json:"full"`
+	IncludeLocal bool `json:"include_local"`
+	// LocalChangesOnly limits the local part of an include_local request to
+	// the changes the daemon's file watchers collected, as changes_only does
+	// for /sync.
+	LocalChangesOnly bool                `json:"local_changes_only,omitempty"`
+	Hosts            []config.RemoteHost `json:"hosts"`
 }
+
+// archiveBusyCode marks a sync error caused by another connection holding a
+// read transaction on the archive, so the WAL checkpoint could not finish.
+const archiveBusyCode = "archive_busy"
 
 func syncErrorPayload(err error) map[string]string {
 	payload := map[string]string{"error": err.Error()}
-	if errors.Is(err, syncpkg.ErrSyncInProgress) {
+	switch {
+	case errors.Is(err, syncpkg.ErrSyncInProgress):
 		payload["code"] = "sync_running"
+	case errors.Is(err, db.ErrWALCheckpointBusy):
+		payload["code"] = archiveBusyCode
 	}
 	return payload
 }
@@ -182,12 +199,19 @@ func (l *preparedHTTPRebuildLease) Commit() error {
 }
 
 func (s *Server) humaSyncStatus(
-	_ context.Context,
+	ctx context.Context,
 	_ *emptyInput,
 ) (*jsonOutput[syncStatusResponse], error) {
 	engine := s.syncStatusEngine()
+	upgradePending := s.scopedUpgradePending(ctx)
+	writesPaused := s.archiveWritesPaused()
 	if engine == nil {
-		return &jsonOutput[syncStatusResponse]{Body: syncStatusResponse{ArchiveStale: s.archiveStale()}}, nil
+		return &jsonOutput[syncStatusResponse]{Body: syncStatusResponse{
+			ArchiveStale:   s.archiveStale(),
+			SyncPending:    s.syncPending(),
+			UpgradePending: upgradePending,
+			WritesPaused:   writesPaused,
+		}}, nil
 	}
 	startupPending := s.engine != nil && !s.engine.StartupReconciled()
 	lastSync := engine.LastSync()
@@ -203,6 +227,9 @@ func (s *Server) humaSyncStatus(
 	return &jsonOutput[syncStatusResponse]{
 		Body: syncStatusResponse{
 			ArchiveStale:   s.archiveStale(),
+			SyncPending:    s.syncPending(),
+			UpgradePending: upgradePending,
+			WritesPaused:   writesPaused,
 			StartupPending: startupPending,
 			LastSync:       lastSyncStr,
 			Stats:          &stats,
@@ -341,6 +368,15 @@ func (s *Server) runSyncWhenReady(
 		if in.StartupOnly && (s.archiveStale() || engine == nil || engine.StartupReconciled()) {
 			return syncpkg.SyncStats{}, nil
 		}
+		if in.ChangesOnly {
+			if flushed, err := s.flushLocalChanges(ctx); flushed {
+				stats := syncpkg.SyncStats{ChangesOnly: true}
+				if err != nil {
+					return stats, err
+				}
+				return s.finishLocalSync(ctx, engine, stats, progress, false)
+			}
+		}
 		stats, err := s.runSyncWithResyncFallback(ctx, engine, progress)
 		if !in.Wait || !errors.Is(err, syncpkg.ErrSyncInProgress) {
 			return stats, err
@@ -366,9 +402,42 @@ func (s *Server) runSyncWhenReady(
 // error. The body remains the human-readable explanation.
 const ResyncRequiredHeader = "X-Agentsview-Resync-Required"
 
+// flushLocalChanges syncs what the daemon's file watchers collected instead of
+// running a discovery pass. It reports false when the watchers cannot cover the
+// archive: no daemon ingestion runs them, or the archive needs a rebuild that
+// only a full pass performs. Attached archives still need finishLocalSync.
+func (s *Server) flushLocalChanges(ctx context.Context) (bool, error) {
+	if s.ingestionFreshness == nil || s.archiveStale() {
+		return false, nil
+	}
+	return s.ingestionFreshness.FlushChanges(ctx)
+}
+
+func (s *Server) syncPending() bool {
+	return s.ingestionFreshness != nil && s.ingestionFreshness.Pending()
+}
+
 func (s *Server) archiveStale() bool {
 	local, ok := s.db.(*db.DB)
 	return ok && local.NeedsResync()
+}
+
+func (s *Server) scopedUpgradePending(ctx context.Context) bool {
+	local, ok := s.db.(*db.DB)
+	if !ok {
+		return false
+	}
+	pending, err := local.ScopedUpgradePending(ctx)
+	if err != nil {
+		log.Printf("checking pending scoped upgrade: %v", err)
+		return true
+	}
+	return pending
+}
+
+func (s *Server) archiveWritesPaused() bool {
+	local, ok := s.db.(*db.DB)
+	return ok && local.WriterClosed()
 }
 
 // rejectStaleArchiveForSync fails a worker-backed /sync when the archive's data
@@ -475,7 +544,10 @@ func (s *Server) runResyncWithFallback(
 			}
 			return stats, err
 		}
-		return stats, requireProcessingComplete(stats)
+		if !stats.ProcessingCompleteOrRetrying() {
+			return stats, requireProcessingComplete(stats)
+		}
+		return stats, nil
 	}
 	stats, err := engine.SyncThenRun(
 		ctx, true, progress, func(bool) error { return nil },
@@ -493,8 +565,8 @@ func (s *Server) finishLocalSync(
 	ctx context.Context, engine *syncpkg.Engine, stats syncpkg.SyncStats,
 	progress func(syncpkg.Progress), scheduled bool,
 ) (syncpkg.SyncStats, error) {
-	if err := requireProcessingComplete(stats); err != nil {
-		return stats, err
+	if !stats.ProcessingCompleteOrRetrying() {
+		return stats, requireProcessingComplete(stats)
 	}
 	manager := s.archiveSources
 	if manager == nil {
@@ -567,24 +639,37 @@ func (s *Server) humaSyncRemotes(
 	}
 	req := in.Body
 	req.Hosts = hosts
+	// A remote import is shared daemon work that can take many minutes. A
+	// requester that disconnects, such as a CLI killed by its caller's
+	// timeout, must not cancel it: a canceled import keeps the host at its
+	// old data version, so every retry repeats the whole download and
+	// reparse. The server's base context still bounds the run at shutdown.
+	runCtx := s.baseCtx
+	if runCtx == nil {
+		runCtx = context.WithoutCancel(ctx)
+	}
 
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		if strings.Contains(hctx.Header("Accept"), "text/event-stream") {
 			stream, ok := newHumaSSEStream(hctx)
 			if ok {
 				response := s.runRemoteSyncRequest(
-					ctx, local, engine, req,
+					runCtx, local, engine, req,
 					func(progress syncpkg.Progress) {
-						stream.SendJSON("progress", progress)
+						if ctx.Err() == nil {
+							stream.SendJSON("progress", progress)
+						}
 					},
 				)
-				stream.SendJSON("done", response)
+				if ctx.Err() == nil {
+					stream.SendJSON("done", response)
+				}
 				return
 			}
 		}
 		writeHumaJSON(
 			hctx, http.StatusOK,
-			s.runRemoteSyncRequest(ctx, local, engine, req, nil),
+			s.runRemoteSyncRequest(runCtx, local, engine, req, nil),
 		)
 	}}, nil
 }
@@ -664,7 +749,19 @@ func (s *Server) runRemoteSyncRequest(
 	var localStats *syncpkg.SyncStats
 	failures := make([]remoteSyncFailure, 0)
 	var blocked error
-	if req.IncludeLocal {
+	fullLocal, skipUnavailable := req.IncludeLocal, false
+	var flushErr error
+	if req.IncludeLocal && req.LocalChangesOnly && !req.Full {
+		flushed, err := s.flushLocalChanges(ctx)
+		if flushed {
+			localStats = &syncpkg.SyncStats{ChangesOnly: true}
+			flushErr = err
+			// The remote hosts sync on their own, and an offline host is
+			// skipped as it is when they run after a local pass.
+			fullLocal, skipUnavailable = false, true
+		}
+	}
+	if fullLocal {
 		fullReason := remotesync.FullImportDataRebuild
 		if req.Full {
 			fullReason = remotesync.FullImportExplicit
@@ -721,7 +818,7 @@ func (s *Server) runRemoteSyncRequest(
 				},
 			)
 			localStats = &stats
-			if err == nil && !stats.Aborted {
+			if err == nil && !stats.Aborted && !stats.ProcessingCompleteOrRetrying() {
 				err = requireProcessingComplete(stats)
 			}
 			return remotesync.SyncStats{}, err
@@ -752,7 +849,7 @@ func (s *Server) runRemoteSyncRequest(
 		exclusiveRun := func() (remotesync.SyncStats, error) {
 			err := engine.RunExclusive(func() error {
 				failures, remoteStats, blocked = s.runRemoteSyncHosts(
-					ctx, local, req.Hosts, req.Full, progress, false,
+					ctx, local, req.Hosts, req.Full, progress, skipUnavailable,
 				)
 				return blocked
 			})
@@ -770,6 +867,16 @@ func (s *Server) runRemoteSyncRequest(
 			} else {
 				blocked = coordinatorErr
 			}
+		}
+	}
+	// As after a full local pass, the hosts sync first, then attached archives
+	// drain, so a local failure does not keep reachable hosts unsynced.
+	if localStats != nil && !fullLocal {
+		switch {
+		case flushErr != nil:
+			blocked = errors.Join(blocked, flushErr)
+		case blocked == nil:
+			*localStats, blocked = s.finishLocalSync(ctx, engine, *localStats, progress, false)
 		}
 	}
 	s.emitRemoteSyncChanged(remoteStats)
@@ -1207,6 +1314,9 @@ func (s *Server) humaSyncSession(
 		}
 		if handled := handleHumaReadOnly(err); handled != nil {
 			return nil, handled
+		}
+		if in.Body.UsageRefresh && errors.Is(err, syncpkg.ErrSessionRefreshNotStarted) {
+			return nil, apiErrorWithCode(http.StatusConflict, service.SessionRefreshNotStartedCode, err.Error())
 		}
 		if errors.Is(err, syncpkg.ErrSyncInProgress) ||
 			errors.Is(err, db.ErrSessionExcluded) ||

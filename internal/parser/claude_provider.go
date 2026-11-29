@@ -442,13 +442,20 @@ func (p *claudeProvider) ParseIncremental(
 		}
 		return IncrementalOutcome{}, IncrementalNeedsFullParse, err
 	}
+	var failedCalls []string
+	for _, link := range links {
+		if link.HasResult && link.ResultStatus == "errored" {
+			failedCalls = append(failedCalls, link.ToolUseID)
+		}
+	}
 	if len(newMsgs) == 0 {
 		if consumed > 0 {
 			return IncrementalOutcome{
-				SessionID:     req.SessionID,
-				SubagentLinks: links,
-				EndedAt:       endedAt,
-				ConsumedBytes: consumed,
+				SessionID:         req.SessionID,
+				SubagentLinks:     links,
+				FailedToolCallIDs: failedCalls,
+				EndedAt:           endedAt,
+				ConsumedBytes:     consumed,
 			}, IncrementalApplied, nil
 		}
 		return IncrementalOutcome{}, IncrementalNoNewData, nil
@@ -461,6 +468,7 @@ func (p *claudeProvider) ParseIncremental(
 		SessionID:            req.SessionID,
 		Messages:             newMsgs,
 		SubagentLinks:        links,
+		FailedToolCallIDs:    failedCalls,
 		EndedAt:              endedAt,
 		ConsumedBytes:        consumed,
 		MessageCount:         len(newMsgs),

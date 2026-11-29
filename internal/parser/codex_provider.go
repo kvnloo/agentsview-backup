@@ -951,6 +951,7 @@ func (p *codexProvider) ParseIncremental(
 		SessionID:                req.SessionID,
 		Messages:                 result.messages,
 		ToolCallUpdates:          result.toolCallUpdates,
+		FailedToolCallIDs:        result.failedToolCallIDs,
 		MessageTokenUsageUpdates: result.messageUsageUpdates,
 		NextCursor:               nextCursor,
 		EndedAt:                  result.endedAt,

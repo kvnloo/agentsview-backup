@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log"
-	"math"
 	"sync"
 	"time"
 
@@ -288,20 +287,14 @@ func (l *pushLoop) nextDelay() time.Duration {
 	return l.debounce
 }
 
+// recordPushFailure starts the retry delay at debounce and doubles it after
+// each further failure, up to maxRetry. A retry never waits less than
+// debounce, the delay a successful change push already waits.
 func (l *pushLoop) recordPushFailure() {
-	capDelay := l.maxRetry
-	switch {
-	case l.failures == 0 || l.retry <= 0:
+	if l.failures == 0 {
 		l.retry = l.debounce
-	case capDelay > 0 && l.retry > capDelay/2:
-		l.retry = capDelay
-	case l.retry > math.MaxInt64/2:
-		l.retry = math.MaxInt64
-	default:
-		l.retry *= 2
-	}
-	if capDelay > 0 && l.retry > capDelay {
-		l.retry = capDelay
+	} else {
+		l.retry = min(2*l.retry, max(l.maxRetry, l.retry))
 	}
 	l.failures++
 }

@@ -93,14 +93,8 @@ var _ storage.ReachableChecker = Backend{}
 func (Backend) CheckReachable(
 	ctx context.Context, target storage.ReplicaTarget,
 ) error {
-	if err := ctx.Err(); err != nil {
+	if err := rejectPushBatchSize(target); err != nil {
 		return err
-	}
-	if target.PushBatchSize != 0 {
-		return fmt.Errorf(
-			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
-			target.PushBatchSize,
-		)
 	}
 	pg, err := Open(ctx, target.URL, target.Schema, target.AllowInsecure)
 	if err != nil {
@@ -113,17 +107,24 @@ func (Backend) CheckReachable(
 	return pg.Close()
 }
 
+// rejectPushBatchSize refuses a push batch size. The PostgreSQL push has a
+// fixed batch size, so a requested one would be silently ignored.
+func rejectPushBatchSize(target storage.ReplicaTarget) error {
+	if target.PushBatchSize != 0 {
+		return fmt.Errorf(
+			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
+			target.PushBatchSize,
+		)
+	}
+	return nil
+}
+
 func (Backend) NewPusher(
 	ctx context.Context, target storage.ReplicaTarget, local *db.DB,
 	opts storage.PusherOptions,
 ) (storage.Pusher, error) {
-	// The PostgreSQL push has a fixed batch size, so a requested one would
-	// be silently ignored.
-	if target.PushBatchSize != 0 {
-		return nil, fmt.Errorf(
-			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
-			target.PushBatchSize,
-		)
+	if err := rejectPushBatchSize(target); err != nil {
+		return nil, err
 	}
 	s, err := New(
 		ctx, target.URL, target.Schema, local,

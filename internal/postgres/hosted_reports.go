@@ -54,7 +54,7 @@ func (h *HostedStore) SearchContent(ctx context.Context, f db.ContentSearchFilte
 			m := &p.Matches[i]
 			r.add(&m.SessionID)
 			r.sourceMachines(m.SessionID, &m.SourceMachines)
-			r.link(m.SessionID, &m.ParentSessionID)
+			r.link(m.SessionID, "parent", &m.ParentSessionID)
 			m.ContextBefore = r.messages(m.ContextBefore)
 			m.ContextAfter = r.messages(m.ContextAfter)
 		}
@@ -116,13 +116,13 @@ func (h *HostedStore) GetSessionTiming(ctx context.Context, id string) (*db.Sess
 		if v.SlowestCall != nil {
 			c := *v.SlowestCall
 			v.SlowestCall = &c
-			r.parent(v.SessionID, &c.SubagentSessionID, nil)
+			r.parent(v.SessionID, "call", &c.SubagentSessionID, nil)
 		}
 		v.Turns = slices.Clone(v.Turns)
 		for i := range v.Turns {
 			v.Turns[i].Calls = slices.Clone(v.Turns[i].Calls)
 			for j := range v.Turns[i].Calls {
-				r.parent(v.SessionID, &v.Turns[i].Calls[j].SubagentSessionID, nil)
+				r.parent(v.SessionID, "call", &v.Turns[i].Calls[j].SubagentSessionID, nil)
 			}
 		}
 	})
@@ -136,7 +136,7 @@ func hostedPlanUsage(r *hostedRefs, owner string, p **db.SessionPlanUsage) {
 	}
 	v := **p
 	*p = &v
-	r.link(owner, &v.CountedUnder)
+	r.link(owner, "usage_root", &v.CountedUnder)
 }
 
 func (h *HostedStore) GetSessionPlanUsage(ctx context.Context, id string) (*db.SessionPlanUsage, error) {

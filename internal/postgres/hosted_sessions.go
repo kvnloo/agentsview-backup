@@ -92,7 +92,7 @@ func (h *HostedStore) GetSidebarSessionIndex(ctx context.Context, f db.SessionFi
 		for i := range p.Sessions {
 			r.add(&p.Sessions[i].ID)
 			r.sourceMachines(p.Sessions[i].ID, &p.Sessions[i].SourceMachines)
-			r.parent(p.Sessions[i].ID, &p.Sessions[i].ParentSessionID, &p.Sessions[i].ParentSessionIDs)
+			r.sessionParent(p.Sessions[i].ID, &p.Sessions[i].ParentSessionID, &p.Sessions[i].ParentSessionIDs, &p.Sessions[i].RelationshipType)
 		}
 		if err = r.mapIDs(ctx, h); err != nil {
 			return p, err
@@ -112,7 +112,7 @@ func (h *HostedStore) GetChildSessions(ctx context.Context, id string) ([]db.Ses
 		if target.Legacy {
 			children, err = h.physical.GetChildSessions(ctx, target.SessionID)
 		} else {
-			rows, e := h.physical.pg.QueryContext(ctx, `SELECT `+pgSessionCols+` FROM sessions WHERE id IN (SELECT owner.session_id `+hostedLinkFromSQL+` AND e.kind='parent' AND target.session_id=$1) AND deleted_at IS NULL ORDER BY COALESCE(started_at,created_at),id`, target.SessionID)
+			rows, e := h.physical.pg.QueryContext(ctx, `SELECT `+pgSessionCols+` FROM sessions WHERE id IN (SELECT child_id FROM (`+hostedRawParentEdgesSQL+`) pe WHERE parent_id=$1) AND deleted_at IS NULL ORDER BY COALESCE(started_at,created_at),id`, target.SessionID)
 			if e != nil {
 				return nil, e
 			}
@@ -300,7 +300,7 @@ func (h *HostedStore) GetSessionTreeMarker(ctx context.Context, id string) (db.S
 		}
 		membership := `parent_session_id = $1`
 		if !target.Legacy {
-			membership = `id IN (SELECT owner.session_id ` + hostedLinkFromSQL + ` AND e.kind='parent' AND target.session_id=$1)`
+			membership = `id IN (SELECT child_id FROM (` + hostedRawParentEdgesSQL + `) pe WHERE parent_id=$1)`
 		}
 		rows, err := h.physical.pg.QueryContext(ctx, "SELECT id, "+sessionVersionColumns+", COALESCE(raw_content_revision, ''), COALESCE(raw_group_id, '') FROM sessions WHERE id=$1 OR (("+membership+") AND deleted_at IS NULL)", target.SessionID)
 		if err != nil {

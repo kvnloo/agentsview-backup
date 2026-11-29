@@ -57,7 +57,7 @@ func writeRawLinks(ctx context.Context, tx *sql.Tx, branch string, p ingest.Prep
 // that historical authority may use a unique materialized content cohort from
 // the same immutable capture scope. Count per owner edge before merging owners:
 // equal proofs coalesce, while independently proven plural parents survive.
-var hostedLinkFromSQL = ` FROM raw_session_links e
+var hostedLinkBaseSQL = ` FROM raw_session_links e
  JOIN raw_session_branches owner ON owner.branch_id=e.branch_id AND owner.active
  JOIN sessions own_session ON own_session.id=owner.session_id
  JOIN raw_source_projections owner_source ON owner_source.source_id=owner.source_id
@@ -81,13 +81,28 @@ var hostedLinkFromSQL = ` FROM raw_session_links e
        AND (b.source_id=owner.source_id OR (NOT authority.exact
          AND target_source.tenant_id=owner_source.tenant_id
          AND target_source.device_id=owner_source.device_id
-         AND target_source.provider=owner_source.provider
-         AND target_source.configured_root_id=owner_source.configured_root_id))
+         AND (e.kind='call' OR (target_source.provider=owner_source.provider
+         AND target_source.configured_root_id=owner_source.configured_root_id))))
        AND NOT COALESCE(` + rawBranchExclusionSQL("b", "") + `,false)
    ) candidates
  ) target ON authority.exact OR target.cohort_count=1
  JOIN sessions target_session ON target_session.id=target.session_id
  WHERE NOT COALESCE(` + rawBranchExclusionSQL("owner", "") + `,false) `
+
+// A call back to the caller's explicit parent is not a reverse parent edge.
+var hostedLinkFromSQL = hostedLinkBaseSQL + `
+ AND (e.kind<>'call' OR NOT EXISTS (SELECT 1 FROM (SELECT owner.session_id AS child_id,target.session_id AS parent_id ` + hostedLinkBaseSQL + `
+   AND e.kind='parent') reverse_parent WHERE reverse_parent.child_id=owner.session_id AND reverse_parent.parent_id=target.session_id)) `
+
+var hostedRawCallParentEdgesSQL = `SELECT target.session_id AS child_id,owner.session_id AS parent_id ` + hostedLinkFromSQL + `
+ AND e.kind='call' AND owner.session_id<>target.session_id`
+
+// Parent edges point from a child to its parent, whether recorded by the
+// child or by the parent's tool call. A session cannot be its own parent.
+var hostedRawExplicitParentEdgesSQL = `SELECT owner.session_id AS child_id,target.session_id AS parent_id ` + hostedLinkFromSQL + `
+ AND e.kind='parent' AND owner.session_id<>target.session_id`
+
+var hostedRawParentEdgesSQL = hostedRawExplicitParentEdgesSQL + ` UNION ` + hostedRawCallParentEdgesSQL
 
 func (s *Store) sessionDialect() db.QueryDialect {
 	d := db.PostgresQueryDialect()
@@ -95,8 +110,11 @@ func (s *Store) sessionDialect() db.QueryDialect {
 		return d
 	}
 	d = d.WithMachinePredicate(hostedMachinePredicate)
+	d = d.WithRootExclusion(func(child string) string {
+		return "(" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawCallParentEdgesSQL + ") pe WHERE pe.child_id=" + child + ".id))"
+	})
 	return d.WithParentRelation(func(child, parent string) string {
-		return "((" + child + ".provenance_kind='legacy' AND " + child + ".parent_session_id=" + parent + ".id) OR (" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 " + hostedLinkFromSQL + " AND e.kind='parent' AND owner.session_id=" + child + ".id AND target.session_id=" + parent + ".id)))"
+		return "((" + child + ".provenance_kind='legacy' AND " + child + ".parent_session_id=" + parent + ".id) OR (" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawParentEdgesSQL + ") pe WHERE pe.child_id=" + child + ".id AND pe.parent_id=" + parent + ".id)))"
 	})
 }
 
@@ -104,8 +122,7 @@ func (s *Store) sessionDialect() db.QueryDialect {
 // recursive lookups. The edge set includes only parents that still materialize.
 func hostedSidebarParentEdgesSQL() string {
 	return `sidebar_parent_edges(child_id,parent_id) AS MATERIALIZED (
-		SELECT own_session.id,target.session_id ` + hostedLinkFromSQL + `
-		  AND e.kind='parent' AND own_session.provenance_kind='raw'
+		` + hostedRawParentEdgesSQL + `
 		UNION
 		SELECT child.id,parent.id
 		FROM sessions child

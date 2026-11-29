@@ -63,27 +63,34 @@ func (h *HostedStore) resolve(ctx context.Context, alias string) (hostedIdentity
 // hostedRefs collects only declared relational fields. Pointers always belong to
 // a result-owned copy; raw JSON, provider IDs and source text never enter here.
 type hostedLink struct {
-	owner, alias string
-	field        *string
-	optional     **string
-	plural       *[]string
+	owner, kind, alias string
+	field              *string
+	relationship       *string
+	optional           **string
+	plural             *[]string
 }
 type hostedRefs struct {
 	fields   []*string
 	links    []hostedLink
+	parents  []hostedLink
 	machines []hostedMachineRef
 }
 
-func (r *hostedRefs) link(owner string, p *string) {
+func (r *hostedRefs) link(owner, kind string, p *string) {
 	if p != nil && *p != "" {
-		r.links = append(r.links, hostedLink{owner: owner, alias: *p, field: p})
+		r.links = append(r.links, hostedLink{owner: owner, kind: kind, alias: *p, field: p})
 	}
 }
 
-func (r *hostedRefs) parent(owner string, p **string, plural *[]string) {
+func (r *hostedRefs) parent(owner, kind string, p **string, plural *[]string) {
 	if *p != nil && **p != "" {
-		r.links = append(r.links, hostedLink{owner: owner, alias: **p, optional: p, plural: plural})
+		r.links = append(r.links, hostedLink{owner: owner, kind: kind, alias: **p, optional: p, plural: plural})
 	}
+}
+
+func (r *hostedRefs) sessionParent(owner string, p **string, plural *[]string, relationship *string) {
+	r.parent(owner, "parent", p, plural)
+	r.parents = append(r.parents, hostedLink{owner: owner, optional: p, plural: plural, relationship: relationship})
 }
 
 func (r *hostedRefs) add(p *string) {
@@ -97,6 +104,33 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 		return err
 	}
 	edges := map[string][]string{}
+	parents := map[string][]string{}
+	spawned := map[string]bool{}
+	if len(r.parents) > 0 {
+		owners := make([]string, 0, len(r.parents))
+		for _, p := range r.parents {
+			owners = append(owners, p.owner)
+		}
+		rows, err := h.physical.pg.QueryContext(ctx, `SELECT child_id,parent_id,false FROM (`+hostedRawExplicitParentEdgesSQL+`) pe WHERE child_id=ANY($1) UNION SELECT child_id,parent_id,true FROM (`+hostedRawCallParentEdgesSQL+`) pe WHERE child_id=ANY($1)`, owners)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var child, parent string
+			var call bool
+			if err = rows.Scan(&child, &parent, &call); err != nil {
+				rows.Close()
+				return err
+			}
+			parents[child] = append(parents[child], parent)
+			spawned[child] = spawned[child] || call
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
 	owners := make([]string, 0, len(r.links))
 	for _, l := range r.links {
 		owners = append(owners, l.owner)
@@ -104,18 +138,18 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 	slices.Sort(owners)
 	owners = slices.Compact(owners)
 	if len(owners) > 0 {
-		rows, err := h.physical.pg.QueryContext(ctx, `SELECT DISTINCT owner.session_id,e.target_alias,target.session_id `+hostedLinkFromSQL+` AND owner.session_id=ANY($1)`, owners)
+		rows, err := h.physical.pg.QueryContext(ctx, `SELECT DISTINCT owner.session_id,e.kind,e.target_alias,target.session_id `+hostedLinkFromSQL+` AND owner.session_id=ANY($1)`, owners)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var owner, alias, target string
-			if err = rows.Scan(&owner, &alias, &target); err != nil {
+			var owner, kind, alias, target string
+			if err = rows.Scan(&owner, &kind, &alias, &target); err != nil {
 				rows.Close()
 				return err
 			}
-			key := owner + "\x00" + alias
+			key := owner + "\x00" + kind + "\x00" + alias
 			edges[key] = append(edges[key], target)
 		}
 		err = rows.Err()
@@ -130,7 +164,11 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 	}
 	for _, l := range r.links {
 		ids = append(ids, l.owner, l.alias)
-		ids = append(ids, edges[l.owner+"\x00"+l.alias]...)
+		ids = append(ids, edges[l.owner+"\x00"+l.kind+"\x00"+l.alias]...)
+	}
+	for _, p := range r.parents {
+		ids = append(ids, p.owner)
+		ids = append(ids, parents[p.owner]...)
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -168,7 +206,7 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 		*p = mapped[*p]
 	}
 	for _, l := range r.links {
-		targets := edges[l.owner+"\x00"+l.alias]
+		targets := edges[l.owner+"\x00"+l.kind+"\x00"+l.alias]
 		if kinds[l.owner] == "legacy" {
 			targets = []string{l.alias}
 		}
@@ -203,13 +241,36 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 			}
 		}
 	}
+	for _, p := range r.parents {
+		if kinds[p.owner] != "raw" {
+			continue
+		}
+		var variants []string
+		for _, id := range parents[p.owner] {
+			if mapped[id] != "" {
+				variants = append(variants, mapped[id])
+			}
+		}
+		slices.Sort(variants)
+		variants = slices.Compact(variants)
+		*p.optional = nil
+		*p.plural = nil
+		if spawned[p.owner] {
+			*p.relationship = "subagent"
+		}
+		if len(variants) == 1 {
+			*p.optional = &variants[0]
+		} else if len(variants) > 1 {
+			*p.plural = variants
+		}
+	}
 	return nil
 }
 
 func (r *hostedRefs) session(s *db.Session) {
 	r.sourceMachines(s.ID, &s.SourceMachines)
 	r.add(&s.ID)
-	r.parent(s.ID, &s.ParentSessionID, &s.ParentSessionIDs)
+	r.sessionParent(s.ID, &s.ParentSessionID, &s.ParentSessionIDs, &s.RelationshipType)
 	s.ParserParentSessionID = nil
 }
 
@@ -222,10 +283,10 @@ func (r *hostedRefs) messages(msgs []db.Message) []db.Message {
 		for j := range m.ToolCalls {
 			c := &m.ToolCalls[j]
 			r.add(&c.SessionID)
-			r.link(m.SessionID, &c.SubagentSessionID)
+			r.link(m.SessionID, "call", &c.SubagentSessionID)
 			c.ResultEvents = slices.Clone(c.ResultEvents)
 			for k := range c.ResultEvents {
-				r.link(m.SessionID, &c.ResultEvents[k].SubagentSessionID)
+				r.link(m.SessionID, "event", &c.ResultEvents[k].SubagentSessionID)
 			}
 		}
 	}

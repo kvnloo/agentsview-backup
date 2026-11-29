@@ -514,6 +514,13 @@ func IcodemateCLIProjectSessionFiles(projectsDir string) []DiscoveredFile {
 	return projectJSONLSessionFiles(projectsDir, AgentIcodemate, icodemateCLIS3Scanner, nil)
 }
 
+// CodeBuddyCBCProjectSessionFiles enumerates a CodeBuddy CLI / IDE 5.x
+// projects root in the same Claude-layout terms as ClaudeProjectSessionFiles,
+// labeling every discovered transcript with AgentCodeBuddy.
+func CodeBuddyCBCProjectSessionFiles(projectsDir string) []DiscoveredFile {
+	return projectJSONLSessionFiles(projectsDir, AgentCodeBuddy, nil, nil)
+}
+
 // ProjectJSONLSessionCandidates finds only the requested Claude-layout filename
 // stems. Root transcripts need one exact probe per project and ID; subagents
 // still require traversal because workflow directories do not encode their ID.
@@ -540,6 +547,9 @@ func projectJSONLSessionFiles(
 	wanted map[string]struct{},
 ) []DiscoveredFile {
 	if strings.HasPrefix(projectsDir, "s3://") {
+		if scanner == nil {
+			return nil
+		}
 		return s3PrefixScan(projectsDir, scanner())
 	}
 	entries, err := os.ReadDir(projectsDir)

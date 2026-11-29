@@ -289,7 +289,9 @@ func TestPGPushEnsuresPricingAfterLocalSync(t *testing.T) {
 	t.Cleanup(engine.Close)
 	srv := New(f.srv.cfg, f.db, engine, WithReplicas(stubReplica{
 		newPusher: func() (storage.Pusher, error) {
-			return nil, errors.New("connect failed")
+			return archiveSnapshotPusher{read: func(context.Context) error {
+				return errors.New("copy failed")
+			}}, nil
 		},
 	}))
 	srv.ensurePricing = func(_ context.Context, got *db.DB) error {
@@ -322,7 +324,7 @@ func TestPGPushEnsuresPricingAfterLocalSync(t *testing.T) {
 	assert.Equal(t, money.MustParseDollars("8"), rate.OutputPerMTok)
 }
 
-func TestPGPushPreflightRejectsUnreachableTargetBeforeDiscoveryAndSync(t *testing.T) {
+func TestPGPushUnreachableTargetFailsBeforeDiscoveryAndSync(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		full   bool
@@ -936,7 +938,9 @@ func TestPGPushFullRoutesResyncThroughWorkerRunner(t *testing.T) {
 	srv := New(f.srv.cfg, f.db, nil,
 		WithReplicas(stubReplica{
 			newPusher: func() (storage.Pusher, error) {
-				return nil, errors.New("connect failed")
+				return archiveSnapshotPusher{read: func(context.Context) error {
+					return errors.New("copy failed")
+				}}, nil
 			},
 		}),
 		WithLocalResyncRunner(func(
@@ -961,7 +965,7 @@ func TestPGPushFullRoutesResyncThroughWorkerRunner(t *testing.T) {
 		})
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code,
-		"the push itself fails after connect; body: %s",
+		"the copy fails after the resync; body: %s",
 		w.Body.String())
 	assert.Equal(t, 1, runnerCalls,
 		"a full push must run the worker-backed resync pass")
@@ -1112,17 +1116,7 @@ func TestRunPushStreamReportsWhetherThePushStarted(t *testing.T) {
 // stubReplica is a PostgreSQL replica whose pusher the test supplies.
 type stubReplica struct {
 	postgres.Backend
-	checkReachable func() error
-	newPusher      func() (storage.Pusher, error)
-}
-
-func (r stubReplica) CheckReachable(
-	context.Context, storage.ReplicaTarget,
-) error {
-	if r.checkReachable != nil {
-		return r.checkReachable()
-	}
-	return nil
+	newPusher func() (storage.Pusher, error)
 }
 
 func (r stubReplica) NewPusher(

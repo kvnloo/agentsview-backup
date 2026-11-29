@@ -155,17 +155,33 @@ func TestLocalArchiveWriteBackendPGPushStopsAfterCanceledLocalSync(t *testing.T)
 		})
 }
 
-type reachableTestReplica struct {
-	storage.Replica
+// connectedPGReplica is a PostgreSQL replica that connects without a server.
+// onPush, when set, runs as the copy starts.
+type connectedPGReplica struct {
+	pgReplica
+	onPush func()
 }
 
-func (reachableTestReplica) CheckReachable(
-	context.Context, storage.ReplicaTarget,
-) error {
-	return nil
+func (r connectedPGReplica) NewPusher(
+	context.Context, storage.ReplicaTarget, *db.DB, storage.PusherOptions,
+) (storage.Pusher, error) {
+	return pushFuncTarget(r.onPush), nil
 }
 
-func TestLocalPGPushEnsuresPricingBeforeConnecting(t *testing.T) {
+type pushFuncTarget func()
+
+func (pushFuncTarget) EnsureSchema(context.Context) error { return nil }
+func (f pushFuncTarget) PushWithOptions(
+	context.Context, storage.PushOptions, func(storage.PushProgress),
+) (storage.PushResult, error) {
+	if f != nil {
+		f()
+	}
+	return storage.PushResult{}, nil
+}
+func (pushFuncTarget) Close() error { return nil }
+
+func TestLocalPGPushEnsuresPricingBeforeCopy(t *testing.T) {
 	backend := testLocalArchiveWriteBackend(t)
 	backend.ensurePricing = func(_ context.Context, database *db.DB) error {
 		require.NoError(t, database.UpsertModelPricing([]db.ModelPricing{{
@@ -176,20 +192,24 @@ func TestLocalPGPushEnsuresPricingBeforeConnecting(t *testing.T) {
 		return nil
 	}
 
+	copied := false
 	_, err := backend.ReplicaPush(
-		t.Context(), reachableTestReplica{pgReplica{}},
+		t.Context(), connectedPGReplica{onPush: func() {
+			copied = true
+			rate, err := backend.database.GetModelPricing("new-model")
+			require.NoError(t, err)
+			require.NotNil(t, rate, "pricing must refresh before the copy")
+			assert.Equal(t, money.MustParseDollars("8"), rate.OutputPerMTok)
+		}},
 		storage.ConfiguredReplica{Target: storage.ReplicaTarget{URL: unreachablePGURL}},
 		ReplicaPushConfig{}, nil, nil,
 	)
 
-	require.Error(t, err)
-	rate, err := backend.database.GetModelPricing("new-model")
 	require.NoError(t, err)
-	require.NotNil(t, rate)
-	assert.Equal(t, money.MustParseDollars("8"), rate.OutputPerMTok)
+	assert.True(t, copied)
 }
 
-func TestLocalPGPushPreflightStopsBeforeLocalSync(t *testing.T) {
+func TestLocalPGPushUnreachableTargetStopsBeforeLocalSync(t *testing.T) {
 	backend := testLocalArchiveWriteBackend(t)
 	syncCalls := 0
 	original := coordinateLocalSyncRunner
@@ -217,8 +237,9 @@ func TestLocalPGPushPreflightStopsBeforeLocalSync(t *testing.T) {
 	_, err := backend.ReplicaPush(
 		t.Context(), pgReplica{},
 		storage.ConfiguredReplica{Target: storage.ReplicaTarget{
-			URL:    unreachablePGURL,
-			Schema: "agentsview",
+			URL:         unreachablePGURL,
+			Schema:      "agentsview",
+			MachineName: "test",
 		}},
 		ReplicaPushConfig{}, nil, nil,
 	)
@@ -226,7 +247,7 @@ func TestLocalPGPushPreflightStopsBeforeLocalSync(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "pg ping")
 	_, notStarted := errors.AsType[storage.PushNotStartedError](err)
-	assert.True(t, notStarted, "unreachable preflight must report push not started")
+	assert.True(t, notStarted, "a failed connect must report push not started")
 	assert.Zero(t, syncCalls, "unreachable target must fail before local discovery/sync")
 	assert.Zero(t, pricingCalls, "unreachable target must fail before pricing refresh")
 }
@@ -270,9 +291,11 @@ func TestLocalArchiveWriteBackendPGPushRejectsDeferredProcessing(t *testing.T) {
 	t.Cleanup(func() { coordinateLocalSyncRunner = original })
 
 	var err error
-	out := captureStdout(t, func() {
+	captureStdout(t, func() {
 		_, err = backend.ReplicaPush(
-			t.Context(), reachableTestReplica{pgReplica{}},
+			t.Context(), connectedPGReplica{onPush: func() {
+				t.Error("a deferred archive must not reach an authoritative push")
+			}},
 			storage.ConfiguredReplica{Target: storage.ReplicaTarget{URL: unreachablePGURL}},
 			ReplicaPushConfig{}, nil, nil,
 		)
@@ -280,7 +303,6 @@ func TestLocalArchiveWriteBackendPGPushRejectsDeferredProcessing(t *testing.T) {
 
 	require.Error(t, err)
 	require.ErrorContains(t, err, "local sync processing incomplete")
-	assert.NotContains(t, out, "Connecting to PostgreSQL")
 }
 
 // A rebuild can install while a fork stays deferred. An offline attachment
@@ -304,16 +326,17 @@ func TestLocalArchiveWriteBackendPGPushRejectsDeferredRebuildWithOfflineAttachme
 	t.Cleanup(func() { coordinateLocalSyncRunner = original })
 
 	var err error
-	out := captureStdout(t, func() {
+	captureStdout(t, func() {
 		_, err = backend.ReplicaPush(
-			t.Context(), reachableTestReplica{pgReplica{}},
+			t.Context(), connectedPGReplica{onPush: func() {
+				t.Error("a deferred archive must not reach an authoritative push")
+			}},
 			storage.ConfiguredReplica{Target: storage.ReplicaTarget{URL: unreachablePGURL}},
 			ReplicaPushConfig{}, nil, nil,
 		)
 	})
 
 	require.Error(t, err)
-	assert.NotContains(t, out, "Connecting to PostgreSQL")
 }
 
 func TestRunPGWatchStartupSyncFallsBackAfterAbortedResync(t *testing.T) {

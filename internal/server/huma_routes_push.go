@@ -695,9 +695,6 @@ func (s *Server) humaReplicaPush(
 			pushCtx := db.WithWriterWaitNotice(ctx, func() {
 				reportPhase(storage.PushPhaseWaitingForSync)
 			})
-			if err := storage.CheckReachable(pushCtx, replica, target); err != nil {
-				return storage.PushResult{}, storage.PushNotStartedError{Err: err}
-			}
 			session := &archivepush.ReplicaSession{
 				Connect: func(c context.Context) (storage.Pusher, error) {
 					return replica.NewPusher(c, target, local, storage.PusherOptions{
@@ -721,6 +718,12 @@ func (s *Server) humaReplicaPush(
 				return nil
 			}
 			defer session.Close()
+			// Connect before the local sync so an unreachable replica fails
+			// before discovery and the file scan. The push reuses this
+			// connection.
+			if err := session.Open(pushCtx); err != nil {
+				return storage.PushResult{}, storage.PushNotStartedError{Err: err}
+			}
 			var result storage.PushResult
 			err := s.syncThenRunForPush(pushCtx, engine, local, pushSyncScope{
 				full: body.Full, noSourceSync: body.NoSourceSync,

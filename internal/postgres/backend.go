@@ -86,45 +86,17 @@ func ReplicaTarget(pg config.PGConfig) storage.ReplicaTarget {
 // negotiated by sslmode at connect time, not rejected up front.
 func (Backend) ValidateTarget(storage.ReplicaTarget) error { return nil }
 
-var _ storage.ReachableChecker = Backend{}
-
-// CheckReachable verifies PostgreSQL connectivity and push eligibility before
-// running expensive local source discovery or archive sync scans.
-func (Backend) CheckReachable(
-	ctx context.Context, target storage.ReplicaTarget,
-) error {
-	if err := rejectPushBatchSize(target); err != nil {
-		return err
-	}
-	pg, err := Open(ctx, target.URL, target.Schema, target.AllowInsecure)
-	if err != nil {
-		return err
-	}
-	if err := RejectHostedPush(ctx, pg); err != nil {
-		_ = pg.Close()
-		return err
-	}
-	return pg.Close()
-}
-
-// rejectPushBatchSize refuses a push batch size. The PostgreSQL push has a
-// fixed batch size, so a requested one would be silently ignored.
-func rejectPushBatchSize(target storage.ReplicaTarget) error {
-	if target.PushBatchSize != 0 {
-		return fmt.Errorf(
-			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
-			target.PushBatchSize,
-		)
-	}
-	return nil
-}
-
 func (Backend) NewPusher(
 	ctx context.Context, target storage.ReplicaTarget, local *db.DB,
 	opts storage.PusherOptions,
 ) (storage.Pusher, error) {
-	if err := rejectPushBatchSize(target); err != nil {
-		return nil, err
+	// The PostgreSQL push has a fixed batch size, so a requested one would
+	// be silently ignored.
+	if target.PushBatchSize != 0 {
+		return nil, fmt.Errorf(
+			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
+			target.PushBatchSize,
+		)
 	}
 	s, err := New(
 		ctx, target.URL, target.Schema, local,

@@ -25,6 +25,143 @@ func linkChildOutcome() rawderive.ParsedManifest {
 	return p
 }
 
+func TestHostedLaunchedRunRelationships(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"same_provider", "cross_provider", "reverse_provider", "ambiguous", "other_device"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newProjectionFixture(t)
+			launcherProvider, launcherID := parser.AgentCodex, "codex:portable"
+			if mode == "reverse_provider" {
+				launcherProvider, launcherID = parser.AgentClaude, "claude:portable"
+			}
+			launcher, _ := f.acceptScoped(t, "device-a", "launcher", "", launcherProvider, "root-a", "launcher.jsonl")
+			launch := projectionOutcome("launcher")
+			launch.Outcome.Results[0].Result.Session.ID = launcherID
+			launch.Outcome.Results[0].Result.Session.Agent = launcherProvider
+			call := &launch.Outcome.Results[0].Result.Messages[1].ToolCalls[0]
+			call.SubagentSessionID = "claude:worker"
+			launch.Outcome.Results[0].Result.Messages[1].HasToolUse = true
+			provider := parser.AgentClaude
+			if mode == "same_provider" || mode == "reverse_provider" {
+				provider = parser.AgentCodex
+				call.SubagentSessionID = "codex:worker"
+			}
+			require.NoError(t, f.sink.Project(t.Context(), f.lease(t, launcher), launcher, launch))
+			device := "device-a"
+			if mode == "other_device" {
+				device = "device-b"
+			}
+			addWorker := func(capture, content string) {
+				worker, _ := f.acceptScoped(t, device, capture, "", provider, "root-b", capture+".jsonl")
+				outcome := projectionOutcome(content)
+				s := &outcome.Outcome.Results[0].Result.Session
+				s.ID, s.SourceSessionID, s.Agent = call.SubagentSessionID, "worker", provider
+				require.NoError(t, f.sink.Project(t.Context(), f.lease(t, worker), worker, outcome))
+			}
+			addWorker("worker", "worker")
+			if mode == "ambiguous" {
+				addWorker("worker-copy", "different worker")
+			}
+			h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+			require.NoError(t, err)
+			children, err := h.GetChildSessions(t.Context(), launcherID)
+			require.NoError(t, err)
+			messages, err := h.GetAllMessages(t.Context(), launcherID)
+			require.NoError(t, err)
+			require.Len(t, messages, 2)
+			require.Len(t, messages[1].ToolCalls, 1)
+			if mode == "ambiguous" || mode == "other_device" {
+				assert.Empty(t, children)
+				assert.Empty(t, messages[1].ToolCalls[0].SubagentSessionID)
+				return
+			}
+			assert.Equal(t, call.SubagentSessionID, messages[1].ToolCalls[0].SubagentSessionID)
+			require.Len(t, children, 1)
+			assert.Equal(t, call.SubagentSessionID, children[0].ID)
+			assert.Equal(t, "subagent", children[0].RelationshipType)
+			worker, err := h.GetSessionFull(t.Context(), call.SubagentSessionID)
+			require.NoError(t, err)
+			require.NotNil(t, worker.ParentSessionID)
+			assert.Equal(t, launcherID, *worker.ParentSessionID)
+			assert.Equal(t, "subagent", worker.RelationshipType)
+			page, err := h.ListSessions(t.Context(), db.SessionFilter{})
+			require.NoError(t, err)
+			require.Len(t, page.Sessions, 1)
+			assert.Equal(t, launcherID, page.Sessions[0].ID)
+			marker, err := h.GetSessionTreeMarker(t.Context(), launcherID)
+			require.NoError(t, err)
+			for _, limit := range []int{0, 10} {
+				sidebar, err := h.GetSidebarSessionIndex(t.Context(), db.SessionFilter{Limit: limit})
+				require.NoError(t, err)
+				assert.Equal(t, 1, sidebar.Total)
+				require.Len(t, sidebar.Sessions, 2)
+				for _, row := range sidebar.Sessions {
+					if row.ID == call.SubagentSessionID {
+						require.NotNil(t, row.ParentSessionID)
+						assert.Equal(t, launcherID, *row.ParentSessionID)
+						assert.Equal(t, "subagent", row.RelationshipType)
+					}
+				}
+			}
+			require.NoError(t, f.sink.SetCuration(t.Context(), call.SubagentSessionID, "trashed", true))
+			_, err = f.sink.ExcludeTrashedSession(t.Context(), call.SubagentSessionID)
+			require.NoError(t, err)
+			after, err := h.GetSessionTreeMarker(t.Context(), launcherID)
+			require.NoError(t, err)
+			assert.NotEqual(t, marker.Marker, after.Marker)
+		})
+	}
+}
+
+func TestHostedMissingParentRemainsAnOrphan(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentCodex, "root-a", "child.jsonl")
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, linkChildOutcome()))
+	h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+	require.NoError(t, err)
+	for _, include := range []bool{false, true} {
+		page, err := h.ListSessions(t.Context(), db.SessionFilter{IncludeChildren: true, IncludeOrphans: include})
+		require.NoError(t, err)
+		if include {
+			require.Len(t, page.Sessions, 1)
+			assert.Equal(t, "codex:child", page.Sessions[0].ID)
+		} else {
+			assert.Empty(t, page.Sessions)
+		}
+	}
+}
+
+func TestHostedCallToExplicitParentDoesNotReverseRelation(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentCodex, "root-a", "child.jsonl")
+	outcome := linkChildOutcome()
+	outcome.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:portable"
+	outcome.Outcome.Results[0].Result.Messages[1].HasToolUse = true
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, outcome))
+	parent, _ := f.acceptScoped(t, "device-a", "parent", "", parser.AgentCodex, "root-a", "parent.jsonl")
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, projectionOutcome("parent")))
+	h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+	require.NoError(t, err)
+	got, err := h.GetSessionFull(t.Context(), "codex:child")
+	require.NoError(t, err)
+	require.NotNil(t, got.ParentSessionID)
+	assert.Equal(t, "codex:portable", *got.ParentSessionID)
+	messages, err := h.GetAllMessages(t.Context(), "codex:child")
+	require.NoError(t, err)
+	assert.Empty(t, messages[1].ToolCalls[0].SubagentSessionID)
+	children, err := h.GetChildSessions(t.Context(), "codex:child")
+	require.NoError(t, err)
+	assert.Empty(t, children)
+	for _, limit := range []int{0, 10} {
+		sidebar, err := h.GetSidebarSessionIndex(t.Context(), db.SessionFilter{Limit: limit})
+		require.NoError(t, err)
+		assert.Equal(t, 1, sidebar.Total)
+		assert.Len(t, sidebar.Sessions, 2)
+	}
+}
+
 // The fallback is bounded to the immutable capture scope, and counts content
 // cohorts rather than duplicate proofs. Public reads must not choose a variant.
 func TestHostedCrossSourceRelationshipScope(t *testing.T) {
@@ -255,7 +392,7 @@ func TestHostedCrossSourceTargetLifecycleAndReadRevision(t *testing.T) {
 	own, _ := f.acceptScoped(t, "device-a", "owner", "", parser.AgentCodex, "root-a", "child.jsonl")
 	child := linkChildOutcome()
 	child.Outcome.Results[0].Result.Messages[1].HasToolUse = true
-	child.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:portable"
+	child.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:timed"
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, own), own, child))
 	h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
 	require.NoError(t, err)
@@ -266,7 +403,11 @@ func TestHostedCrossSourceTargetLifecycleAndReadRevision(t *testing.T) {
 		target, accepted := f.acceptScoped(t, "device-a", capture, receipt, parser.AgentCodex, "root-a", "parent.jsonl")
 		receipt = accepted.Receipt
 		result := projectionOutcome("parent")
-		result.Outcome.Results[0].Result.Session.EndedAt = result.Outcome.Results[0].Result.Session.StartedAt.Add(time.Duration(seconds) * time.Second)
+		timed := projectionOutcome("timed")
+		timed.Outcome.Results[0].Result.Session.ID = "codex:timed"
+		timed.Outcome.Results[0].Result.Session.SourceSessionID = "timed"
+		timed.Outcome.Results[0].Result.Session.EndedAt = timed.Outcome.Results[0].Result.Session.StartedAt.Add(time.Duration(seconds) * time.Second)
+		result.Outcome.Results = append(result.Outcome.Results, timed.Outcome.Results...)
 		if seconds == 0 {
 			result.Outcome.Results = nil
 		}
@@ -296,7 +437,7 @@ func TestHostedCrossSourceTargetLifecycleAndReadRevision(t *testing.T) {
 		require.Len(t, messages[1].ToolCalls, 1)
 		expected := ""
 		if present {
-			expected = "codex:portable"
+			expected = "codex:timed"
 		}
 		assert.Equal(t, expected, messages[1].ToolCalls[0].SubagentSessionID)
 		timing, err := h.GetSessionTiming(t.Context(), "codex:child")
@@ -316,7 +457,7 @@ func TestHostedCrossSourceTargetLifecycleAndReadRevision(t *testing.T) {
 		assert.Equal(t, 1, sidebar.Total)
 		count := 1
 		if present {
-			count = 2
+			count = 3
 		}
 		require.Len(t, sidebar.Sessions, count)
 		var ownerSession, ownerManifest string

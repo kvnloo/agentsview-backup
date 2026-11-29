@@ -84,6 +84,7 @@ type QueryDialect struct {
 	// orphanPredicate renders the "parent row is missing" test used by
 	// BuildCanonicalRootWhere. Nil uses the configured parent relation.
 	orphanPredicate func(sessionAlias, parentAlias string) string
+	rootExclusion   func(sessionAlias string) string
 }
 
 // Position renders substring position syntax and panics for unsupported dialects.
@@ -687,6 +688,12 @@ func (d QueryDialect) WithOrphanPredicate(predicate func(string, string) string)
 	return d
 }
 
+// WithRootExclusion excludes sessions with a derived parent from root queries.
+func (d QueryDialect) WithRootExclusion(predicate func(string) string) QueryDialect {
+	d.rootExclusion = predicate
+	return d
+}
+
 // WithMachinePredicate overrides machine membership without multiplying session
 // rows. Ordinary archives and replicas compare the scalar machine column.
 func (d QueryDialect) WithMachinePredicate(predicate func(string, string, []string) string) QueryDialect {
@@ -719,12 +726,15 @@ func (d QueryDialect) ParentRelation(child, parent string) string {
 
 func BuildCanonicalRootWhere(dialect QueryDialect, sessionAlias string, includeOrphans bool) string {
 	base := `(NOT (` + CanonicalChildRelationshipPredicate(dialect, sessionAlias) + `) OR COALESCE(` + sessionAlias + `.parent_session_id, '') = '')`
-	if !includeOrphans {
-		return base
+	if includeOrphans {
+		base = `(` + base + ` OR (` +
+			CanonicalChildRelationshipPredicate(dialect, sessionAlias) + ` AND ` +
+			dialect.orphanPredicateSQL(sessionAlias, "parent") + `))`
 	}
-	return `(` + base + ` OR (` +
-		CanonicalChildRelationshipPredicate(dialect, sessionAlias) + ` AND ` +
-		dialect.orphanPredicateSQL(sessionAlias, "parent") + `))`
+	if dialect.rootExclusion != nil {
+		base = `(` + base + ` AND NOT (` + dialect.rootExclusion(sessionAlias) + `))`
+	}
+	return base
 }
 
 func buildSessionFilterWithBuilder(
@@ -772,6 +782,13 @@ func buildSessionFilterWithBuilder(
 	if !f.IncludeChildren && !f.HasAnnotationFilter() {
 		basePreds = append(basePreds,
 			q("relationship_type")+" NOT IN ("+b.dialect.SidebarChildRelationshipsSQL()+")")
+		if b.dialect.rootExclusion != nil {
+			alias := qualifier
+			if alias == "" {
+				alias = "sessions"
+			}
+			basePreds = append(basePreds, "NOT ("+b.dialect.rootExclusion(alias)+")")
+		}
 	}
 
 	if !f.IncludeChildren {

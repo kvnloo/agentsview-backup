@@ -314,13 +314,15 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 	child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentCodex, "root-a", "child.jsonl")
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, linkChildOutcome()))
 	parent, _ := f.acceptScoped(t, "device-a", "parent", "", parser.AgentCodex, "root-a", "parent.jsonl")
-	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, projectionOutcome("parent")))
+	parentOutcome := projectionOutcome("parent")
+	parentOutcome.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:child"
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, parentOutcome))
 	identity, err := f.sink.Resolve(t.Context(), "codex:child")
 	require.NoError(t, err)
 	for _, size := range []int{32, 8192} {
 		seedRawUnrelatedProof(t, f, rawSourceID(child), identity.SessionID, size)
 		_, err = f.runtime.ExecContext(t.Context(), `INSERT INTO raw_session_public_aliases(alias_id,group_id) SELECT base_alias,group_id FROM raw_session_groups WHERE group_id LIKE 'filler-group-%' ON CONFLICT DO NOTHING;
- INSERT INTO raw_session_links(branch_id,kind,ordinal,call_index,event_index,target_alias) SELECT branch_id,'parent',-1,-1,-1,'filler-alias-'||substr(branch_id,15) FROM raw_session_branches WHERE branch_id LIKE 'filler-branch-%' ON CONFLICT DO NOTHING`)
+ INSERT INTO raw_session_links(branch_id,kind,ordinal,call_index,event_index,target_alias) SELECT branch_id,kind,-1,-1,-1,'filler-alias-'||substr(branch_id,15) FROM raw_session_branches CROSS JOIN (VALUES ('parent'),('call')) k(kind) WHERE branch_id LIKE 'filler-branch-%' ON CONFLICT DO NOTHING`)
 		require.NoError(t, err)
 		_, err = f.admin.ExecContext(t.Context(), `ANALYZE sessions; ANALYZE raw_session_links; ANALYZE raw_session_branches; ANALYZE raw_source_projections; ANALYZE raw_session_public_aliases`)
 		require.NoError(t, err)
@@ -350,6 +352,11 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 				visit(plan)
 				assert.True(t, indexedAlias, "alias must constrain candidate search")
 				t.Logf("size=%d %s shared buffers=%.0f", size, mode, buffers)
+				parentPlan := rawLookupPlan(t, f.runtime, mode, strings.ReplaceAll(hostedParentLookupSQL, "$1", "ARRAY[$1]"), identity.SessionID, size == 32)
+				assert.Equal(t, float64(2), parentPlan["Actual Rows"])
+				parentBuffers := parentPlan["Shared Hit Blocks"].(float64) + parentPlan["Shared Read Blocks"].(float64)
+				assert.Less(t, parentBuffers, float64(500), "parent lookup touches unrelated pages: %v", parentPlan)
+				t.Logf("size=%d %s parent shared buffers=%.0f", size, mode, parentBuffers)
 			})
 		}
 	}

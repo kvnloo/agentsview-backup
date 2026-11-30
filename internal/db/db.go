@@ -723,7 +723,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // names and trim the replayed prefix. Re-parse Claude sources in place;
 // source and session identities are unchanged.)
 // (195: derive push links from retained tool calls.)
-const dataVersion = 195
+// (196: prevent older binaries from writing archives with pushed sessions.)
+const dataVersion = SessionPushDataVersion
 
 const archiveOnlyVersionBase = 1 << 20
 
@@ -2290,6 +2291,7 @@ var readOnlyRequiredTables = []string{
 	"session_project_assignments",
 	"session_labels",
 	"session_external_parents",
+	"session_push_receipts",
 	"archive_metadata",
 	"background_migrations",
 	"project_identity_observations",

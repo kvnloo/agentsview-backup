@@ -84,6 +84,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	193:                         {parser.AgentMusePersonal},
 	194:                         {parser.AgentClaude},
 	195:                         {},
+	SessionPushDataVersion:      {}, // Older binaries cannot preserve pushed receipts; nothing to reparse.
 }
 
 // firstScopedDataVersion is the oldest version that may be declared. Released

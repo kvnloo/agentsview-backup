@@ -1,7 +1,7 @@
 {
-  "version": 196,
+  "version": 197,
   "bump": true,
-  "digest": "1073e3280150f99e1a676da40ee840b9a8cbe50227a807c206c4dda00b902396",
+  "digest": "1404582679391547151edef38a3ac17d6c338895ef371e06488a201b519b5dd4",
   "providers": {
     "aider": {
       "myrepo/.aider.chat.history.md": "bd3361561a4547452dddf33ac27898f2b60e8c305f2ef07ed13ec520f1f51244"
@@ -43,6 +43,7 @@
       "project/usage_peer_conversation.jsonl": "042c5bd106d57edd53544bee56fde9c7edc6d4c4cec905a8595a04c5f84be80f",
       "project/usage_probe.jsonl": "579cfd986159667a5a6cec957bf0fd8339598b47cfbff08a6ee1542986c4b78e",
       "project/valid_session.jsonl": "69aa290420349073d1c64e57d869d450defc712d272aa58970daedc2ed4d2572",
+      "project/valid_session/subagents/agent-meta.jsonl": "77d7779f3c8575962e34c32264c80cbc3c6765080deb22f1d6cf0a078c5ed9a4",
       "project/websearch.jsonl": "4f2745ec0dafb8d261ad910a24f5af87f79518b1512c2d555ed324494cbc19ee"
     },
     "cline": {

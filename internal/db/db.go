@@ -1447,12 +1447,11 @@ func (db *DB) SetEmptyCatalogPricing(
 	db.pricingConfigGen.Add(1)
 }
 
-// SetReportingMachine names the machine identity that reporting and session
-// exports use for this host. An archive restored on another computer keeps
+// SetReportingMachine names the machine identity that per-machine reporting
+// exports report as this host. An archive restored on another computer keeps
 // the installation identity of the computer it came from, and its history stays
 // attributed there; the new host's own sessions carry the identity named here.
-// Empty uses the archive identity for reporting and leaves folder export without
-// a current host.
+// Empty keeps the installation identity.
 func (db *DB) SetReportingMachine(machine string) {
 	db.reportingMachine = machine
 }
@@ -2122,7 +2121,7 @@ CREATE TABLE IF NOT EXISTS background_migrations (
 );` + projectIdentityRevisionSchemaSQL + projectIdentitySnapshotInvariantSchemaSQL + cursorAccountPollsSchemaSQL + `
 CREATE INDEX IF NOT EXISTS idx_cursor_account_polls_hour ON cursor_account_polls(hour_start);`
 
-const sessionStartCwdMigrationSQL = "ALTER TABLE sessions ADD COLUMN start_cwd TEXT"
+const sessionStartCwdMigrationSQL = "ALTER TABLE sessions ADD COLUMN start_cwd TEXT NOT NULL DEFAULT ''"
 
 var exportIdentityColumnMigrations = []schemaColumnMigration{
 	{"sessions", "start_cwd", sessionStartCwdMigrationSQL},
@@ -2171,7 +2170,7 @@ func exportSchemaUpgradeEligible(
 		return false, fmt.Errorf("checking export schema eligibility: %w", err)
 	}
 	if !tableExists {
-		return target.Table != "sessions", nil
+		return true, nil
 	}
 	for _, migration := range exportIdentityColumnMigrations {
 		if migration.table == target.Table && migration.column == target.Column {

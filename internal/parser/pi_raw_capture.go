@@ -311,216 +311,299 @@ func (p *piProvider) PlanRawCapture(ctx context.Context, source SourceRef) (RawC
 		return RawCapturePlan{}, err
 	}
 	defer directory.Close()
-	plan := RawCapturePlan{ConfiguredRoot: src.Root, CaptureRoot: src.Root, SourceKey: source.Key}
-	seen := map[string]bool{}
-	filePaths, directoryPaths := map[string]string{}, map[string]string{}
-	structuralParentPath := ""
+
+	c := newPiRawCapture(p, src, source.Key, root, directory)
+	// Lineage resolution drives capture: every file it reads is a dependency.
+	// The primary keeps the shared parser's tolerance of oversized records;
+	// parents scan strictly, as local and hosted identity lookups do.
+	header, valid := c.read(ctx, src.Path, scanPiSessionHeader)
+	if valid && gjson.Valid(header) {
+		read := func(path string) (string, bool) {
+			return c.read(ctx, path, scanPiSessionHeaderStrict)
+		}
+		resolvePiLineage(src.Path, header, p.Def.Type, p.Def.IDPrefix, read, p.Config.StoredPathResolver)
+	}
+	if c.err != nil {
+		return RawCapturePlan{}, c.err
+	}
+	if len(c.plan.Entries) == 0 {
+		return RawCapturePlan{}, invalidRawCapturePlan("pi primary is missing")
+	}
+	return c.plan, nil
+}
+
+// piRawCapture accumulates one source's capture plan while lineage
+// resolution reads the primary and its parents. The first entry is the
+// primary; every later one is a dependency.
+type piRawCapture struct {
+	p          *piProvider
+	src        JSONLSource
+	sourceKey  string
+	root       string // canonical (symlink-resolved) configured root
+	directory  *os.Root
+	plan       RawCapturePlan
+	seen       map[string]bool
+	files      []piCapturedFile
+	filePaths  map[string]string
+	dirPaths   map[string]string
+	err        error
+	structural piStructuralParent
+}
+
+type piCapturedFile struct {
+	logical string
+	info    os.FileInfo
+}
+
+// piCaptureCandidate is a file that lineage read, located under the root.
+type piCaptureCandidate struct {
+	logical       string // manifest entry name replay resolves the reference to
+	resolved      string // confined physical file whose bytes are captured
+	alias         string // alternate root spelling the reference used, if any
+	resolvedUnder bool
+	info          os.FileInfo
+}
+
+// piStructuralParent is the parent a delegated run's directory layout implies.
+// Hosted replay derives that relationship from an entry at this name, so only
+// the structural parent's own file may claim it.
+type piStructuralParent struct {
+	path     string
+	logical  string
+	guarded  bool // OMP reads its structural parent first, so it never conflicts
+	conflict bool
+}
+
+func newPiRawCapture(p *piProvider, src JSONLSource, sourceKey, root string, directory *os.Root) *piRawCapture {
+	c := &piRawCapture{
+		p:         p,
+		src:       src,
+		sourceKey: strings.ReplaceAll(sourceKey, `\`, "/"),
+		root:      root,
+		directory: directory,
+		plan:      RawCapturePlan{ConfiguredRoot: src.Root, CaptureRoot: src.Root, SourceKey: sourceKey},
+		seen:      map[string]bool{},
+		filePaths: map[string]string{},
+		dirPaths:  map[string]string{},
+	}
 	switch p.Def.Type {
 	case AgentOMP:
-		structuralParentPath = filepath.Dir(src.Path) + ".jsonl"
+		c.structural.path = filepath.Dir(src.Path) + ".jsonl"
 	case AgentPi, AgentOMO:
 		if isPiSubagentPath(src.Path) {
-			structuralParentPath = piSubagentParentPath(src.Path)
+			c.structural.path = piSubagentParentPath(src.Path)
 		}
 	default:
 		// Other Pi-family providers do not use a structural parent path.
 	}
-	structuralParentLogical := ""
-	if rel, ok := relUnder(src.Root, structuralParentPath); ok {
-		structuralParentLogical = filepath.ToSlash(rel)
+	if rel, ok := relUnder(src.Root, c.structural.path); ok {
+		c.structural.logical = filepath.ToSlash(rel)
 	}
-	type capturedFile struct {
-		path string
-		info os.FileInfo
+	c.structural.guarded = c.structural.logical != "" && p.Def.Type != AgentOMP
+	return c
+}
+
+// read captures the file at path, when it belongs in the plan, and returns its
+// session header. Custody never depends on the scan: the file is planned
+// before its header is read.
+func (c *piRawCapture) read(ctx context.Context, path string, scan func(io.Reader) (string, bool, error)) (string, bool) {
+	if c.err != nil {
+		return "", false
 	}
-	var capturedFiles []capturedFile
-	var readErr error
-	structuralConflict := false
-	// OMP reads its structural parent first and never reaches this conflict.
-	guardsStructuralName := structuralParentLogical != "" && p.Def.Type != AgentOMP
-	// Every file read here is captured before its header is scanned, so custody
-	// never depends on the scan. The primary keeps the shared parser's tolerance
-	// of oversized records. A parent lookup scans like local and hosted
-	// identity lookups, so capture follows the files that replay will probe.
-	readWith := func(path string, scan func(io.Reader) (string, bool, error)) (string, bool) {
-		if readErr != nil {
-			return "", false
-		}
-		if resolver := p.Config.StoredPathResolver; resolver != nil {
-			if local, ok := resolvePiStoredPath(resolver, path); ok {
-				path = local
-			}
-		}
-		// An uncaptured client reference is not permission to probe the worker.
-		if p.Config.PathRewriter != nil {
-			if _, ok := piRawCaptureRootRelativePath(src.Root, root, path); !ok {
-				return "", false
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			readErr = err
-			return "", false
-		}
-		info, err := os.Stat(path)
-		// Hosted replay derives a delegated run from an entry at the structural
-		// parent's name, so only the structural parent's own file may claim it.
-		// Lineage reads an explicit reference first. A reference that spells that
-		// name lexically (through a symlink and "..") but is missing or another
-		// file would let replay invent or misbind the relationship, and capturing
-		// the real parent beside it would let replay rebind the reference to it.
-		// Omit both; hosted falls back to filename identity. Compare the raw
-		// spelling: a read spelled exactly as the structural path is that file,
-		// and a cleaned comparison would collapse "link/.." and miss the collision.
-		// Only the configured spelling counts: a missing file cannot register a
-		// root alias, and an existing one must lie under the configured root.
-		if guardsStructuralName && !structuralConflict && path != structuralParentPath {
-			underRoot := relUnder
-			if err == nil {
-				underRoot = piRootRelative
-			}
-			if rel, ok := underRoot(src.Root, path); ok && filepath.ToSlash(rel) == structuralParentLogical {
-				parentInfo, parentErr := os.Stat(structuralParentPath)
-				structuralConflict = err != nil || parentErr != nil || !os.SameFile(info, parentInfo)
-			}
-		}
-		if os.IsNotExist(err) {
-			return "", false
-		}
-		if err != nil {
-			if pathUnderRoot(src.Root, path) {
-				readErr = err
-			}
-			return "", false
-		}
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			if pathUnderRoot(src.Root, path) {
-				readErr = err
-			}
-			return "", false
-		}
-		// A spelling of the root that differs only by letter case resolves
-		// beneath the canonical root only when the filesystem agrees.
-		if _, ok := piRootRelative(root, resolved); !ok {
-			if caseRel, ok := piRawCaptureCaseRootRelative(root, resolved); ok {
-				resolved = filepath.Join(root, caseRel)
-			}
-		}
-		rel, inConfiguredRoot := piRootRelative(src.Root, path)
-		_, resolvedUnder := piRootRelative(root, resolved)
-		alias := ""
-		if !inConfiguredRoot && resolvedUnder {
-			alias, rel, inConfiguredRoot = piRawCaptureProjectedAlias(root, path, info)
-		}
-		if !inConfiguredRoot {
-			return "", false
-		}
-		logical := filepath.ToSlash(rel)
-		if structuralConflict && logical == structuralParentLogical {
-			return "", false
-		}
-		key := strings.ReplaceAll(source.Key, `\`, "/")
-		// The primary is the longest suffix of its source key under the root, so a
-		// longer matching dependency path means the first entry is not that primary.
-		if len(plan.Entries) > 0 && len(logical) > len(plan.Entries[0].Path) && strings.HasSuffix(key, "/"+logical) {
-			return "", false
-		}
-		if !info.Mode().IsRegular() || !resolvedUnder {
-			if len(plan.Entries) == 0 {
-				readErr = invalidRawCapturePlan("pi primary is outside its configured root or is not a regular file")
-			}
-			return "", false
-		}
-		duplicate := -1
-		if !seen[logical] {
-			for i, captured := range capturedFiles {
-				if rawpath.PlatformKey(captured.path) == rawpath.PlatformKey(logical) &&
-					os.SameFile(captured.info, info) && sameCaseInsensitivePathAlias(root, captured.path, logical) {
-					duplicate = i
-					break
-				}
-			}
-		}
-		// Only a captured dependency can require alternate replay roots. A
-		// file already captured under another spelling is redundant: hosted
-		// replay recovers it from that entry without the alternate root.
-		redundantAlias := seen[logical] || duplicate >= 0
-		needsAlias := len(plan.Entries) > 0 && alias != "" && alias != filepath.Clean(src.Root) &&
-			!redundantAlias && !slices.Contains(plan.RootAliases, alias)
-		// A dependency that cannot be represented beside the entries already
-		// claimed (a distinct file under the same platform key, or a file that
-		// is also a parent directory of another entry, or a path the raw manifest
-		// contract rejects, or an alternate root spelling the manifest cannot
-		// carry) is omitted like any other unmappable dependency. This must
-		// precede alias registration and claim nothing. The primary is validated
-		// downstream.
-		if !seen[logical] && duplicate < 0 {
-			if len(plan.Entries) > 0 && rawpath.Validate(logical, rawpath.DefaultMaxBytes) != nil {
-				return "", false
-			}
-			if needsAlias && rawpath.ValidateRootAlias(alias) != nil {
-				return "", false
-			}
-			if rawpath.ClaimEntry(logical, filePaths, directoryPaths) != nil {
-				return "", false
-			}
-		}
-		if needsAlias {
-			plan.RootAliases = append(plan.RootAliases, alias)
-		}
-		if !seen[logical] {
-			if duplicate >= 0 {
-				// Keep one manifest entry for the physical file. Prefer the
-				// structural spelling so hosted replay can resolve it without
-				// folding case-sensitive client paths.
-				seen[logical] = true
-				if logical == structuralParentLogical && plan.Entries[duplicate].Path != structuralParentLogical {
-					plan.Entries[duplicate].Path = structuralParentLogical
-					capturedFiles[duplicate].path = structuralParentLogical
-				}
-			} else {
-				seen[logical] = true
-				// The manifest name is the lexical path replay resolves a stored
-				// reference to. The bytes are the confined file the lineage lookup
-				// read, so a "link/.." reference captures the file the OS resolved.
-				plan.Entries = append(plan.Entries, RawCaptureEntry{Path: logical, LocalPath: resolved, Appendable: true})
-				capturedFiles = append(capturedFiles, capturedFile{path: logical, info: info})
-			}
-		}
-		// os.Root rejects absolute symlink targets. Open the already validated
-		// target beneath the root, retaining the original logical entry name.
-		resolvedRel, err := filepath.Rel(root, resolved)
-		if err != nil {
-			readErr = err
-			return "", false
-		}
-		file, err := directory.Open(resolvedRel)
-		if err != nil {
-			readErr = err
-			return "", false
-		}
-		defer file.Close()
-		header, valid, err := scan(ctxio.Reader{Context: ctx, Reader: file})
-		// An oversized record ends a strict scan. It is not a capture failure.
-		if err != nil && !errors.Is(err, bufio.ErrTooLong) {
-			readErr = err
-		}
-		return header, valid
+	path, ok := c.localPath(path)
+	if !ok {
+		return "", false
 	}
-	read := piHeaderLookup(func(path string) (string, bool) {
-		return readWith(path, scanPiSessionHeaderStrict)
-	})
-	header, valid := readWith(src.Path, scanPiSessionHeader)
-	if valid && gjson.Valid(header) {
-		resolvePiLineage(src.Path, header, p.Def.Type, p.Def.IDPrefix, read, p.Config.StoredPathResolver)
+	if err := ctx.Err(); err != nil {
+		c.err = err
+		return "", false
 	}
-	if readErr != nil {
-		return RawCapturePlan{}, readErr
+	info, err := os.Stat(path)
+	c.noteStructuralConflict(path, info, err)
+	if os.IsNotExist(err) {
+		return "", false
 	}
-	if len(plan.Entries) == 0 {
-		return RawCapturePlan{}, invalidRawCapturePlan("pi primary is missing")
+	if err != nil {
+		c.failUnderRoot(path, err)
+		return "", false
 	}
-	return plan, nil
+	candidate, ok := c.locate(path, info)
+	if !ok || !c.admit(candidate) {
+		return "", false
+	}
+	return c.scan(ctx, candidate.resolved, scan)
+}
+
+// localPath maps a stored client path to its materialized entry. An uncaptured
+// client reference is not permission to probe the worker.
+func (c *piRawCapture) localPath(path string) (string, bool) {
+	if resolver := c.p.Config.StoredPathResolver; resolver != nil {
+		if local, ok := resolvePiStoredPath(resolver, path); ok {
+			path = local
+		}
+	}
+	if c.p.Config.PathRewriter != nil {
+		if _, ok := piRawCaptureRootRelativePath(c.src.Root, c.root, path); !ok {
+			return "", false
+		}
+	}
+	return path, true
+}
+
+// failUnderRoot fails the capture for an unreadable file inside the root. A
+// file outside it is an omitted dependency, not a capture failure.
+func (c *piRawCapture) failUnderRoot(path string, err error) {
+	if pathUnderRoot(c.src.Root, path) {
+		c.err = err
+	}
+}
+
+// noteStructuralConflict detects a reference that spells the structural
+// parent's name lexically (through a symlink and "..") but is missing or is
+// another file. Replay would invent or misbind the relationship from it, and
+// capturing the real parent beside it would let replay rebind the reference.
+// Both are then omitted and hosted falls back to filename identity. The raw
+// spelling is compared because cleaning would collapse "link/..". Only the
+// configured spelling counts: a missing file cannot register a root alias.
+func (c *piRawCapture) noteStructuralConflict(path string, info os.FileInfo, statErr error) {
+	s := &c.structural
+	if !s.guarded || s.conflict || path == s.path {
+		return
+	}
+	underRoot := relUnder
+	if statErr == nil {
+		underRoot = piRootRelative
+	}
+	rel, ok := underRoot(c.src.Root, path)
+	if !ok || filepath.ToSlash(rel) != s.logical {
+		return
+	}
+	parentInfo, parentErr := os.Stat(s.path)
+	s.conflict = statErr != nil || parentErr != nil || !os.SameFile(info, parentInfo)
+}
+
+// locate names an existing file by the path hosted replay will resolve its
+// reference to. It reports false for a file outside the configured root under
+// every verified spelling.
+func (c *piRawCapture) locate(path string, info os.FileInfo) (piCaptureCandidate, bool) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		c.failUnderRoot(path, err)
+		return piCaptureCandidate{}, false
+	}
+	// A root spelling that differs only by letter case resolves beneath the
+	// canonical root only when the filesystem agrees.
+	if _, ok := piRootRelative(c.root, resolved); !ok {
+		if caseRel, ok := piRawCaptureCaseRootRelative(c.root, resolved); ok {
+			resolved = filepath.Join(c.root, caseRel)
+		}
+	}
+	rel, inRoot := piRootRelative(c.src.Root, path)
+	_, resolvedUnder := piRootRelative(c.root, resolved)
+	alias := ""
+	if !inRoot && resolvedUnder {
+		alias, rel, inRoot = piRawCaptureProjectedAlias(c.root, path, info)
+	}
+	if !inRoot {
+		return piCaptureCandidate{}, false
+	}
+	logical := filepath.ToSlash(rel)
+	if c.structural.conflict && logical == c.structural.logical {
+		return piCaptureCandidate{}, false
+	}
+	return piCaptureCandidate{logical: logical, resolved: resolved, alias: alias, resolvedUnder: resolvedUnder, info: info}, true
+}
+
+// admit adds candidate to the plan and reports whether its header may be read.
+// A dependency the manifest cannot represent is omitted and claims nothing.
+func (c *piRawCapture) admit(candidate piCaptureCandidate) bool {
+	primary := len(c.plan.Entries) == 0
+	// The primary is the longest suffix of its source key under the root, so a
+	// longer matching dependency path means the first entry is not the primary.
+	if !primary && len(candidate.logical) > len(c.plan.Entries[0].Path) && strings.HasSuffix(c.sourceKey, "/"+candidate.logical) {
+		return false
+	}
+	if !candidate.info.Mode().IsRegular() || !candidate.resolvedUnder {
+		if primary {
+			c.err = invalidRawCapturePlan("pi primary is outside its configured root or is not a regular file")
+		}
+		return false
+	}
+	if c.seen[candidate.logical] {
+		return true
+	}
+	duplicate := c.duplicateOf(candidate)
+	// A file already captured under another spelling needs no alternate root:
+	// replay recovers it from that entry.
+	needsAlias := !primary && duplicate < 0 && candidate.alias != "" &&
+		candidate.alias != filepath.Clean(c.src.Root) && !slices.Contains(c.plan.RootAliases, candidate.alias)
+	if duplicate < 0 && !c.claim(candidate, primary, needsAlias) {
+		return false
+	}
+	if needsAlias {
+		c.plan.RootAliases = append(c.plan.RootAliases, candidate.alias)
+	}
+	c.seen[candidate.logical] = true
+	if duplicate >= 0 {
+		// Keep one entry per physical file, preferring the structural spelling
+		// so replay resolves it without folding case-sensitive client paths.
+		if candidate.logical == c.structural.logical && c.plan.Entries[duplicate].Path != c.structural.logical {
+			c.plan.Entries[duplicate].Path = c.structural.logical
+			c.files[duplicate].logical = c.structural.logical
+		}
+		return true
+	}
+	c.plan.Entries = append(c.plan.Entries, RawCaptureEntry{Path: candidate.logical, LocalPath: candidate.resolved, Appendable: true})
+	c.files = append(c.files, piCapturedFile{logical: candidate.logical, info: candidate.info})
+	return true
+}
+
+// duplicateOf returns the index of an entry that is the same physical file
+// under a spelling differing only by letter case, or -1.
+func (c *piRawCapture) duplicateOf(candidate piCaptureCandidate) int {
+	for i, captured := range c.files {
+		if rawpath.PlatformKey(captured.logical) == rawpath.PlatformKey(candidate.logical) &&
+			os.SameFile(captured.info, candidate.info) &&
+			sameCaseInsensitivePathAlias(c.root, captured.logical, candidate.logical) {
+			return i
+		}
+	}
+	return -1
+}
+
+// claim reserves candidate's manifest path. It rejects a dependency whose path
+// or root alias the manifest contract refuses, or that collides with an entry
+// already claimed. The primary's path is validated downstream.
+func (c *piRawCapture) claim(candidate piCaptureCandidate, primary, needsAlias bool) bool {
+	if !primary && rawpath.Validate(candidate.logical, rawpath.DefaultMaxBytes) != nil {
+		return false
+	}
+	if needsAlias && rawpath.ValidateRootAlias(candidate.alias) != nil {
+		return false
+	}
+	return rawpath.ClaimEntry(candidate.logical, c.filePaths, c.dirPaths) == nil
+}
+
+// scan reads the session header of a planned file. os.Root rejects absolute
+// symlink targets, so the already validated target is opened beneath the root.
+func (c *piRawCapture) scan(ctx context.Context, resolved string, scan func(io.Reader) (string, bool, error)) (string, bool) {
+	rel, err := filepath.Rel(c.root, resolved)
+	if err != nil {
+		c.err = err
+		return "", false
+	}
+	file, err := c.directory.Open(rel)
+	if err != nil {
+		c.err = err
+		return "", false
+	}
+	defer file.Close()
+	header, valid, err := scan(ctxio.Reader{Context: ctx, Reader: file})
+	// An oversized record ends a strict scan. It is not a capture failure.
+	if err != nil && !errors.Is(err, bufio.ErrTooLong) {
+		c.err = err
+	}
+	return header, valid
 }
 
 // parentHeaderLookup preserves local parent resolution, while remote imports

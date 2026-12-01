@@ -11,6 +11,9 @@ The latest release is
 
 **Improvements**
 
+- A PostgreSQL push watcher that owns the archive now collects scheduled remote
+  hosts before its first push and on their intervals. Manual hosts remain manual.
+
 - Reporting schema 8 credits Claude Code and Codex replies to the last
   repository their tools touched, and includes touched repositories in the
   project catalog.

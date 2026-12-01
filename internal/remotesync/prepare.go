@@ -1176,10 +1176,7 @@ func (hs RemoteSync) prepareMirror(
 	} else if fullReason == "" && bootstrap {
 		fullReason = FullImportBootstrap
 	}
-	// A pending data-version rebuild, even a provider-scoped one, gets the
-	// full budget.
-	hs.reportImportScope(importIsFull(journal, fullReason, hs.Full) ||
-		journal.RequiredDataVersion != 0)
+	hs.reportImportScope(importIsFull(journal, fullReason, hs.Full))
 	// The reported scope can end the attempt at once; stop before the journal
 	// and mirror writes below, which take no context.
 	if err := ctx.Err(); err != nil {

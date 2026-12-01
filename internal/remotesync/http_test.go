@@ -1656,10 +1656,13 @@ func TestHTTPUnchangedMirrorImportsIntoNewDatabaseGeneration(t *testing.T) {
 	require.NoError(t, replacement.CopySyncStateFrom(t.Context(), database.Path()))
 	require.NoError(t, replacement.CopySessionMetadataFrom(t.Context(), database.Path()))
 	hs.DB = replacement
+	var scopes []bool
+	hs.ImportScope = func(full bool) { scopes = append(scopes, full) }
 
 	second, err := hs.Run(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, FullImportDataRebuild, second.FullReason)
+	assert.Equal(t, []bool{true}, scopes)
 	assert.Equal(t, 1, second.SessionsSynced,
 		"an unchanged mirror must populate a replacement database")
 	messages, err := replacement.GetMessages(
@@ -1683,13 +1686,31 @@ func TestHTTPCompatibilityVersionDoesNotForceFullImport(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, prepared.Close()) })
 	require.NotNil(t, prepared.mirrorImport)
-	assert.Equal(t, []bool{true}, scopes, "a data-version rebuild gets the full budget")
 	if db.ScopedDataVersionProviders(db.ImageTextDataVersion-1, db.CurrentDataVersion()) == nil {
 		t.Skip("a later data version requires a full rebuild")
 	}
+	assert.Equal(t, []bool{false}, scopes, "a scoped data-version import gets the incremental budget")
 	assert.Empty(t, prepared.mirrorImport.fullReason)
 	assert.False(t, prepared.mirrorImport.journal.FullImport)
 	assert.False(t, prepared.mirrorImport.pending.Stats.PruneHostWideScope)
+}
+
+func TestHTTPScopedVersionImportUsesIncrementalBudget(t *testing.T) {
+	remote := newMirrorTestRemote(t)
+	remote.writeSession(t, "session.jsonl", time.Date(2026, 8, 14, 10, 0, 0, 0, time.UTC), "unchanged")
+	database, hs := newMirrorSync(t, remote, t.TempDir())
+	_, err := hs.Run(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, db.ScopedDataVersionProviders(196, db.CurrentDataVersion()))
+	require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 196))
+	var scopes []bool
+	hs.ImportScope = func(full bool) { scopes = append(scopes, full) }
+	prepared, err := hs.Prepare(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, prepared.Close()) })
+	require.NotNil(t, prepared.mirrorImport)
+	assert.Empty(t, prepared.mirrorImport.fullReason)
+	assert.Equal(t, []bool{false}, scopes)
 }
 
 func TestHTTPMirrorJournalFlipFailureRetainsArmedWork(t *testing.T) {

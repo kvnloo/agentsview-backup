@@ -632,7 +632,7 @@ interval = "15m" # optional; zero or omitted means manual sync only
 An archive-owning PostgreSQL push watcher collects positive-interval hosts at
 startup and on their intervals. Its `sync_timeout` bounds an incremental
 attempt and defaults to `"10m"` when omitted or zero. `full_sync_timeout`
-bounds full pulls, including the first pull, pulls after a data-version change,
+bounds full pulls, including the first pull, full data-version rebuilds,
 and a resumed or oversized full import; zero or omitted defaults to `"1h"`. Both
 values must be nonnegative. These timeouts apply to the watcher, not the daemon's
 scheduled syncs.

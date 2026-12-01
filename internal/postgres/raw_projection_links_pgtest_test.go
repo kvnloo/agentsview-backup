@@ -335,6 +335,19 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, parentOutcome))
 	identity, err := f.sink.Resolve(t.Context(), "codex:child")
 	require.NoError(t, err)
+	launched, _ := f.acceptScoped(t, "device-a", "launched", "", parser.AgentCodex, "root-a", "launched.jsonl")
+	launchedOutcome := projectionOutcome("launched")
+	launchedOutcome.Outcome.Results[0].Result.Session.ID = "codex:launched"
+	launchedOutcome.Outcome.Results[0].Result.Session.SourceSessionID = "launched"
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, launched), launched, launchedOutcome))
+	launcher, _ := f.acceptScoped(t, "device-a", "launcher", "", parser.AgentCodex, "root-a", "launcher.jsonl")
+	launcherOutcome := projectionOutcome("launcher")
+	launcherOutcome.Outcome.Results[0].Result.Session.ID = "codex:launcher"
+	launcherOutcome.Outcome.Results[0].Result.Session.SourceSessionID = "launcher"
+	launcherOutcome.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:launched"
+	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, launcher), launcher, launcherOutcome))
+	launchedIdentity, err := f.sink.Resolve(t.Context(), "codex:launched")
+	require.NoError(t, err)
 	for _, size := range []int{32, 8192} {
 		seedRawUnrelatedProof(t, f, rawSourceID(child), identity.SessionID, size)
 		_, err = f.runtime.ExecContext(t.Context(), `INSERT INTO raw_session_public_aliases(alias_id,group_id) SELECT base_alias,group_id FROM raw_session_groups WHERE group_id LIKE 'filler-group-%' ON CONFLICT DO NOTHING;
@@ -373,7 +386,7 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 				parentBuffers := parentPlan["Shared Hit Blocks"].(float64) + parentPlan["Shared Read Blocks"].(float64)
 				assert.Less(t, parentBuffers, float64(500), "parent lookup touches unrelated pages: %v", parentPlan)
 				t.Logf("size=%d %s parent shared buffers=%.0f", size, mode, parentBuffers)
-				searchPlan := rawLookupPlan(t, f.runtime, mode, `SELECT id FROM sessions WHERE id=$1 AND `+hostedSubordinateSessionSQL("sessions"), identity.SessionID, size == 32)
+				searchPlan := rawLookupPlan(t, f.runtime, mode, `SELECT id FROM sessions WHERE id=$1 AND `+hostedRawLaunchedChildSQL("sessions"), launchedIdentity.SessionID, size == 32)
 				assert.Equal(t, float64(1), searchPlan["Actual Rows"])
 				searchBuffers := searchPlan["Shared Hit Blocks"].(float64) + searchPlan["Shared Read Blocks"].(float64)
 				assert.Less(t, searchBuffers, float64(500), "selected search touches unrelated relationship pages: %v", searchPlan)

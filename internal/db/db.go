@@ -3120,6 +3120,10 @@ func schemaColumnMigrations() []schemaColumnMigration {
 			"ALTER TABLE sessions ADD COLUMN mid_task_compaction_count INTEGER NOT NULL DEFAULT 0",
 		},
 		{
+			"sessions", "start_cwd",
+			"ALTER TABLE sessions ADD COLUMN start_cwd TEXT NOT NULL DEFAULT ''",
+		},
+		{
 			"sessions", "cwd",
 			"ALTER TABLE sessions ADD COLUMN cwd TEXT NOT NULL DEFAULT ''",
 		},

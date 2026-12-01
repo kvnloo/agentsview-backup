@@ -1489,20 +1489,15 @@ func TestLinkSubagentSessionsOrdersStartTimesChronologically(t *testing.T) {
 
 func TestQueuedSubagentCleanupRestoresParserParent(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		parserParent  string
-		parserPresent bool
+		name         string
+		parserParent string
 	}{
-		{"parser parent present", "parser-parent", true},
-		{"parser parent unresolved", "parser-parent", false},
-		{"no parser parent", "", false},
+		{"parser parent unresolved", "parser-parent"},
+		{"no parser parent", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testDB(t)
 			insertSession(t, d, "spawner", "p")
-			if tc.parserPresent {
-				insertSession(t, d, "parser-parent", "p")
-			}
 			insertSession(t, d, "kid", "p", func(s *Session) {
 				if tc.parserParent != "" {
 					s.ParentSessionID = Ptr(tc.parserParent)

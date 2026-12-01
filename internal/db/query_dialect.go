@@ -1126,12 +1126,12 @@ func oneShotPredicate(
 				b.dialect.SidebarChildRelationshipsSQL()+")",
 			q("parent_session_id")+" <> ''")
 
-		if b.dialect.subordinateSession != nil {
+		if b.dialect.rootExclusion != nil {
 			alias := strings.TrimSuffix(q(""), ".")
 			if alias == "" {
 				alias = "sessions"
 			}
-			conds = append(conds, b.dialect.SubordinateSession(alias))
+			conds = append(conds, b.dialect.rootExclusion(alias))
 		}
 	}
 	if len(conds) == 1 {

@@ -212,12 +212,12 @@ func (v *vectorSearcher) lookupDocs(
 	if len(docKeys) == 0 {
 		return docs, nil
 	}
-	subordinate, join := v.subordinateSQL()
+	subordinate := v.subordinateSQL()
 	rows, err := v.queryExecutor().QueryContext(ctx, `
 SELECT d.doc_key, d.session_id, d.ordinal, d.ordinal_end,
        `+subordinate+`, d.offsets, d.content
   FROM vector_documents d
-  LEFT JOIN sessions s ON s.id = d.session_id `+join+`
+  LEFT JOIN sessions s ON s.id = d.session_id
  WHERE d.ordinal >= 0 AND d.doc_key = ANY($1)`, docKeys)
 	if err != nil {
 		return nil, fmt.Errorf("looking up search hit documents: %w", err)
@@ -258,12 +258,12 @@ func (v *vectorSearcher) ResolveMessageUnits(
 	if len(refs) == 0 {
 		return out, nil
 	}
-	subordinate, join := v.subordinateSQL()
+	subordinate := v.subordinateSQL()
 	stmt, err := v.queryExecutor().PrepareContext(ctx, `
 SELECT d.doc_key, d.ordinal, d.ordinal_end,
        `+subordinate+`
   FROM vector_documents d
-  LEFT JOIN sessions s ON s.id = d.session_id `+join+`
+  LEFT JOIN sessions s ON s.id = d.session_id
  WHERE d.session_id = $1 AND d.ordinal >= 0 AND d.ordinal <= $2
  ORDER BY d.ordinal DESC LIMIT 1`)
 	if err != nil {
@@ -291,11 +291,11 @@ SELECT d.doc_key, d.ordinal, d.ordinal_end,
 	return out, nil
 }
 
-func (v *vectorSearcher) subordinateSQL() (string, string) {
+func (v *vectorSearcher) subordinateSQL() string {
 	if v.hosted {
-		return "(COALESCE(m.is_sidechain, FALSE) OR " + hostedSubordinateSessionSQL("s") + ")", "LEFT JOIN messages m ON m.session_id=d.session_id AND m.ordinal=d.ordinal"
+		return "(d.subordinate OR " + hostedSubordinateSessionSQL("s") + ")"
 	}
-	return "(d.subordinate OR " + db.SubordinateSessionSQL("s") + ")", ""
+	return "(d.subordinate OR " + db.SubordinateSessionSQL("s") + ")"
 }
 
 // SetVectorSearcher wires (or, with nil, clears) the PG semantic search

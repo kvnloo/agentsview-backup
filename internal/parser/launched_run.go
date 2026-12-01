@@ -53,8 +53,7 @@ func launchedFlagTakesValue(agent, flag string) bool {
 
 var (
 	launchedUUID          = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
-	launchedOutputID      = regexp.MustCompile(`(?im)\AOpenAI Codex v[^\r\n]*\r?\n--------\r?\n(?:[^\r\n]*\r?\n)*?session id:[ \t]*(` + launchedUUID + `)[ \t]*\r?\n--------(?:\r?\n|$)`)
-	launchedOutputBanners = regexp.MustCompile(strings.Replace(launchedOutputID.String(), `\A`, `^`, 1))
+	launchedOutputBanners = regexp.MustCompile(`(?im)^OpenAI Codex v[^\r\n]*\r?\n--------\r?\n(?:[^\r\n]*\r?\n)*?session id:[ \t]*(` + launchedUUID + `)[ \t]*\r?\n--------(?:\r?\n|$)`)
 	launchedValidID       = regexp.MustCompile(`(?i)^` + launchedUUID + `$`)
 	launchedOutputHint    = regexp.MustCompile(`(?i)session id:|session_id|thread_id`)
 	launchedExitCode      = regexp.MustCompile(`(?m)^(?:Process exited with code |Exit code: )(-?[0-9]+)\r?$`)
@@ -148,14 +147,9 @@ func launchedArgsFixed(name string, args []*syntax.Word, words []string, literal
 	return true
 }
 
-// LaunchedRunID derives a launch link from a shell call and its own output.
-func LaunchedRunID(ctx context.Context, input, output string, failed bool) string {
-	return launchedRunID(ctx, input, output, failed)
-}
-
-// launchedRunID returns the one run ID a starting shell call shows. A failed
+// LaunchedRunID returns the one run ID a starting shell call shows. A failed
 // call links only an ID its own output shows.
-func launchedRunID(ctx context.Context, input, output string, failed bool) string {
+func LaunchedRunID(ctx context.Context, input, output string, failed bool) string {
 	if command, ok := codeModeCommand(input); ok {
 		input = command
 		output = codeModeOutput(output)
@@ -232,7 +226,7 @@ func launchedRunID(ctx context.Context, input, output string, failed bool) strin
 	if launches != 1 {
 		return ""
 	}
-	if !unsafeOutput && (jsonOutput || prefix != "" && launchedOutputID.MatchString(output)) {
+	if !unsafeOutput && (jsonOutput || prefix != "" && launchedOutputBanners.MatchString(output)) {
 		for _, id := range launchedOutputIDs(output) {
 			if strings.HasPrefix(id, "codex:") == (prefix != "") {
 				ids[id], fromOutput = true, true
@@ -313,8 +307,8 @@ func launchedBannerIDs(text string) []string {
 
 // launchedOutputIDs reads Codex startup banners and structured events.
 func launchedOutputIDs(text string) []string {
-	if launchedOutputID.MatchString(text) {
-		return launchedBannerIDs(text)
+	if ids := launchedBannerIDs(text); len(ids) > 0 {
+		return ids
 	}
 	var ids []string
 	var events []jsontext.Value
@@ -397,7 +391,7 @@ func annotateClaudeLaunchedRuns(ctx context.Context, messages []ParsedMessage, f
 		collectLaunchedResults(calls, outputs, failed, messages[i].ToolResults)
 	}
 	for id, call := range calls {
-		call.SubagentSessionID = launchedRunID(ctx, call.InputJSON, outputs[id], failed[id])
+		call.SubagentSessionID = LaunchedRunID(ctx, call.InputJSON, outputs[id], failed[id])
 	}
 	return ctx.Err()
 }

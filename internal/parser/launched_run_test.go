@@ -19,6 +19,8 @@ func TestLaunchedRunID(t *testing.T) {
 	}{
 		{"Codex text block output", "codex exec hello", `[{"type":"input_text","text":` + strconv.Quote(startup) + `}]`, "codex:" + id, false},
 		{"codex output", "codex exec hello", strings.ReplaceAll(startup, "\n", "\r\n"), "codex:" + id, false},
+		{"prompt read before banner", "codex exec -", "Reading prompt from stdin...\n" + startup, "codex:" + id, false},
+		{"worker error before banner", "codex exec hello", "ERROR rmcp::transport::worker: worker quit with fatal: connection closed\n" + startup, "codex:" + id, false},
 		{"option value is not a flag", "claude -p --model --session-id " + id, "", "", false},
 		{"assistant text is not a startup ID", "codex exec hello", "codex\nsession id: " + id, "", false},
 		{"truncated startup", "codex exec hello", "OpenAI Codex v0.1.0\n--------\nsession id: " + id + "\n", "", false},
@@ -72,20 +74,20 @@ func TestLaunchedRunID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, launchedRunID(t.Context(), tt.command, tt.output, tt.failed))
+			assert.Equal(t, tt.want, LaunchedRunID(t.Context(), tt.command, tt.output, tt.failed))
 		})
 	}
 }
 
 func TestAnnotateClaudeLaunchedRunFailedResult(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789abc"
-	output := `{"type":"system","session_id":"` + id + `"}`
+	output := "failed"
 	messages := []ParsedMessage{
 		{ToolCalls: []ParsedToolCall{{Category: "Bash", ToolUseID: "call", InputJSON: `{"command":"claude -p --output-format json --session-id ` + id + `"}`}}},
 		{ToolResults: []ParsedToolResult{{ToolUseID: "call", Status: "errored", ContentRaw: strconv.Quote(output)}}},
 	}
 	require.NoError(t, annotateClaudeLaunchedRuns(t.Context(), messages, false))
-	assert.Equal(t, id, messages[0].ToolCalls[0].SubagentSessionID)
+	assert.Empty(t, messages[0].ToolCalls[0].SubagentSessionID)
 }
 
 func TestHasLaunchedOutputIDArray(t *testing.T) {

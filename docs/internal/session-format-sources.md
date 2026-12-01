@@ -807,7 +807,7 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Codex (`codex`)
 
-- **Launched runs (checked 2026-11-27):** The pinned [exec event schema](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/exec/src/exec_events.rs) defines the `thread.started` event and its `thread_id`. The parser uses an ID from the starting shell call or its own result and keeps that ID on the original call. Text-block array output is decoded for link detection while the stored result stays intact. Output from later polling or log-search calls does not establish a link.
+- **Launched runs (rechecked 2026-11-30):** The pinned [exec event schema](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/exec/src/exec_events.rs) defines the `thread.started` event and its `thread_id`. Its [human-output processor](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/exec/src/event_processor_with_human_output.rs) includes the session ID in the startup summary. Observed Codex 0.169.0 shell results can put prompt-read or worker diagnostic lines before that summary. The parser uses an ID from the starting shell call or its own result and keeps that ID on the original call. Text-block array output is decoded for link detection while the stored result stays intact. Output from later polling or log-search calls does not establish a link.
 
   Code-mode shell calls were observed as JavaScript passed to `exec`, including
   `tools.exec_command` with a `cmd` field (`no-public-source`). The pinned

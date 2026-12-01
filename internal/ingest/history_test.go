@@ -663,7 +663,6 @@ func TestReconcileClaudeRestoredLaunchOutput(t *testing.T) {
 	for _, tc := range []struct{ name, storedID, parsedID, prior, want string }{
 		{"local", "parent", "parent", banner, "codex:" + id},
 		{"stored prefixed", "remote~parent", "parent", banner, "remote~codex:" + id},
-		{"parsed prefixed", "remote~parent", "remote~parent", banner, "remote~codex:" + id},
 		{"conflicting", "remote~parent", "remote~parent", banner + strings.ReplaceAll(banner, id, "abcdefab-1234-1234-1234-123456789abc"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

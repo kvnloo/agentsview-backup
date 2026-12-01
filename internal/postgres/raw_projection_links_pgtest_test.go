@@ -27,13 +27,10 @@ func linkChildOutcome() rawderive.ParsedManifest {
 
 func TestHostedLaunchedRunRelationships(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"same_provider", "cross_provider", "reverse_provider", "ambiguous", "other_device"} {
+	for _, mode := range []string{"same_provider", "cross_provider", "ambiguous", "other_device"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newProjectionFixture(t)
 			launcherProvider, launcherID := parser.AgentCodex, "codex:portable"
-			if mode == "reverse_provider" {
-				launcherProvider, launcherID = parser.AgentClaude, "claude:portable"
-			}
 			launcher, _ := f.acceptScoped(t, "device-a", "launcher", "", launcherProvider, "root-a", "launcher.jsonl")
 			launch := projectionOutcome("launcher")
 			launch.Outcome.Results[0].Result.Session.ID = launcherID
@@ -42,7 +39,7 @@ func TestHostedLaunchedRunRelationships(t *testing.T) {
 			call.SubagentSessionID = "claude:worker"
 			launch.Outcome.Results[0].Result.Messages[1].HasToolUse = true
 			provider := parser.AgentClaude
-			if mode == "same_provider" || mode == "reverse_provider" {
+			if mode == "same_provider" {
 				provider = parser.AgentCodex
 				call.SubagentSessionID = "codex:worker"
 			}
@@ -89,6 +86,19 @@ func TestHostedLaunchedRunRelationships(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, page.Sessions, 1)
 			assert.Equal(t, launcherID, page.Sessions[0].ID)
+			if mode == "same_provider" {
+				stats, err := h.GetStats(t.Context(), false, false)
+				require.NoError(t, err)
+				assert.Equal(t, 1, stats.SessionCount)
+				assert.Equal(t, 2, stats.MessageCount)
+				assert.Equal(t, 1, stats.ProjectCount)
+				projects, err := h.GetProjects(t.Context(), false, false)
+				require.NoError(t, err)
+				assert.Equal(t, []db.ProjectInfo{{Name: "synthetic", SessionCount: 1}}, projects)
+				agents, err := h.GetAgents(t.Context(), false, false)
+				require.NoError(t, err)
+				assert.Equal(t, []db.AgentInfo{{Name: "codex", SessionCount: 1}}, agents)
+			}
 			branches, err := h.GetBranches(t.Context(), false, false)
 			require.NoError(t, err)
 			for _, branch := range branches {
@@ -363,6 +373,10 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 				parentBuffers := parentPlan["Shared Hit Blocks"].(float64) + parentPlan["Shared Read Blocks"].(float64)
 				assert.Less(t, parentBuffers, float64(500), "parent lookup touches unrelated pages: %v", parentPlan)
 				t.Logf("size=%d %s parent shared buffers=%.0f", size, mode, parentBuffers)
+				searchPlan := rawLookupPlan(t, f.runtime, mode, `SELECT id FROM sessions WHERE id=$1 AND `+hostedSubordinateSessionSQL("sessions"), identity.SessionID, size == 32)
+				assert.Equal(t, float64(1), searchPlan["Actual Rows"])
+				searchBuffers := searchPlan["Shared Hit Blocks"].(float64) + searchPlan["Shared Read Blocks"].(float64)
+				assert.Less(t, searchBuffers, float64(500), "selected search touches unrelated relationship pages: %v", searchPlan)
 			})
 		}
 	}

@@ -29,15 +29,7 @@ func newFrictionRunner(cfg config.Config, store frictionRunnerStore, now func() 
 	if !cfg.Friction.Enabled || store == nil {
 		return nil, nil
 	}
-	if local, ok := store.(interface{ ArchiveContent() config.ArchiveContent }); ok && local.ArchiveContent().UsageOnly() {
-		return nil, nil
-	}
-	if capable, ok := store.(interface{ FrictionAvailable() bool }); ok {
-		if !capable.FrictionAvailable() {
-			log.Printf("friction review disabled: this store cannot write friction tables")
-			return nil, nil
-		}
-	} else if store.ReadOnly() {
+	if !review.Supported(store) {
 		return nil, nil
 	}
 	zone := strings.TrimSpace(os.Getenv("AGENTSVIEW_FRICTION_TZ"))

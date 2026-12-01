@@ -48,6 +48,7 @@ type terminalResponse struct {
 // settingsUpdateRequest is the JSON body for PUT /api/v1/settings.
 // All fields are optional; only non-nil fields are applied.
 type settingsUpdateRequest struct {
+	FrictionEnabled  *bool             `json:"friction_enabled,omitempty"`
 	Terminal         *terminalResponse `json:"terminal,omitempty"`
 	AuthToken        *string           `json:"auth_token,omitempty"`
 	RequireAuth      *bool             `json:"require_auth,omitempty"`
@@ -63,7 +64,7 @@ type settingsUpdateRequest struct {
 // displayOnly reports whether the request changes only display preferences,
 // which a read-only server still accepts.
 func (r settingsUpdateRequest) displayOnly() bool {
-	return r.Terminal == nil && r.AuthToken == nil && r.RequireAuth == nil &&
+	return r.FrictionEnabled == nil && r.Terminal == nil && r.AuthToken == nil && r.RequireAuth == nil &&
 		r.ToolResultImages == nil && r.DisabledAgents == nil && r.AgentHomes == nil
 }
 

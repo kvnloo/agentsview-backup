@@ -11,6 +11,7 @@ export interface SettingsUpdateRequest {
   auth_token?: string;
   chart_palette?: string;
   disabled_agents?: string[];
+  friction_enabled?: boolean;
   require_auth?: boolean;
   terminal?: TerminalResponse;
   /** Inline tool-result image retention applied to ingestion after a daemon restart */

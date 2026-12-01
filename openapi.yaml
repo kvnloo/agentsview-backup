@@ -8554,6 +8554,8 @@ components:
           items:
             type: string
           type: array
+        friction_enabled:
+          type: boolean
         require_auth:
           type: boolean
         terminal:
@@ -9236,6 +9238,8 @@ components:
           type: boolean
         friction_build_allowed:
           type: boolean
+        friction_can_enable:
+          type: boolean
         friction_readable:
           type: boolean
         host_paths_detached:
@@ -9257,6 +9261,7 @@ components:
         - insight_generation_available
         - session_stats_available
         - friction_available
+        - friction_can_enable
         - friction_build_allowed
         - kata_available
         - api_version

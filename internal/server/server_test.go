@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
+	"go.kenn.io/agentsview/internal/friction/review"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/postgres"
 	"go.kenn.io/agentsview/internal/server"
@@ -6048,4 +6049,62 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
+}
+
+func TestFrictionEnableCapability(t *testing.T) {
+	restart := server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })
+	for _, tc := range []struct {
+		name    string
+		content config.ArchiveContent
+		restart bool
+		runner  bool
+		want    bool
+	}{
+		{"full", config.ArchiveContentFull, true, false, true},
+		{"transcripts", config.ArchiveContentTranscripts, true, false, true},
+		{"usage", config.ArchiveContentUsage, true, false, false},
+		{"no restart", config.ArchiveContentFull, false, false, false},
+		{"runner active", config.ArchiveContentFull, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts []server.Option
+			if tc.restart {
+				opts = append(opts, restart)
+			}
+			if tc.runner {
+				opts = append(opts, server.WithFriction(&review.Runner{}, nil))
+			}
+			te := setupWithServerOpts(t, opts, func(cfg *config.Config) { cfg.ArchiveContent = tc.content })
+			version := func() bool {
+				t.Helper()
+				w := te.get(t, "/api/v1/version")
+				assertStatus(t, w, http.StatusOK)
+				return decode[server.VersionInfo](t, w).FrictionCanEnable
+			}
+			assert.Equal(t, tc.want, version())
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			te.handler.ServeHTTP(w, req)
+			if tc.want || tc.runner {
+				assertStatus(t, w, http.StatusOK)
+				assert.Equal(t, tc.want, version())
+			} else {
+				assertStatus(t, w, http.StatusNotImplemented)
+				_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
+				assert.True(t, os.IsNotExist(err))
+			}
+		})
+	}
+	t.Run("read only", func(t *testing.T) {
+		te := setupPGMode(t)
+		assert.False(t, decode[server.VersionInfo](t, te.get(t, "/api/v1/version")).FrictionCanEnable)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		te.handler.ServeHTTP(w, req)
+		assertStatus(t, w, http.StatusNotImplemented)
+		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
+		assert.True(t, os.IsNotExist(err))
+	})
 }

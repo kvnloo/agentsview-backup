@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/friction/review"
 	"go.kenn.io/agentsview/internal/parser"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
 
@@ -154,11 +155,17 @@ func (s *Server) humaUpdateSettings(
 		return nil, apiError(http.StatusNotImplemented,
 			"settings cannot be modified in read-only mode")
 	}
+	if in.Body.FrictionEnabled != nil && *in.Body.FrictionEnabled && !(review.Supported(s.db) && s.restartSupported()) {
+		return nil, apiError(http.StatusNotImplemented, "friction cannot be enabled on this server")
+	}
 	if in.Body.Terminal != nil {
 		return nil, apiError(http.StatusBadRequest,
 			"terminal config must be updated via POST /api/v1/config/terminal")
 	}
 	patch := make(map[string]any)
+	if in.Body.FrictionEnabled != nil {
+		patch["friction_enabled"] = *in.Body.FrictionEnabled
+	}
 	if in.Body.ChartPalette != nil {
 		palette, err := config.ParseChartPalette(*in.Body.ChartPalette)
 		if err != nil {

@@ -280,6 +280,45 @@ func TestWatchStartupRetainedCleanupBlocksFollowingHost(t *testing.T) {
 	assert.Equal(t, []string{"first"}, calls, "a retry must wait for the registry to release cleanup")
 }
 
+func TestWatchStartupFullRetryPreservesPendingHosts(t *testing.T) {
+	database := dbtest.OpenTestDB(t)
+	cfg := config.Config{DataDir: t.TempDir(), DBPath: database.Path(), AgentDirs: map[parser.AgentType][]string{}}
+	hosts := []config.RemoteHost{{Host: "first"}, {Host: "blocked"}, {Host: "last"}}
+	owner := &syncTransportCleanupError{cause: errors.New("cleanup pending"), results: []error{errors.New("still pending"), nil}}
+	old, oldRegistry := runRemoteHostSync, httpRemoteCleanupRegistry
+	httpRemoteCleanupRegistry = new(remotesync.CleanupRegistry)
+	t.Cleanup(func() { runRemoteHostSync = old; httpRemoteCleanupRegistry = oldRegistry })
+	type call struct {
+		host string
+		full bool
+	}
+	var calls []call
+	runRemoteHostSync = func(_ context.Context, _ config.Config, _ *db.DB, host config.RemoteHost, full bool) (remotesync.SyncStats, error) {
+		calls = append(calls, call{host.Host, full})
+		if host.Host == "blocked" && len(calls) == 2 {
+			return remotesync.SyncStats{}, owner
+		}
+		return remotesync.SyncStats{}, nil
+	}
+	engine := syncpkg.NewEngine(t.Context(), database, localSyncEngineConfig(cfg))
+	defer engine.Close()
+	startup := pgWatchStartupSync(cfg, database, hosts)
+	initialID, err := database.GetDatabaseID(t.Context())
+	require.NoError(t, err)
+	_, err = startup(t.Context(), engine, true)
+	require.Error(t, err, "pending cleanup must keep startup from publishing")
+	assert.Equal(t, []call{{"first", true}, {"blocked", true}}, calls)
+	rebuiltID, err := database.GetDatabaseID(t.Context())
+	require.NoError(t, err)
+	require.NotEqual(t, initialID, rebuiltID)
+	_, err = startup(t.Context(), engine, false)
+	require.NoError(t, err)
+	assert.Equal(t, []call{{"first", true}, {"blocked", true}, {"blocked", true}, {"last", true}}, calls)
+	retryID, err := database.GetDatabaseID(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, rebuiltID, retryID, "retry must not rebuild the archive again")
+}
+
 func TestWatchStartupAbortedRebuildHoldsCollection(t *testing.T) {
 	database := dbtest.OpenTestDB(t)
 	missing := filepath.Join(t.TempDir(), "missing.jsonl")

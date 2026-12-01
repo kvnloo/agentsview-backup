@@ -697,7 +697,33 @@ func runConfiguredLocalAndRemotes(
 	return didResync, failures, coordinatorErr
 }
 
+// fullHostCursor lives as long as one startup callback. It remembers the
+// suffix of forced-full remote pulls that cleanup blocked, so a retry that the
+// lane reports as incremental still pulls those hosts in full and skips the
+// hosts that already completed.
+type fullHostCursor struct{ pending []config.RemoteHost }
+
+func (c *fullHostCursor) run(
+	hosts []config.RemoteHost, full bool,
+	syncFn func(config.RemoteHost, bool) error,
+) ([]remoteHostFailure, error) {
+	if !full && c.pending != nil {
+		hosts, full = c.pending, true
+	}
+	c.pending = nil
+	attempted := 0
+	failures, err := runRemoteHosts(hosts, full, nil, func(h config.RemoteHost, f bool) error {
+		attempted++
+		return syncFn(h, f)
+	})
+	if full && err != nil {
+		c.pending = hosts[attempted-1:]
+	}
+	return failures, err
+}
+
 func pgWatchStartupSync(cfg config.Config, database *db.DB, hosts []config.RemoteHost) func(context.Context, *sync.Engine, bool) (bool, error) {
+	var cursor fullHostCursor
 	return func(ctx context.Context, engine *sync.Engine, full bool) (bool, error) {
 		didResync := full || database.NeedsResync()
 		var stats sync.SyncStats
@@ -706,9 +732,8 @@ func pgWatchStartupSync(cfg config.Config, database *db.DB, hosts []config.Remot
 			var err error
 			stats, err = engine.SyncThenRunWithRebuild(ctx, full, nil,
 				func() (sync.RebuildOptions, sync.RebuildCleanup, error) { return sync.RebuildOptions{}, nil, nil }, nil,
-				func(forceFull, rebuilt bool) error {
-					var blocked error
-					failures, blocked = runRemoteHosts(hosts, forceFull, nil, func(host config.RemoteHost, remoteFull bool) error {
+				func(forceFull, rebuilt bool) (blocked error) {
+					failures, blocked = cursor.run(hosts, forceFull, func(host config.RemoteHost, remoteFull bool) error {
 						_, err := boundedRemoteRun(runRemoteHostSync)(ctx, cfg, database, host, remoteFull)
 						if _, ok := errors.AsType[interface {
 							error

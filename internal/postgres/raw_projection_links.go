@@ -57,7 +57,7 @@ func writeRawLinks(ctx context.Context, tx *sql.Tx, branch string, p ingest.Prep
 // that historical authority may use a unique materialized content cohort from
 // the same immutable capture scope. Count per owner edge before merging owners:
 // equal proofs coalesce, while independently proven plural parents survive.
-var hostedLinkBaseSQL = ` FROM raw_session_links e
+var hostedLinkFromSQL = ` FROM raw_session_links e
  JOIN raw_session_branches owner ON owner.branch_id=e.branch_id AND owner.active
  JOIN sessions own_session ON own_session.id=owner.session_id
  JOIN raw_source_projections owner_source ON owner_source.source_id=owner.source_id
@@ -90,12 +90,10 @@ var hostedLinkBaseSQL = ` FROM raw_session_links e
  WHERE NOT COALESCE(` + rawBranchExclusionSQL("owner", "") + `,false) `
 
 // A call back to the caller's explicit parent is not a reverse parent edge.
-var hostedLinkFromSQL = hostedLinkBaseSQL + `
- AND (e.kind<>'call' OR NOT EXISTS (SELECT 1 FROM (SELECT owner.session_id AS child_id,target.session_id AS parent_id ` + hostedLinkBaseSQL + `
-   AND e.kind='parent') reverse_parent WHERE reverse_parent.child_id=owner.session_id AND reverse_parent.parent_id=target.session_id)) `
-
 var hostedRawCallParentEdgesSQL = `SELECT target.session_id AS child_id,owner.session_id AS parent_id ` + hostedLinkFromSQL + `
- AND e.kind='call' AND owner.session_id<>target.session_id`
+ AND e.kind='call' AND owner.session_id<>target.session_id
+ AND NOT EXISTS (SELECT 1 FROM (SELECT owner.session_id AS child_id,target.session_id AS parent_id ` + hostedLinkFromSQL + `
+   AND e.kind='parent') reverse_parent WHERE reverse_parent.child_id=owner.session_id AND reverse_parent.parent_id=target.session_id)`
 
 // Parent edges point from a child to its parent, whether recorded by the
 // child or by the parent's tool call. A session cannot be its own parent.

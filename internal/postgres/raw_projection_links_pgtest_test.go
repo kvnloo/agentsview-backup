@@ -150,7 +150,7 @@ func TestHostedCallToExplicitParentDoesNotReverseRelation(t *testing.T) {
 	assert.Equal(t, "codex:portable", *got.ParentSessionID)
 	messages, err := h.GetAllMessages(t.Context(), "codex:child")
 	require.NoError(t, err)
-	assert.Empty(t, messages[1].ToolCalls[0].SubagentSessionID)
+	assert.Equal(t, "codex:portable", messages[1].ToolCalls[0].SubagentSessionID)
 	children, err := h.GetChildSessions(t.Context(), "codex:child")
 	require.NoError(t, err)
 	assert.Empty(t, children)

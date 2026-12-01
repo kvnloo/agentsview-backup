@@ -124,7 +124,16 @@ func parsedOutputRows(t *testing.T, agent parser.AgentType) map[string]string {
 		input, err := filepath.Rel(root, source.DisplayPath)
 		require.NoError(t, err)
 		input = filepath.ToSlash(input)
-		outcome, err := provider.Parse(parser.WithoutFilesystemProjectDiscovery(t.Context()), parser.ParseRequest{Source: source, Machine: "digest"})
+		outcome, err := provider.Parse(parser.WithoutFilesystemProjectDiscovery(t.Context()), parser.ParseRequest{
+			Source: source, Machine: "digest",
+			StoredPathResolver: func(path string) (string, bool) {
+				const marker = "/fixture/claude/project/launched_sidecar/tool-results/output.txt"
+				if agent != parser.AgentClaude || path != marker {
+					return "", false
+				}
+				return filepath.Join(root, "project", "launched_sidecar", "tool-results", "output.txt"), true
+			},
+		})
 		require.NoError(t, err)
 		require.Empty(t, outcome.SourceErrors)
 		require.True(t, len(outcome.Results) > 0 || len(outcome.ExcludedSessionIDs) > 0, "%s: %s returned no sessions or exclusions", agent, input)

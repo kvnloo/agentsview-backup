@@ -1,0 +1,9 @@
+{
+  "version": 197,
+  "digest": "109715bb74260bdf6122016e368f0bd6a4446643b5d379e2d2ae5975b32bf7b4",
+  "providers": {
+    "claude": {
+      "project/launched_sidecar.jsonl": "6471fca027eb4a8b9e9b87308c6416056b0f0dd216c57fb7ed437dff98ef5e05"
+    }
+  }
+}

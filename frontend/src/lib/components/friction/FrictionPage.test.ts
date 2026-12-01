@@ -716,6 +716,23 @@ describe("FrictionPage", () => {
       expect(turnOnButton()).toBeDefined();
     });
 
+    it("offers recovery when an accepted restart never reconnects", async () => {
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+        settings.restartFailed = true;
+        settings.restartCanRetry = false;
+        settings.restartError = null;
+      });
+      await render();
+      expect(document.body.textContent).not.toContain("If the server stopped or never restarted");
+      turnOnButton()!.click();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Check connection"));
+      expect(document.body.textContent).not.toContain("agentsview serve status");
+      expect(document.body.textContent).toContain(
+        "If the server stopped or never restarted, restart AgentsView the way you started it, then reload this page.",
+      );
+    });
+
     it.each([
       { failed: true, supported: true, action: "Restart now" },
       { failed: false, supported: false, action: "Check connection" },

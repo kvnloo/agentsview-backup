@@ -31,6 +31,22 @@ func (p collectionTestPusher) PushWithOptions(ctx context.Context, _ storage.Pus
 }
 func (collectionTestPusher) Close() error { return nil }
 
+// blockedCleanupError holds transport cleanup after the engine lock is free, so
+// a shutdown that does not join the worker has nothing else to wait on.
+type blockedCleanupError struct {
+	cause   error
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (e *blockedCleanupError) Error() string { return e.cause.Error() }
+func (e *blockedCleanupError) Unwrap() error { return e.cause }
+func (e *blockedCleanupError) RetryCleanup() error {
+	close(e.entered)
+	<-e.release
+	return nil
+}
+
 func TestReplicaWatchCollectsScheduledHostsBeforePush(t *testing.T) {
 	database := dbtest.OpenTestDB(t)
 	cfg := config.Config{DataDir: t.TempDir(), DBPath: database.Path(), AgentDirs: map[parser.AgentType][]string{}, RemoteHosts: []config.RemoteHost{
@@ -102,6 +118,7 @@ func TestReplicaWatchJoinsRemoteWorkerOnShutdown(t *testing.T) {
 	old := runRemoteHostSync
 	t.Cleanup(func() { runRemoteHostSync = old })
 	started := make(chan struct{})
+	cleaning := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
 	runRemoteHostSync = func(ctx context.Context, _ config.Config, _ *db.DB, _ config.RemoteHost, _ bool) (remotesync.SyncStats, error) {
@@ -110,8 +127,7 @@ func TestReplicaWatchJoinsRemoteWorkerOnShutdown(t *testing.T) {
 		}
 		close(started)
 		<-ctx.Done()
-		<-release
-		return remotesync.SyncStats{}, ctx.Err()
+		return remotesync.SyncStats{}, &blockedCleanupError{cause: ctx.Err(), entered: cleaning, release: release}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -137,6 +153,12 @@ func TestReplicaWatchJoinsRemoteWorkerOnShutdown(t *testing.T) {
 		require.FailNow(t, "remote worker did not start")
 	}
 	cancel()
+	select {
+	case <-cleaning:
+	case <-time.After(10 * time.Second):
+		close(release)
+		require.FailNow(t, "canceled worker did not reach transport cleanup")
+	}
 	select {
 	case <-done:
 		assert.Fail(t, "watch returned before its worker exited")

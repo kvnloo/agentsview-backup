@@ -210,8 +210,8 @@ func TestCleanupRegistryCancelledWaitDoesNotRun(t *testing.T) {
 	cancel()
 	called := false
 	_, err := registry.RunCtx(ctx, func() (SyncStats, error) { called = true; return SyncStats{}, nil })
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.False(t, called)
 	close(release)
 	<-finished
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, called)
 }

@@ -160,7 +160,7 @@ func (s *Server) humaUpdateSettings(
 		if !*in.Body.FrictionEnabled {
 			return nil, apiError(http.StatusBadRequest, "friction_enabled must be true")
 		}
-		if !(review.Supported(s.db) && s.restartSupported()) {
+		if !review.Supported(s.db) || !s.restartSupported() {
 			return nil, apiError(http.StatusNotImplemented, "friction cannot be enabled on this server")
 		}
 	}

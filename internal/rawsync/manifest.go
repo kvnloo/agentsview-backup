@@ -27,19 +27,10 @@ var (
 )
 
 const (
-	ManifestSchemaVersion        = 1
-	aliasesManifestSchemaVersion = 2
-	maxRootAliases               = 32
-	maxOpaqueIDBytes             = 128
+	ManifestSchemaVersion = 1
+	maxRootAliases        = 32
+	maxOpaqueIDBytes      = 128
 )
-
-// ManifestVersionForAliases selects the oldest wire format that carries the aliases.
-func ManifestVersionForAliases(aliases []string) int {
-	if len(aliases) == 0 {
-		return ManifestSchemaVersion
-	}
-	return aliasesManifestSchemaVersion
-}
 
 // AuthIdentity is the tenant and device identity supplied by authentication.
 type AuthIdentity struct {
@@ -361,12 +352,8 @@ func integrityManifestLimits(manifest CanonicalManifest) ManifestLimits {
 }
 
 func validateManifestHeader(manifest Manifest) error {
-	if manifest.SchemaVersion != ManifestSchemaVersion &&
-		manifest.SchemaVersion != aliasesManifestSchemaVersion {
+	if manifest.SchemaVersion != ManifestSchemaVersion {
 		return fmt.Errorf("%w: unsupported manifest schema version %d", ErrInvalid, manifest.SchemaVersion)
-	}
-	if manifest.SchemaVersion == ManifestSchemaVersion && len(manifest.RootAliases) != 0 {
-		return fmt.Errorf("%w: manifest schema version 1 cannot declare root aliases", ErrInvalid)
 	}
 	if err := validateProvider(manifest.Provider); err != nil {
 		return err

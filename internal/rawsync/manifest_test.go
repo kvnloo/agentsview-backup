@@ -101,12 +101,11 @@ func TestValidateAndCanonicalizeProducesAuthenticatedStableEnvelope(t *testing.T
 		"canonicalization must not mutate the caller's manifest")
 }
 
-func TestManifestV2CanonicalizesRootAliases(t *testing.T) {
+func TestManifestCanonicalizesRootAliases(t *testing.T) {
 	t.Parallel()
 	identity, err := NewAuthIdentity("tenant-a", "device-a")
 	require.NoError(t, err)
 	manifest := validManifest()
-	manifest.SchemaVersion = aliasesManifestSchemaVersion
 	manifest.RootAliases = []string{"/configured/alias", "/canonical/root"}
 
 	canonical, err := ValidateAndCanonicalize(identity, manifest, DefaultManifestLimits())
@@ -119,17 +118,6 @@ func TestManifestV2CanonicalizesRootAliases(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, canonical.Manifest.RootAliases, parsed.Manifest.RootAliases)
 	require.NoError(t, ValidateCanonicalManifest(parsed))
-}
-
-func TestManifestV1RejectsRootAliases(t *testing.T) {
-	t.Parallel()
-	identity, err := NewAuthIdentity("tenant-a", "device-a")
-	require.NoError(t, err)
-	manifest := validManifest()
-	manifest.SchemaVersion = ManifestSchemaVersion
-	manifest.RootAliases = []string{"/canonical/root"}
-	_, err = ValidateAndCanonicalize(identity, manifest, DefaultManifestLimits())
-	assert.ErrorIs(t, err, ErrInvalid)
 }
 
 func TestValidateAndCanonicalizeBindsAuthenticatedIdentity(t *testing.T) {

@@ -526,31 +526,28 @@ manifests. That omission may also leave a dangling link, and multi-root capture
 does not change it. An ambiguous parent filename that differs only by letter
 case may likewise have no hosted parent link. Hosted parsing uses the captured
 files and derives project and skill names without reading the client working
-directory. A parent whose
-session header follows a record over 64 MiB resolves as local parsing does,
-while the capture still holds its bytes. Captured parent bytes count against
-the capture budget, so a child plus its parent can exceed the default 1 GiB
-outbox. The capture is marked degraded when it exceeds the outbox limit.
-Periodic audits refresh parent dependencies.
+directory. A parent whose session header follows a record over 64 MiB resolves
+as local parsing does, while the capture still holds its bytes. Captured parent
+bytes count against the capture budget, so a child plus its parent can exceed
+the default 1 GiB outbox. The capture is marked degraded when it exceeds the
+outbox limit. Periodic audits refresh parent dependencies.
 
-Captures without root aliases use manifest v1, including queued captures from
-older clients. A Pi-family capture whose parent needs an alternate root
-spelling uses manifest v2, so upgrade the server first. The client records a
-spelling only after the filesystem confirms that it names the configured root:
-a symlink to it, or a spelling that differs only by letter case on a
-case-insensitive POSIX filesystem. Windows compares paths without regard to
-case, so it needs no alias for that spelling. A parent that the capture already
-holds under the configured spelling needs no alias and keeps the capture on v1.
-When only the verified aliases change, the client publishes a new generation
-that reuses the existing objects instead of uploading their bytes again.
-On a case-sensitive filesystem, a directory whose name differs only by letter
-case is a different directory, so a parent in it is outside the root. An older
-server rejects the entire v2 capture, including the primary transcript. After
-the upgrade, a later capture or audit replaces it.
+A Pi-family parent may be recorded through another spelling of the configured
+root, such as a symlink to it, or a spelling that differs only by letter case on
+a case-insensitive POSIX filesystem. The client then lists that spelling in the
+manifest's `root_aliases` field, after the filesystem confirms it names the
+configured root, so the server can match the parent. Windows compares paths
+without regard to case, so it needs no alias for that spelling. On a
+case-sensitive filesystem, a directory whose name differs only by letter case is
+a different directory, so a parent in it is outside the root. When only the
+aliases change, the client publishes a new generation that reuses the existing
+objects instead of uploading their bytes again. Servers older than this field
+reject a capture that sets it, including its primary transcript, so upgrade the
+server first. A later capture or audit replaces a rejected one.
 
-For appends, the client can reuse existing objects and upload only new bytes.
-It still reads and hashes the existing prefix of each appendable file, and it
-may upload the full capture if incremental validation falls back.
+For appends, the client can reuse existing objects and upload only new bytes. It
+still reads and hashes the existing prefix of each appendable file, and it may
+upload the full capture if incremental validation falls back.
 
 You can pass the server URL and device ID as flags or environment variables. The
 device credential is environment-only so it does not appear in process
@@ -743,8 +740,8 @@ returned token as `Authorization: Bearer <token>` to
 
 - `source_heads` lists each device, configured root, provider, source key,
   generation, current manifest acceptance time, and independent parse-pending,
-  parse-leased, and parse-failed flags. `last_parse_completed_at` is the latest
-  `updated_at` of a completed parse job for the current manifest across
+  parse-leased, and parse-failed flags. `last_parse_completed_at` is the
+  latest `updated_at` of a completed parse job for the current manifest across
   processing versions, or `null` for generation-zero heads or when no current
   parse job has completed.
 - `parse_jobs` counts `ready`, `leased`, `retrying`, `complete`, `failed`, and
@@ -752,8 +749,8 @@ returned token as `Authorization: Bearer <token>` to
 - `active_device_count` and `devices` report unrevoked devices. Each device's
   `last_seen_at` is its latest token issuance, or `null` when it has no token.
 - `uploads` reports the stored-open upload count, remaining bytes, and the
-  oldest open upload. `oldest_open_session` is `null` when no stored-open upload
-  exists.
+  oldest open upload. `oldest_open_session` is `null` when no stored-open
+  upload exists.
 
 Empty `source_heads` and `devices` values return `[]`. A generation-zero head
 has a `null` `last_accepted_at` and false parse flags. Status reads use one

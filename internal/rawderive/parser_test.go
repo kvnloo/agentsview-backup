@@ -393,7 +393,7 @@ func TestStablePathMapResolvesOriginalClientPathAliases(t *testing.T) {
 // are Pi-family replay inputs. Every other provider keeps the prior lexical
 // derivation: no client root for "/project/...", and no declared aliases.
 // The project's Claude planner never emits root aliases, but rawsync manifest
-// validation accepts a valid externally supplied v2 manifest for any provider
+// validation accepts a valid externally supplied manifest for any provider
 // that carries them, so the Claude "declared root alias" row pins that the
 // replay ignores such an alias rather than resolving through it.
 func TestStablePathMapScopesFilesystemRootAndRootAliasesToPiFamily(t *testing.T) {
@@ -1551,7 +1551,7 @@ func parserTestManifest(
 	identity, err := rawsync.NewAuthIdentity("tenant-a", "device-a")
 	require.NoError(t, err)
 	manifest, err := rawsync.ValidateAndCanonicalize(identity, rawsync.Manifest{
-		SchemaVersion:    rawsync.ManifestVersionForAliases(aliases),
+		SchemaVersion:    rawsync.ManifestSchemaVersion,
 		Provider:         provider,
 		ConfiguredRootID: "root-a",
 		SourceKey:        sourceKey,

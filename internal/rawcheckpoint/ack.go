@@ -205,7 +205,7 @@ func (s *Store) finalizeNextManifest(ctx context.Context, deviceID, runID string
 		if err := json.Unmarshal([]byte(rootAliasesJSON), &manifest.RootAliases); err != nil {
 			return fmt.Errorf("rawcheckpoint: finalize manifest: decode root aliases: %w", err)
 		}
-		manifest.SchemaVersion = rawsync.ManifestVersionForAliases(manifest.RootAliases)
+		manifest.SchemaVersion = rawsync.ManifestSchemaVersion
 		if state == "queued" {
 			if err := conn.QueryRowContext(ctx, `SELECT head_receipt FROM raw_sources
 				WHERE provider = ? AND configured_root_id = ? AND source_key = ?`,

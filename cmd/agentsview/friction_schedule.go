@@ -30,6 +30,7 @@ func newFrictionRunner(cfg config.Config, store frictionRunnerStore, now func() 
 		return nil, nil
 	}
 	if !review.Supported(store) {
+		log.Print("friction review disabled: store cannot run Friction Log")
 		return nil, nil
 	}
 	zone := strings.TrimSpace(os.Getenv("AGENTSVIEW_FRICTION_TZ"))

@@ -5986,7 +5986,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 		}, reloadErr
 	}
 	te := setupWithServerOpts(t,
-		[]server.Option{server.WithIngestionReloader(reloader)},
+		[]server.Option{server.WithIngestionReloader(reloader), server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })},
 		func(cfg *config.Config) {
 			cfg.AgentDirs = map[parser.AgentType][]string{
 				parser.AgentClaude: {"/sessions/claude"},
@@ -6031,7 +6031,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	assert.Equal(t, 2, reloads)
 
 	reloadErr = errors.New("config file is invalid")
-	w = put(`{"disabled_agents":[]}`)
+	w = put(`{"disabled_agents":[],"friction_enabled":true}`)
 	assertStatus(t, w, http.StatusInternalServerError)
 	assert.Equal(t, 3, reloads)
 
@@ -6044,11 +6044,16 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, got.DisabledAgents)
 	var persisted struct {
-		DisabledAgents []parser.AgentType `toml:"disabled_agents"`
+		DisabledAgents []parser.AgentType    `toml:"disabled_agents"`
+		Friction       config.FrictionConfig `toml:"friction"`
 	}
 	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
+	assert.False(t, persisted.Friction.Enabled)
+	assert.False(t, decode[struct {
+		RestartRequired bool `json:"restart_required"`
+	}](t, w).RestartRequired)
 }
 
 func TestFrictionEnableCapability(t *testing.T) {
@@ -6088,6 +6093,9 @@ func TestFrictionEnableCapability(t *testing.T) {
 			te.handler.ServeHTTP(w, req)
 			if tc.want || tc.runner {
 				assertStatus(t, w, http.StatusOK)
+				assert.Equal(t, !tc.runner, decode[struct {
+					RestartRequired bool `json:"restart_required"`
+				}](t, w).RestartRequired)
 				assert.Equal(t, tc.want, version())
 			} else {
 				assertStatus(t, w, http.StatusNotImplemented)
@@ -6096,6 +6104,19 @@ func TestFrictionEnableCapability(t *testing.T) {
 			}
 		})
 	}
+	t.Run("false is rejected", func(t *testing.T) {
+		te := setupWithServerOpts(t, []server.Option{restart, server.WithFriction(&review.Runner{}, nil)}, func(cfg *config.Config) { cfg.Friction.Enabled = true })
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":false}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		te.handler.ServeHTTP(w, req)
+		assertStatus(t, w, http.StatusBadRequest)
+		assert.False(t, decode[struct {
+			RestartRequired bool `json:"restart_required"`
+		}](t, te.get(t, "/api/v1/settings")).RestartRequired)
+		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
+		assert.True(t, os.IsNotExist(err))
+	})
 	t.Run("read only", func(t *testing.T) {
 		te := setupPGMode(t)
 		assert.False(t, decode[server.VersionInfo](t, te.get(t, "/api/v1/version")).FrictionCanEnable)

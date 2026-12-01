@@ -135,6 +135,7 @@ func (s *Server) humaGetSettings(
 	}); ok {
 		resp.RestartRequired = toolResultImagesValue(s.cfg.ToolResultImages) != toolResultImagesValue(active.ToolResultImages())
 	}
+	resp.RestartRequired = resp.RestartRequired || s.cfg.Friction.Enabled != (s.frictionRunner != nil)
 	if isLocalhostContext(ctx) {
 		resp.AuthToken = s.cfg.AuthToken
 	}
@@ -155,8 +156,13 @@ func (s *Server) humaUpdateSettings(
 		return nil, apiError(http.StatusNotImplemented,
 			"settings cannot be modified in read-only mode")
 	}
-	if in.Body.FrictionEnabled != nil && *in.Body.FrictionEnabled && !(review.Supported(s.db) && s.restartSupported()) {
-		return nil, apiError(http.StatusNotImplemented, "friction cannot be enabled on this server")
+	if in.Body.FrictionEnabled != nil {
+		if !*in.Body.FrictionEnabled {
+			return nil, apiError(http.StatusBadRequest, "friction_enabled must be true")
+		}
+		if !(review.Supported(s.db) && s.restartSupported()) {
+			return nil, apiError(http.StatusNotImplemented, "friction cannot be enabled on this server")
+		}
 	}
 	if in.Body.Terminal != nil {
 		return nil, apiError(http.StatusBadRequest,
@@ -285,6 +291,9 @@ func (s *Server) ingestionRollbackLocked(patch map[string]any) map[string]any {
 	}
 	if len(rollback) == 0 {
 		return nil
+	}
+	if _, ok := patch["friction_enabled"]; ok {
+		rollback["friction_enabled"] = s.cfg.Friction.Enabled
 	}
 	return rollback
 }

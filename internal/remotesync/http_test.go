@@ -3881,12 +3881,15 @@ func TestPrepareHTTPSyncsUnwindsPreparedSources(t *testing.T) {
 }
 
 func TestPrepareAvailableHTTPSyncsOmitsOfflineHost(t *testing.T) {
+	database, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
 	var progress []string
 	syncs := []RemoteSync{
-		{Host: "reachable", Progress: func(p syncpkg.Progress) {
+		{Host: "reachable", DB: database, Progress: func(p syncpkg.Progress) {
 			progress = append(progress, p.Detail)
 		}},
-		{Host: "offline", Progress: func(p syncpkg.Progress) {
+		{Host: "offline", DB: database, Progress: func(p syncpkg.Progress) {
 			progress = append(progress, p.Detail)
 		}},
 	}
@@ -3917,6 +3920,9 @@ func TestPrepareAvailableHTTPSyncsOmitsOfflineHost(t *testing.T) {
 }
 
 func TestPrepareHTTPSyncsLegacySourcesDoNotCreateWorkingDirectoryLocks(t *testing.T) {
+	database, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
 	remoteA := newMirrorTestRemote(t)
 	remoteA.writeSession(t, "a.jsonl",
 		time.Date(2026, 7, 11, 11, 0, 0, 0, time.UTC), "host a")
@@ -3929,10 +3935,10 @@ func TestPrepareHTTPSyncsLegacySourcesDoNotCreateWorkingDirectoryLocks(t *testin
 	setPortableTempDir(t, t.TempDir())
 
 	syncA := RemoteSync{
-		Host: "host-a", Source: HTTPSource{URL: remoteA.ts.URL, Client: remoteA.ts.Client()},
+		Host: "host-a", DB: database, Source: HTTPSource{URL: remoteA.ts.URL, Client: remoteA.ts.Client()},
 	}
 	syncB := RemoteSync{
-		Host: "host-b", Source: HTTPSource{URL: remoteB.ts.URL, Client: remoteB.ts.Client()},
+		Host: "host-b", DB: database, Source: HTTPSource{URL: remoteB.ts.URL, Client: remoteB.ts.Client()},
 	}
 	syncs := []RemoteSync{syncB, syncA}
 

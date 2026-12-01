@@ -993,13 +993,21 @@ func (s *Store) GetChildSessions(
 	return scanPGSessionRows(rows)
 }
 
+func (s *Store) rootSessionFilter() string {
+	filter := pgRootSessionFilter
+	if s.hostedRelations {
+		filter += " AND NOT (" + hostedRawLaunchedChildSQL("sessions") + ")"
+	}
+	return filter
+}
+
 // GetStats counts sessions with the sidebar's canonical root rule.
 // Other totals exclude subagents and forks, and include continuations.
 func (s *Store) GetStats(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
 ) (db.Stats, error) {
-	filter := pgRootSessionFilter
+	filter := s.rootSessionFilter()
 	if excludeOneShot {
 		if !excludeAutomated {
 			filter += " AND (user_message_count > 1 OR is_automated = TRUE)"
@@ -1065,9 +1073,7 @@ func (s *Store) GetProjects(
 ) ([]db.ProjectInfo, error) {
 	q := `SELECT project, COUNT(*) as session_count
 		FROM sessions
-		WHERE message_count > 0
-		  AND relationship_type NOT IN ('subagent', 'fork')
-		  AND deleted_at IS NULL`
+		WHERE ` + s.rootSessionFilter()
 	if excludeOneShot {
 		if !excludeAutomated {
 			q += " AND (user_message_count > 1 OR is_automated = TRUE)"
@@ -1131,9 +1137,7 @@ func (s *Store) GetAgents(
 ) ([]db.AgentInfo, error) {
 	q := `SELECT agent, COUNT(*) as session_count
 		FROM sessions
-		WHERE message_count > 0 AND agent <> ''
-		  AND deleted_at IS NULL
-		  AND relationship_type NOT IN ('subagent', 'fork')`
+		WHERE agent <> '' AND ` + s.rootSessionFilter()
 	if excludeOneShot {
 		if !excludeAutomated {
 			q += " AND (user_message_count > 1 OR is_automated = TRUE)"

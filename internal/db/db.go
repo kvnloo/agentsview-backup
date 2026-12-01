@@ -740,7 +740,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (200: drop skill names that came from unexpanded shell variables, version
 // folders, and Nix store hashes. Re-parse every provider that infers skills
 // from SKILL.md reads in place; source and session identities are unchanged.)
-const dataVersion = 200
+// (201: record the first starting folder for Claude and Codex.)
+const dataVersion = 201
 
 const archiveOnlyVersionBase = 1 << 20
 
@@ -2121,7 +2122,7 @@ CREATE TABLE IF NOT EXISTS background_migrations (
 );` + projectIdentityRevisionSchemaSQL + projectIdentitySnapshotInvariantSchemaSQL + cursorAccountPollsSchemaSQL + `
 CREATE INDEX IF NOT EXISTS idx_cursor_account_polls_hour ON cursor_account_polls(hour_start);`
 
-const sessionStartCwdMigrationSQL = "ALTER TABLE sessions ADD COLUMN start_cwd TEXT NOT NULL DEFAULT ''"
+const sessionStartCwdMigrationSQL = "ALTER TABLE sessions ADD COLUMN start_cwd TEXT"
 
 var exportIdentityColumnMigrations = []schemaColumnMigration{
 	{"sessions", "start_cwd", sessionStartCwdMigrationSQL},

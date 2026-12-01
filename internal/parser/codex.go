@@ -2410,6 +2410,7 @@ func (p *codexProvider) parseCodexSessionSnapshotStreaming(
 		SessionKind:        b.sessionKind,
 		Cwd:                b.cwd,
 		StartCwd:           b.startCwd,
+		StartCwdSeen:       b.startCwdSeen,
 		GitBranch:          b.gitBranch,
 		GitRemote:          b.gitRemote,
 		FirstMessage:       b.firstMessage,

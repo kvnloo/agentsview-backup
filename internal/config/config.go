@@ -2622,11 +2622,11 @@ func (c *Config) ensureCursorSecret() error {
 		}
 		secret := base64.StdEncoding.EncodeToString(b)
 		existing["cursor_secret"] = secret
-		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
+		if err := c.writeConfigMap(existing); err != nil {
 			return err
 		}
 		c.CursorSecret = secret
-		return err
+		return nil
 	})
 }
 
@@ -4061,11 +4061,11 @@ func (c *Config) SaveTerminalConfig(tc TerminalConfig) error {
 		}
 
 		existing["terminal"] = tc
-		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
+		if err := c.writeConfigMap(existing); err != nil {
 			return err
 		}
 		c.Terminal = live
-		return err
+		return nil
 	})
 }
 
@@ -4174,7 +4174,7 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 			delete(existing, "remote_access")
 		}
 
-		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
+		if err := c.writeConfigMap(existing); err != nil {
 			return err
 		}
 
@@ -4243,7 +4243,7 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 			}
 			c.agentHomes[agent] = append([]string(nil), dirs...)
 		}
-		return err
+		return nil
 	})
 }
 
@@ -4269,11 +4269,11 @@ func (c *Config) EnsureAuthToken() error {
 		}
 		token := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(b)
 		existing["auth_token"] = token
-		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
+		if err := c.writeConfigMap(existing); err != nil {
 			return err
 		}
 		c.AuthToken = token
-		return err
+		return nil
 	})
 }
 
@@ -4312,11 +4312,11 @@ func (c *Config) SaveGithubToken(token string) error {
 		}
 
 		existing["github_token"] = token
-		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
+		if err := c.writeConfigMap(existing); err != nil {
 			return fmt.Errorf("writing config: %w", err)
 		}
 		c.GithubToken = token
-		return err
+		return nil
 	})
 }
 

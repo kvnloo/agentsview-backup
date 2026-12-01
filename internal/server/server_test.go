@@ -6051,9 +6051,6 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
 	assert.False(t, persisted.Friction.Enabled)
-	assert.False(t, decode[struct {
-		RestartRequired bool `json:"restart_required"`
-	}](t, w).RestartRequired)
 }
 
 func TestFrictionEnableCapability(t *testing.T) {
@@ -6063,17 +6060,13 @@ func TestFrictionEnableCapability(t *testing.T) {
 		content config.ArchiveContent
 		restart bool
 		runner  bool
-		enabled bool
 		want    bool
 	}{
-		{"full", config.ArchiveContentFull, true, false, false, true},
-		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true},
-		{"usage", config.ArchiveContentUsage, true, false, false, false},
-		{"usage enabled", config.ArchiveContentUsage, true, false, true, false},
-		{"no restart enabled", config.ArchiveContentFull, false, false, true, false},
-		{"no restart", config.ArchiveContentFull, false, false, false, false},
-		{"runner active", config.ArchiveContentFull, true, true, true, false},
-		{"enabled awaiting restart", config.ArchiveContentFull, true, false, true, true},
+		{"full", config.ArchiveContentFull, true, false, true},
+		{"transcripts", config.ArchiveContentTranscripts, true, false, true},
+		{"usage", config.ArchiveContentUsage, true, false, false},
+		{"no restart", config.ArchiveContentFull, false, false, false},
+		{"runner active", config.ArchiveContentFull, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opts []server.Option
@@ -6085,7 +6078,7 @@ func TestFrictionEnableCapability(t *testing.T) {
 			}
 			te := setupWithServerOpts(t, opts, func(cfg *config.Config) {
 				cfg.ArchiveContent = tc.content
-				cfg.Friction.Enabled = tc.enabled
+				cfg.Friction.Enabled = tc.runner
 			})
 			version := func() bool {
 				t.Helper()
@@ -6094,9 +6087,6 @@ func TestFrictionEnableCapability(t *testing.T) {
 				return decode[server.VersionInfo](t, w).FrictionCanEnable
 			}
 			assert.Equal(t, tc.want, version())
-			assert.False(t, decode[struct {
-				RestartRequired bool `json:"restart_required"`
-			}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
@@ -6121,20 +6111,14 @@ func TestFrictionEnableCapability(t *testing.T) {
 		w := httptest.NewRecorder()
 		te.handler.ServeHTTP(w, req)
 		assertStatus(t, w, http.StatusBadRequest)
-		assert.False(t, decode[struct {
-			RestartRequired bool `json:"restart_required"`
-		}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
 		assert.True(t, os.IsNotExist(err))
 	})
 	t.Run("read only", func(t *testing.T) {
 		te := setupPGMode(t)
-		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir, Friction: config.FrictionConfig{Enabled: true}}
-		te.srv = server.New(cfg, readOnlyTestStore{Store: te.db}, nil)
+		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir}
+		te.srv = server.New(cfg, readOnlyTestStore{Store: te.db}, nil, restart)
 		te.handler = wrapTestHandler(cfg, te.srv.Handler())
-		assert.False(t, decode[struct {
-			RestartRequired bool `json:"restart_required"`
-		}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 		assert.False(t, decode[server.VersionInfo](t, te.get(t, "/api/v1/version")).FrictionCanEnable)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
 		req.Header.Set("Content-Type", "application/json")

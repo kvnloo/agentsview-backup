@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
-import { DaemonService, HealthService } from "../../api/generated/index.js";
-import { ApiError } from "../../api/runtime.js";
 import type {
   FrictionDigestResponse,
   FrictionSignal,
@@ -705,50 +703,37 @@ describe("FrictionPage", () => {
 
     it("shows a save error and does not restart", async () => {
       vi.spyOn(settings, "save").mockImplementation(async () => {
-        settings.saveError = "config.toml is not writable";
+        settings.saveError = "Save failed";
         return false;
       });
       const restart = vi.spyOn(settings, "restartDaemon");
       await render();
       turnOnButton()!.click();
       await vi.waitFor(() =>
-        expect(document.querySelector('[role="alert"]')?.textContent).toContain("not writable"),
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain("Save failed"),
       );
       expect(restart).not.toHaveBeenCalled();
       expect(turnOnButton()).toBeDefined();
     });
 
-    it("hands a failed restart to the restart controls without terminal steps", async () => {
-      vi.spyOn(settings, "save").mockResolvedValue(true);
-      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
-        settings.restartFailed = true;
-        settings.restartError = "replacement config is invalid";
-      });
-      await render();
-      turnOnButton()!.click();
-      await vi.waitFor(() =>
-        expect(document.body.textContent).toContain("AgentsView couldn't restart from this page."),
-      );
-      const text = document.body.textContent ?? "";
-      expect(text).toContain("Restart now");
-      expect(text).not.toContain("agentsview serve status");
-      expect(turnOnButton()).toBeUndefined();
-    });
-
-    it("offers a connection check when the restart endpoint is unavailable", async () => {
-      vi.spyOn(settings, "save").mockResolvedValue(true);
-      vi.spyOn(HealthService, "getApiPing").mockResolvedValue({ healthy: true, ok: true, pid: 100, instance_id: "old" });
-      vi.spyOn(DaemonService, "postApiV1DaemonRestart").mockRejectedValue(new ApiError(501, "restart unavailable"));
-      const check = vi.spyOn(settings, "checkConnection").mockResolvedValue();
-      await render();
-      turnOnButton()!.click();
-      await vi.waitFor(() => expect(document.body.textContent).toContain("Check connection"));
-      const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Check connection");
-      button!.click();
-      expect(check).toHaveBeenCalledOnce();
-      expect(document.body.textContent).not.toContain("agentsview serve status");
-      expect(document.body.textContent).not.toContain("config.toml");
-    });
+    it.each([
+      { failed: true, supported: true, action: "Restart now" },
+      { failed: false, supported: false, action: "Check connection" },
+    ])(
+      "shows restart controls after an unsuccessful restart",
+      async ({ failed, supported, action }) => {
+        vi.spyOn(settings, "save").mockResolvedValue(true);
+        vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+          settings.restartFailed = failed;
+          settings.restartSupported = supported;
+          settings.restartError = failed ? "Restart refused" : null;
+        });
+        await render();
+        turnOnButton()!.click();
+        await vi.waitFor(() => expect(document.body.textContent).toContain(action));
+        expect(turnOnButton()).toBeUndefined();
+      },
+    );
 
     it("says the server can't turn it on here, with no button", async () => {
       sync.serverVersion = version({

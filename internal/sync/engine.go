@@ -6730,7 +6730,7 @@ func (e *Engine) syncAllLocked(
 	if e.soleArchiveWriter.Load() {
 		ctx = e.withSourceFreshnessSnapshot(ctx, all)
 	}
-	options := collectAndBatchOptions{}
+	options := collectAndBatchOptions{skipVanishedSources: true}
 	if wave != nil || pendingUpgrade {
 		sortDiscoveredFilesByMtime(ctx, all)
 	}
@@ -8262,9 +8262,10 @@ func pendingBatchLimit(ctx context.Context) int {
 }
 
 type collectAndBatchOptions struct {
-	observeResult  func(syncJob)
-	afterWrite     func()
-	flushOnNoWrite bool
+	observeResult       func(syncJob)
+	afterWrite          func()
+	skipVanishedSources bool
+	flushOnNoWrite      bool
 }
 
 // The collector clears pointer-bearing entries before reslicing completed batches
@@ -8718,6 +8719,13 @@ func (e *Engine) collectAndBatchWithOptions(
 				r.releaseAll()
 				drainResults(results, total-i-1)
 				goto flush
+			}
+			if options.skipVanishedSources && errors.Is(r.err, os.ErrNotExist) && e.sourcePathMissing(parser.DiscoveredFile{Path: r.path}) {
+				stats.RecordSkip()
+				e.noteSQLiteContainerResult(r.containerResultPath(), false)
+				r.releaseAll()
+				maybeLogProgress(i + 1)
+				continue
 			}
 			stats.RecordFailed()
 			if r.sourceCwdChanged && e.deferredSourceCwd == nil {

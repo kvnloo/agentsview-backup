@@ -104,11 +104,9 @@ func (r *hostedRefs) add(p *string) {
 	}
 }
 
-var hostedParentLookupSQL = `SELECT child_id,parent_id,false FROM (` + hostedRawExplicitParentEdgesSQL + `) pe WHERE child_id=ANY($1)
- UNION SELECT child_id,parent_id,true FROM (` + hostedRawCallParentEdgesSQL + `
- AND e.target_alias IN (SELECT a.alias_id FROM raw_session_branches b
- JOIN raw_session_public_aliases a ON a.group_id=b.group_id AND (a.anchor_branch='' OR a.anchor_branch=b.branch_id)
- WHERE b.active AND b.session_id=ANY($1))) pe WHERE child_id=ANY($1)`
+var hostedParentLookupSQL = `SELECT owner.session_id,target.session_id,false ` + hostedLinkFromSQL + `
+ AND e.kind='parent' AND owner.session_id<>target.session_id AND owner.session_id=ANY($1)
+ UNION SELECT child_id,parent_id,true FROM (` + hostedRawCallParentEdgesForSQL(hostedCallTargetFilterSQL("ANY($1)")) + `) pe WHERE child_id=ANY($1)`
 
 func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 	if err := r.mapSourceMachines(ctx, h); err != nil {

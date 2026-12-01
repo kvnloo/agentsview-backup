@@ -90,10 +90,17 @@ var hostedLinkFromSQL = ` FROM raw_session_links e
  WHERE NOT COALESCE(` + rawBranchExclusionSQL("owner", "") + `,false) `
 
 // A call back to the caller's explicit parent is not a reverse parent edge.
-var hostedRawCallParentEdgesSQL = `SELECT target.session_id AS child_id,owner.session_id AS parent_id ` + hostedLinkFromSQL + `
- AND e.kind='call' AND owner.session_id<>target.session_id
- AND NOT EXISTS (SELECT 1 FROM (SELECT owner.session_id AS child_id,target.session_id AS parent_id ` + hostedLinkFromSQL + `
-   AND e.kind='parent') reverse_parent WHERE reverse_parent.child_id=owner.session_id AND reverse_parent.parent_id=target.session_id)`
+// When two calls point at each other, keep one direction to retain a root.
+func hostedRawCallParentEdgesForSQL(filter string) string {
+	return `SELECT call_edge.child_id,call_edge.parent_id FROM (SELECT target.session_id AS child_id,owner.session_id AS parent_id ` + hostedLinkFromSQL + `
+ AND e.kind='call' AND owner.session_id<>target.session_id ` + filter + `) call_edge
+ WHERE NOT EXISTS (SELECT 1 ` + hostedLinkFromSQL + ` AND e.kind='parent'
+ AND owner.session_id=call_edge.parent_id AND target.session_id=call_edge.child_id)
+ AND (call_edge.parent_id < call_edge.child_id OR NOT EXISTS (SELECT 1 ` + hostedLinkFromSQL + `
+ AND e.kind='call' AND owner.session_id=call_edge.child_id AND target.session_id=call_edge.parent_id))`
+}
+
+var hostedRawCallParentEdgesSQL = hostedRawCallParentEdgesForSQL("")
 
 // Parent edges point from a child to its parent, whether recorded by the
 // child or by the parent's tool call. A session cannot be its own parent.
@@ -113,12 +120,18 @@ func (s *Store) sessionDialect() db.QueryDialect {
 		return hostedRawLaunchedChildSQL(child)
 	})
 	return d.WithParentRelation(func(child, parent string) string {
-		return "((" + child + ".provenance_kind='legacy' AND " + child + ".parent_session_id=" + parent + ".id) OR (" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawParentEdgesSQL + ") pe WHERE pe.child_id=" + child + ".id AND pe.parent_id=" + parent + ".id)))"
+		return "((" + child + ".provenance_kind='legacy' AND " + child + ".parent_session_id=" + parent + ".id) OR (" + child + ".provenance_kind='raw' AND " + child + ".id<>" + parent + ".id AND (EXISTS(SELECT 1 " + hostedLinkFromSQL + " AND e.kind='parent' AND owner.session_id=" + child + ".id AND target.session_id=" + parent + ".id) OR EXISTS(SELECT 1 FROM (" + hostedRawCallParentEdgesForSQL(hostedCallTargetFilterSQL(child+".id")) + ") pe WHERE pe.child_id=" + child + ".id AND pe.parent_id=" + parent + ".id))))"
 	})
 }
 
 func hostedRawLaunchedChildSQL(alias string) string {
-	return "(" + alias + ".provenance_kind='raw' AND " + alias + ".id IN (SELECT child_id FROM (" + hostedRawCallParentEdgesSQL + ") pe))"
+	return "(" + alias + ".provenance_kind='raw' AND EXISTS (SELECT 1 FROM (" + hostedRawCallParentEdgesForSQL(hostedCallTargetFilterSQL(alias+".id")) + ") pe WHERE pe.child_id=" + alias + ".id))"
+}
+
+func hostedCallTargetFilterSQL(ids string) string {
+	return ` AND e.target_alias IN (SELECT a.alias_id FROM raw_session_branches b
+ JOIN raw_session_public_aliases a ON a.group_id=b.group_id AND (a.anchor_branch='' OR a.anchor_branch=b.branch_id)
+ WHERE b.active AND b.session_id=` + ids + `)`
 }
 
 func hostedSubordinateSessionSQL(alias string) string {

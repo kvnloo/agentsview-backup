@@ -6069,6 +6069,8 @@ func TestFrictionEnableCapability(t *testing.T) {
 		{"full", config.ArchiveContentFull, true, false, false, true},
 		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true},
 		{"usage", config.ArchiveContentUsage, true, false, false, false},
+		{"usage enabled", config.ArchiveContentUsage, true, false, true, false},
+		{"no restart enabled", config.ArchiveContentFull, false, false, true, false},
 		{"no restart", config.ArchiveContentFull, false, false, false, false},
 		{"runner active", config.ArchiveContentFull, true, true, true, false},
 		{"enabled awaiting restart", config.ArchiveContentFull, true, false, true, true},
@@ -6092,7 +6094,7 @@ func TestFrictionEnableCapability(t *testing.T) {
 				return decode[server.VersionInfo](t, w).FrictionCanEnable
 			}
 			assert.Equal(t, tc.want, version())
-			assert.Equal(t, tc.enabled != tc.runner, decode[struct {
+			assert.Equal(t, !tc.content.UsageOnly() && tc.enabled != tc.runner, decode[struct {
 				RestartRequired bool `json:"restart_required"`
 			}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
@@ -6127,6 +6129,12 @@ func TestFrictionEnableCapability(t *testing.T) {
 	})
 	t.Run("read only", func(t *testing.T) {
 		te := setupPGMode(t)
+		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir, Friction: config.FrictionConfig{Enabled: true}}
+		te.srv = server.New(cfg, readOnlyTestStore{Store: te.db}, nil)
+		te.handler = wrapTestHandler(cfg, te.srv.Handler())
+		assert.False(t, decode[struct {
+			RestartRequired bool `json:"restart_required"`
+		}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 		assert.False(t, decode[server.VersionInfo](t, te.get(t, "/api/v1/version")).FrictionCanEnable)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
 		req.Header.Set("Content-Type", "application/json")

@@ -19,6 +19,11 @@
       {notice}
       {#if manual}{m.settings_restart_manual()}{/if}
     </p>
+    {#if !recoverySteps}
+      <Button disabled={settings.restarting} onclick={() => settings.checkConnection()}>
+        {settings.restarting ? m.settings_restart_restarting() : m.settings_restart_check_connection()}
+      </Button>
+    {/if}
   {:else if settings.restartFailed && !settings.restartError}
     <p class="restart-text" role="status" aria-live="polite">
       {notice}

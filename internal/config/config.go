@@ -2622,11 +2622,11 @@ func (c *Config) ensureCursorSecret() error {
 		}
 		secret := base64.StdEncoding.EncodeToString(b)
 		existing["cursor_secret"] = secret
-		if err := c.writeConfigMap(existing); err != nil {
+		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
 			return err
 		}
 		c.CursorSecret = secret
-		return nil
+		return err
 	})
 }
 
@@ -2653,7 +2653,7 @@ func (c *Config) writeConfigMap(m map[string]any) error {
 	if err := toml.NewEncoder(&buf).Encode(m); err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	if err := os.WriteFile(c.configPath(), buf.Bytes(), 0o600); err != nil {
+	if err := atomicfile.WriteFile(c.configPath(), buf.Bytes(), atomicfile.WithCreatePerm(0o600), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink()); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	return nil
@@ -4061,11 +4061,11 @@ func (c *Config) SaveTerminalConfig(tc TerminalConfig) error {
 		}
 
 		existing["terminal"] = tc
-		if err := c.writeConfigMap(existing); err != nil {
+		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
 			return err
 		}
 		c.Terminal = live
-		return nil
+		return err
 	})
 }
 
@@ -4174,7 +4174,7 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 			delete(existing, "remote_access")
 		}
 
-		if err := c.writeConfigMap(existing); err != nil {
+		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
 			return err
 		}
 
@@ -4243,7 +4243,7 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 			}
 			c.agentHomes[agent] = append([]string(nil), dirs...)
 		}
-		return nil
+		return err
 	})
 }
 
@@ -4269,11 +4269,11 @@ func (c *Config) EnsureAuthToken() error {
 		}
 		token := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(b)
 		existing["auth_token"] = token
-		if err := c.writeConfigMap(existing); err != nil {
+		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
 			return err
 		}
 		c.AuthToken = token
-		return nil
+		return err
 	})
 }
 
@@ -4312,11 +4312,11 @@ func (c *Config) SaveGithubToken(token string) error {
 		}
 
 		existing["github_token"] = token
-		if err := c.writeConfigMap(existing); err != nil {
+		if err = c.writeConfigMap(existing); err != nil && !errors.Is(err, atomicfile.ErrPublished) {
 			return fmt.Errorf("writing config: %w", err)
 		}
 		c.GithubToken = token
-		return nil
+		return err
 	})
 }
 

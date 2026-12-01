@@ -6094,7 +6094,7 @@ func TestFrictionEnableCapability(t *testing.T) {
 				return decode[server.VersionInfo](t, w).FrictionCanEnable
 			}
 			assert.Equal(t, tc.want, version())
-			assert.Equal(t, !tc.content.UsageOnly() && tc.enabled != tc.runner, decode[struct {
+			assert.False(t, decode[struct {
 				RestartRequired bool `json:"restart_required"`
 			}](t, te.get(t, "/api/v1/settings")).RestartRequired)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
@@ -6103,7 +6103,7 @@ func TestFrictionEnableCapability(t *testing.T) {
 			te.handler.ServeHTTP(w, req)
 			if tc.want || tc.runner {
 				assertStatus(t, w, http.StatusOK)
-				assert.Equal(t, !tc.runner, decode[struct {
+				assert.False(t, decode[struct {
 					RestartRequired bool `json:"restart_required"`
 				}](t, w).RestartRequired)
 				assert.Equal(t, tc.want, version())

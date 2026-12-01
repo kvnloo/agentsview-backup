@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
+import { DaemonService, HealthService } from "../../api/generated/index.js";
+import { ApiError } from "../../api/runtime.js";
 import type {
   FrictionDigestResponse,
   FrictionSignal,
@@ -731,6 +733,21 @@ describe("FrictionPage", () => {
       expect(text).toContain("Restart now");
       expect(text).not.toContain("agentsview serve status");
       expect(turnOnButton()).toBeUndefined();
+    });
+
+    it("offers a connection check when the restart endpoint is unavailable", async () => {
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(HealthService, "getApiPing").mockResolvedValue({ healthy: true, ok: true, pid: 100, instance_id: "old" });
+      vi.spyOn(DaemonService, "postApiV1DaemonRestart").mockRejectedValue(new ApiError(501, "restart unavailable"));
+      const check = vi.spyOn(settings, "checkConnection").mockResolvedValue();
+      await render();
+      turnOnButton()!.click();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Check connection"));
+      const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Check connection");
+      button!.click();
+      expect(check).toHaveBeenCalledOnce();
+      expect(document.body.textContent).not.toContain("agentsview serve status");
+      expect(document.body.textContent).not.toContain("config.toml");
     });
 
     it("says the server can't turn it on here, with no button", async () => {

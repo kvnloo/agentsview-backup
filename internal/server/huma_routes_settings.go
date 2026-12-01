@@ -135,7 +135,6 @@ func (s *Server) humaGetSettings(
 	}); ok {
 		resp.RestartRequired = toolResultImagesValue(s.cfg.ToolResultImages) != toolResultImagesValue(active.ToolResultImages())
 	}
-	resp.RestartRequired = resp.RestartRequired || (review.Supported(s.db) && s.cfg.Friction.Enabled != (s.frictionRunner != nil))
 	if isLocalhostContext(ctx) {
 		resp.AuthToken = s.cfg.AuthToken
 	}

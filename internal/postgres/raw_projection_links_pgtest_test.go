@@ -56,6 +56,7 @@ func TestHostedLaunchedRunRelationships(t *testing.T) {
 				outcome := projectionOutcome(content)
 				s := &outcome.Outcome.Results[0].Result.Session
 				s.ID, s.SourceSessionID, s.Agent = call.SubagentSessionID, "worker", provider
+				s.GitBranch = "child-only"
 				require.NoError(t, f.sink.Project(t.Context(), f.lease(t, worker), worker, outcome))
 			}
 			addWorker("worker", "worker")
@@ -88,6 +89,11 @@ func TestHostedLaunchedRunRelationships(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, page.Sessions, 1)
 			assert.Equal(t, launcherID, page.Sessions[0].ID)
+			branches, err := h.GetBranches(t.Context(), false, false)
+			require.NoError(t, err)
+			for _, branch := range branches {
+				assert.NotEqual(t, "child-only", branch.Branch)
+			}
 			marker, err := h.GetSessionTreeMarker(t.Context(), launcherID)
 			require.NoError(t, err)
 			for _, limit := range []int{0, 10} {

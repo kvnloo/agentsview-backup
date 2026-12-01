@@ -36,6 +36,8 @@ func TestLaunchedRunID(t *testing.T) {
 		{"quoted substitution as option value", `claude -p --model "$(cat model)" --session-id ` + id, "", id, false},
 		{"shell JSON prompt mentions tool", `{"command":"claude -p --session-id ` + id + ` 'see tools.exec_command'"}`, "", id, false},
 		{"wrapped", "env X=1 bash -lc 'codex.exe exec --json hello'", `{"type":"thread.started","thread_id":"` + id + `"}`, "codex:" + id, false},
+		{"codex cmd", `codex.cmd exec --json hello`, `{"type":"thread.started","thread_id":"` + id + `"}`, "codex:" + id, false},
+		{"claude cmd", `claude.cmd -p --session-id ` + id, "", id, false},
 		{"json in human output", "codex exec hello", `{"type":"thread.started","thread_id":"` + id + `"}`, "", false},
 		{"json flag as model", "codex exec --model --json hello", `{"type":"thread.started","thread_id":"` + id + `"}`, "", false},
 		{"powershell", `& 'C:\Program Files\claude.exe' -p --session-id ` + id, "", id, false},

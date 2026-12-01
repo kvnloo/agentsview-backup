@@ -118,7 +118,7 @@ func (s *Store) sessionDialect() db.QueryDialect {
 }
 
 func hostedRawLaunchedChildSQL(alias string) string {
-	return "(" + alias + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawCallParentEdgesSQL + ") pe WHERE pe.child_id=" + alias + ".id))"
+	return "(" + alias + ".provenance_kind='raw' AND " + alias + ".id IN (SELECT child_id FROM (" + hostedRawCallParentEdgesSQL + ") pe))"
 }
 
 func hostedSubordinateSessionSQL(alias string) string {

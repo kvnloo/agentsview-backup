@@ -197,7 +197,7 @@ func launchedRunID(ctx context.Context, input, output string, failed bool) strin
 			words, literal := shellWords(args)
 			name := ""
 			if len(words) > 0 {
-				name = strings.TrimSuffix(path.Base(strings.ToLower(strings.ReplaceAll(words[0], `\`, "/"))), ".exe")
+				name = strings.TrimSuffix(strings.TrimSuffix(path.Base(strings.ToLower(strings.ReplaceAll(words[0], `\`, "/"))), ".exe"), ".cmd")
 			}
 			if name != "codex" && name != "claude" || !OneShotRunArgs(name, words) {
 				// A cd prints no ID; any other command may add an unrelated one.

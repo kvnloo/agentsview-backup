@@ -1266,7 +1266,14 @@ func claudeParseSessionFrom(
 	}
 	// An unmatched result's call is stored; only a full parse can link it.
 	for _, link := range links {
-		if link.SubagentSessionID == "" && link.HasResult && hasLaunchedOutputID(DecodeContent(link.ResultContentRaw)) {
+		if link.SubagentSessionID != "" || !link.HasResult {
+			continue
+		}
+		content := link.ResultContentText
+		if content == "" {
+			content = DecodeContent(link.ResultContentRaw)
+		}
+		if hasLaunchedOutputID(content) {
 			return nil, nil, time.Time{}, 0, ErrClaudeIncrementalNeedsFullParse
 		}
 	}

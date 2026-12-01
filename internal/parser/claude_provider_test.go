@@ -1102,6 +1102,39 @@ func TestClaudeProviderFirstPromptReparseEligibleKinds(t *testing.T) {
 	}
 }
 
+func TestClaudeProviderParseIncrementalSavedLaunchedResultNeedsFullParse(t *testing.T) {
+	root := t.TempDir()
+	sourcePath := filepath.Join(root, "project", "incremental.jsonl")
+	sidecarPath := filepath.Join(root, "project", "incremental", "tool-results", "result.txt")
+	writeSourceFile(t, sidecarPath, `{"type":"result","session_id":"12345678-1234-1234-1234-123456789abc"}`)
+	initial := testjsonl.JoinJSONL(
+		`{"type":"user","timestamp":"2026-07-30T10:00:00Z","uuid":"u1","message":{"content":"run"}}`,
+		`{"type":"assistant","timestamp":"2026-07-30T10:00:01Z","uuid":"a1","parentUuid":"u1","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"claude -p hello --output-format json"}}]}}`,
+	)
+	writeSourceFile(t, sourcePath, initial)
+	placeholder := "<persisted-output>\nFull output saved to: " + sidecarPath + "\n</persisted-output>"
+	appended := testjsonl.JoinJSONL(
+		`{"type":"user","timestamp":"2026-07-30T10:00:02Z","uuid":"u2","parentUuid":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":` + strconv.Quote(placeholder) + `}]}}`,
+	)
+	f, err := os.OpenFile(sourcePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = f.WriteString(appended)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	source, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: "incremental"})
+	require.NoError(t, err)
+	require.True(t, ok)
+	outcome, status, err := provider.ParseIncremental(t.Context(), IncrementalRequest{
+		Source: source, Fingerprint: SourceFingerprint{Key: sourcePath, Size: int64(len(initial) + len(appended))},
+		SessionID: "incremental", Offset: int64(len(initial)), StartOrdinal: 2, LastEntryUUID: "a1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, IncrementalNeedsFullParse, status)
+	assert.True(t, outcome.ForceReplace)
+}
+
 func TestClaudeProviderParseIncrementalWebSearchResultNeedsFullParse(t *testing.T) {
 	root := t.TempDir()
 	sourcePath := filepath.Join(

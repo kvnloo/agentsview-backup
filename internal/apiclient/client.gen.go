@@ -32633,9 +32633,12 @@ type SyncSanitizeStats struct {
 
 type SyncStatusResponse struct {
 	// ArchiveStale Results may reflect the archive before a required parser rebuild
-	ArchiveStale bool          `json:"archive_stale"`
-	LastSync     string        `json:"last_sync" validate:"required"`
-	Progress     *SyncProgress `json:"progress,omitempty"`
+	ArchiveStale bool `json:"archive_stale"`
+
+	// CollectionOff Local session collection is off
+	CollectionOff bool          `json:"collection_off"`
+	LastSync      string        `json:"last_sync" validate:"required"`
+	Progress      *SyncProgress `json:"progress,omitempty"`
 
 	// StartupPending Startup ingestion has not completed successfully
 	StartupPending bool          `json:"startup_pending"`

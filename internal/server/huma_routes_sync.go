@@ -41,6 +41,7 @@ func syncEventDescription(op *huma.Operation) {
 }
 
 type syncStatusResponse struct {
+	CollectionOff  bool               `json:"collection_off" doc:"Local session collection is off"`
 	SyncPending    bool               `json:"sync_pending" doc:"Local ingestion is catching up after an idle period"`
 	ArchiveStale   bool               `json:"archive_stale" doc:"Results may reflect the archive before a required parser rebuild"`
 	UpgradePending bool               `json:"upgrade_pending" doc:"Some session results may be out of date after a scoped parser upgrade"`
@@ -207,6 +208,7 @@ func (s *Server) humaSyncStatus(
 	writesPaused := s.archiveWritesPaused()
 	if engine == nil {
 		return &jsonOutput[syncStatusResponse]{Body: syncStatusResponse{
+			CollectionOff:  s.collectionOff(),
 			ArchiveStale:   s.archiveStale(),
 			SyncPending:    s.syncPending(),
 			UpgradePending: upgradePending,
@@ -226,6 +228,7 @@ func (s *Server) humaSyncStatus(
 	}
 	return &jsonOutput[syncStatusResponse]{
 		Body: syncStatusResponse{
+			CollectionOff:  s.collectionOff(),
 			ArchiveStale:   s.archiveStale(),
 			SyncPending:    s.syncPending(),
 			UpgradePending: upgradePending,

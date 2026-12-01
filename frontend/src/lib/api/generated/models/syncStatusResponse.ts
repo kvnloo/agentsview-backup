@@ -7,6 +7,8 @@ import type { SyncSyncStats } from "./syncSyncStats.ts";
 export interface SyncStatusResponse {
   /** Results may reflect the archive before a required parser rebuild */
   archive_stale: boolean;
+  /** Local session collection is off */
+  collection_off: boolean;
   last_sync: string;
   progress?: SyncProgress;
   /** Startup ingestion has not completed successfully */

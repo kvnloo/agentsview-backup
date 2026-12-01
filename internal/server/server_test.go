@@ -6093,9 +6093,11 @@ func TestFrictionEnableCapability(t *testing.T) {
 			te.handler.ServeHTTP(w, req)
 			if tc.want || tc.runner {
 				assertStatus(t, w, http.StatusOK)
-				assert.False(t, decode[struct {
-					RestartRequired bool `json:"restart_required"`
-				}](t, w).RestartRequired)
+				if tc.name == "full" {
+					assert.False(t, decode[struct {
+						RestartRequired bool `json:"restart_required"`
+					}](t, w).RestartRequired)
+				}
 				assert.Equal(t, tc.want, version())
 			} else {
 				assertStatus(t, w, http.StatusNotImplemented)

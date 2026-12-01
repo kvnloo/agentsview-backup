@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/agentsview/internal/remotesync"
 	"go.kenn.io/agentsview/internal/storage"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
+	"go.kenn.io/agentsview/internal/testutil"
 )
 
 type collectionTestPusher struct{ push func(context.Context) }
@@ -139,7 +140,7 @@ func TestReplicaWatchJoinsRemoteWorkerOnShutdown(t *testing.T) {
 	select {
 	case <-done:
 		assert.Fail(t, "watch returned before its worker exited")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check; the worker is held until release
 	}
 	close(release)
 	select {
@@ -163,7 +164,7 @@ func TestRemoteHostBudgetStartsAfterLockAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			database := dbtest.OpenTestDB(t)
 			cfg := config.Config{DataDir: t.TempDir(), DBPath: database.Path(), AgentDirs: map[parser.AgentType][]string{}}
-			host := config.RemoteHost{Host: "fixture", Transport: config.RemoteTransportSSH, FullSyncTimeout: 40 * time.Millisecond}
+			host := config.RemoteHost{Host: "fixture", Transport: config.RemoteTransportSSH, FullSyncTimeout: 40 * time.Millisecond} //nolint:kennlint // deadlinetest: the held lock outlasts the host deadline
 			engine := syncpkg.NewEngine(t.Context(), database, localSyncEngineConfig(cfg))
 			defer engine.Close()
 			old := runRemoteHostSync
@@ -197,9 +198,30 @@ func TestRemoteHostBudgetStartsAfterLockAdmission(t *testing.T) {
 				_, err := scheduledRemoteAttempt(t.Context(), cfg, database, engine, host)()
 				done <- err
 			}()
-			time.Sleep(100 * time.Millisecond)
+			blockedIn := "lockctx.Lock"
+			if tc.startup && tc.engineHeld {
+				blockedIn = "lockSyncWithProgress"
+			}
+			observed := assert.Eventually(t, func() bool {
+				return testutil.GoroutineBlockedOnMutexIn(blockedIn)
+			}, 10*time.Second, 5*time.Millisecond, "contender must reach the held lock")
+			unexpected := false
+			if observed {
+				select {
+				case <-called:
+					assert.Fail(t, "remote sync entered while the lock was held")
+					unexpected = true
+				case <-done:
+					assert.Fail(t, "contender returned while the lock was held")
+					unexpected = true
+				case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check; the held lock keeps the contender out beyond the host deadline
+				}
+			}
 			close(release)
 			require.NoError(t, <-lockDone)
+			if unexpected {
+				return
+			}
 			require.NoError(t, <-done)
 			require.NoError(t, <-called, "waiting for a shared lock must not consume the host budget")
 		})
@@ -209,7 +231,7 @@ func TestRemoteHostBudgetStartsAfterLockAdmission(t *testing.T) {
 func TestWatchStartupStalledFirstHostDoesNotBlockHealthyHost(t *testing.T) {
 	database := dbtest.OpenTestDB(t)
 	cfg := config.Config{DataDir: t.TempDir(), DBPath: database.Path(), AgentDirs: map[parser.AgentType][]string{}}
-	hosts := []config.RemoteHost{{Host: "stalled", Transport: config.RemoteTransportSSH, FullSyncTimeout: 30 * time.Millisecond}, {Host: "healthy", Transport: config.RemoteTransportSSH}}
+	hosts := []config.RemoteHost{{Host: "stalled", Transport: config.RemoteTransportSSH, FullSyncTimeout: 30 * time.Millisecond}, {Host: "healthy", Transport: config.RemoteTransportSSH}} //nolint:kennlint // deadlinetest: the stalled host waits for its deadline before the healthy host runs
 	old := runRemoteHostSync
 	t.Cleanup(func() { runRemoteHostSync = old })
 	runRemoteHostSync = func(ctx context.Context, _ config.Config, database *db.DB, host config.RemoteHost, _ bool) (remotesync.SyncStats, error) {

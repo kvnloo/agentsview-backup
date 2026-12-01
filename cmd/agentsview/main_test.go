@@ -1683,41 +1683,41 @@ func TestRemoteHostSyncFuncDoesNotForceFullWhenDatabaseNeedsResync(t *testing.T)
 		"scheduled remote sync should let per-host version tracking rebuild without forcing explicit-full")
 }
 
-func TestCollectorOnlyScheduledRemoteSyncDoesNotLoopFullAfterUpgrade(t *testing.T) {
+// newRemoteClaudeFixture serves a synthetic Claude session through the real remote API.
+func newRemoteClaudeFixture(t *testing.T, hook func(*http.Request)) *httptest.Server {
+	t.Helper()
 	remoteAgentDir := t.TempDir()
 	projDir := filepath.Join(remoteAgentDir, "-home-proj")
 	require.NoError(t, os.MkdirAll(projDir, 0o755))
-	sessionFile := filepath.Join(projDir, "remote-sess.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte(testjsonl.NewSessionBuilder().
+	require.NoError(t, os.WriteFile(filepath.Join(projDir, "remote-sess.jsonl"), []byte(testjsonl.NewSessionBuilder().
 		AddClaudeUser("2026-01-01T00:00:00Z", "hello from remote").
-		AddClaudeAssistant("2026-01-01T00:00:01Z", "hi from remote").
-		String()), 0o644))
-
+		AddClaudeAssistant("2026-01-01T00:00:01Z", "hi from remote").String()), 0o644))
 	remoteDataDir := t.TempDir()
 	remoteDB, err := db.Open(t.Context(), filepath.Join(remoteDataDir, "sessions.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, remoteDB.Close()) })
-
-	remoteCfg := config.Config{
-		Host:      "127.0.0.1",
-		DataDir:   remoteDataDir,
-		AuthToken: "remote-token",
-		AgentDirs: map[parser.AgentType][]string{
-			parser.AgentClaude: {remoteAgentDir},
-		},
-	}
-	var manifestRequests, archiveRequests atomic.Int32
-	remoteHandler := server.New(remoteCfg, remoteDB, nil).Handler()
+	remoteCfg := config.Config{Host: "127.0.0.1", DataDir: remoteDataDir, AuthToken: "remote-token", AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {remoteAgentDir}}}
+	handler := server.New(remoteCfg, remoteDB, nil).Handler()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hook != nil {
+			hook(r)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestCollectorOnlyScheduledRemoteSyncDoesNotLoopFullAfterUpgrade(t *testing.T) {
+	var manifestRequests, archiveRequests atomic.Int32
+	ts := newRemoteClaudeFixture(t, func(r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/remote-sync/manifest":
 			manifestRequests.Add(1)
 		case "/api/v1/remote-sync/archive":
 			archiveRequests.Add(1)
 		}
-		remoteHandler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(ts.Close)
+	})
 
 	collectorDataDir := t.TempDir()
 	collectorCfg := config.Config{

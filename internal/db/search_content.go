@@ -1682,7 +1682,7 @@ func LexicalAnchorScopeSQL(f ContentSearchFilter, sessionAlias, anchorAlias stri
 	if f.Scope != "top" && f.Scope != "subordinate" {
 		return dialect.TrueLiteral()
 	}
-	predicate := "(" + SubordinateSessionSQL(sessionAlias) + " OR COALESCE(" + anchorAlias + ".is_sidechain, " + dialect.FalseLiteral() + "))"
+	predicate := "(" + dialect.SubordinateSession(sessionAlias) + " OR COALESCE(" + anchorAlias + ".is_sidechain, " + dialect.FalseLiteral() + "))"
 	if f.Scope == "top" {
 		return "NOT " + predicate
 	}

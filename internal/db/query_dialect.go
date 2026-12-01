@@ -83,8 +83,23 @@ type QueryDialect struct {
 	prLinkPredicate func(col, repoPh, numPh, hostPh string) string
 	// orphanPredicate renders the "parent row is missing" test used by
 	// BuildCanonicalRootWhere. Nil uses the configured parent relation.
-	orphanPredicate func(sessionAlias, parentAlias string) string
-	rootExclusion   func(sessionAlias string) string
+	orphanPredicate    func(sessionAlias, parentAlias string) string
+	rootExclusion      func(sessionAlias string) string
+	subordinateSession func(string) string
+}
+
+// WithSubordinateSession overrides session classification for content search.
+func (d QueryDialect) WithSubordinateSession(predicate func(string) string) QueryDialect {
+	d.subordinateSession = predicate
+	return d
+}
+
+// SubordinateSession renders the session-level content-search predicate.
+func (d QueryDialect) SubordinateSession(alias string) string {
+	if d.subordinateSession != nil {
+		return d.subordinateSession(alias)
+	}
+	return SubordinateSessionSQL(alias)
 }
 
 // Position renders substring position syntax and panics for unsupported dialects.

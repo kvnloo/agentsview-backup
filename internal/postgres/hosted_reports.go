@@ -54,7 +54,7 @@ func (h *HostedStore) SearchContent(ctx context.Context, f db.ContentSearchFilte
 			m := &p.Matches[i]
 			r.add(&m.SessionID)
 			r.sourceMachines(m.SessionID, &m.SourceMachines)
-			r.link(m.SessionID, "parent", &m.ParentSessionID)
+			r.searchParent(m.SessionID, &m.ParentSessionID, &m.Relationship)
 			m.ContextBefore = r.messages(m.ContextBefore)
 			m.ContextAfter = r.messages(m.ContextAfter)
 		}

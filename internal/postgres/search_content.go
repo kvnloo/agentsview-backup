@@ -165,8 +165,9 @@ func (s *Store) searchContentSubstringPG(
 	escapedPat := escapeLike(f.Pattern)
 
 	pb := &paramBuilder{
-		n:    len(scopeArgs),
-		args: append([]any{}, scopeArgs...),
+		n:      len(scopeArgs),
+		hosted: s.hostedRelations,
+		args:   append([]any{}, scopeArgs...),
 	}
 
 	var branches []string
@@ -191,7 +192,7 @@ func (s *Store) searchContentSubstringPG(
 		branches = append(branches, pgToolResultContentBranch(f, escapedPat, pb))
 		branches = append(branches, pgToolResultEventsBranch(f, escapedPat, pb))
 		predicate := fmt.Sprintf("it.text ILIKE '%%'||%s||'%%' ESCAPE E'\\\\'", pb.add("%"+escapedPat+"%"))
-		branches = append(branches, pgImageTextBranches(f, predicate, "snippet", "")...)
+		branches = append(branches, pgImageTextBranches(f, predicate, "snippet", "", pb)...)
 	}
 	if len(branches) == 0 {
 		return db.ContentSearchPage{}, nil
@@ -264,7 +265,7 @@ func pgMessagesBranch(
 			db.PostgresSystemPrefixSQL("m.content", "m.role")
 	}
 
-	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 
 	// Select the full content; the snippet is windowed and redacted in Go.
 	return fmt.Sprintf(`
@@ -344,7 +345,7 @@ func pgToolInputBranch(
 		JOIN scoped sc ON sc.id = tc.session_id
 		JOIN messages m ON m.session_id = tc.session_id
 			AND m.ordinal = tc.message_ordinal
-		WHERE %s AND %s`, from, where, db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect()))
+		WHERE %s AND %s`, from, where, db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect()))
 }
 
 // pgToolResultContentBranch matches result_content when the call has no result
@@ -377,7 +378,7 @@ func pgToolResultContentBranch(
 			  AND tre.tool_use_id = tc.tool_use_id
 			  AND tc.tool_use_id <> ''
 		  )`,
-		ilikeParam) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		ilikeParam) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 }
 
 // pgToolResultEventsBranch matches tool_result_events.content.
@@ -402,7 +403,7 @@ func pgToolResultEventsBranch(
 		JOIN scoped sc ON sc.id = tre.session_id
 		`+eventAnchorJoin+`
 		WHERE tre.content ILIKE '%%'||%s||'%%' ESCAPE E'\\'`,
-		ilikeParam) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		ilikeParam) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 }
 
 // scanPGContentMatches runs query and assembles a ContentSearchPage. The
@@ -556,8 +557,9 @@ func (s *Store) pgRegexCandidateRows(
 		scopeWhere, scopeArgs, "id", f.ExcludeSessionIDs)
 
 	pb := &paramBuilder{
-		n:    len(scopeArgs),
-		args: append([]any{}, scopeArgs...),
+		n:      len(scopeArgs),
+		hosted: s.hostedRelations,
+		args:   append([]any{}, scopeArgs...),
 	}
 
 	var branches []string
@@ -576,7 +578,7 @@ func (s *Store) pgRegexCandidateRows(
 		branches = append(branches,
 			pgToolResultEventsCandidateBranch(f, lit, pb))
 		branches = append(branches, pgImageTextBranches(
-			f, pgPrefilterClause("it.text", lit, pb), "body", ", FALSE AS legacy_thinking")...)
+			f, pgPrefilterClause("it.text", lit, pb), "body", ", FALSE AS legacy_thinking", pb)...)
 	}
 	if len(branches) == 0 {
 		q := "SELECT '' AS session_id, '' AS project, '' AS agent, " +
@@ -643,7 +645,7 @@ func pgMessagesCandidateBranch(
 			db.PostgresSystemPrefixSQL("m.content", "m.role")
 	}
 
-	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	return fmt.Sprintf(`
 		SELECT m.session_id, s.project, s.agent,
 			s.transcript_revision,
@@ -676,10 +678,10 @@ func pgToolInputCandidateBranch(
 	}
 	prefilter := pgPrefilterClause("tc.input_json", lit, pb)
 	from := "tool_calls tc"
-	where := prefilter + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	where := prefilter + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	if selective && !pgToolInputScoped(f) {
 		from = "(SELECT * FROM tool_calls tc WHERE " + prefilter + " OFFSET 0) tc"
-		where = db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		where = db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	}
 
 	return "\n\t\tSELECT tc.session_id, s.project, s.agent,\n\t\t\ts.transcript_revision,\n\t\t\t'tool_input' AS location, 'assistant' AS role, tc.tool_name,\n\t\t\ttc.message_ordinal AS ordinal, m.timestamp AS ts,\n\t\t\ttc.input_json AS body, 1 AS src, tc.id AS row_id, FALSE AS legacy_thinking,\n\t\t\tCOALESCE(s.ended_at, s.started_at, s.created_at) AS sort_ts\n\t\tFROM " + from + "\n\t\tJOIN sessions s ON s.id = tc.session_id\n\t\tJOIN scoped sc ON sc.id = tc.session_id\n\t\tJOIN messages m ON m.session_id = tc.session_id\n\t\t\tAND m.ordinal = tc.message_ordinal\n\t\tWHERE " + where
@@ -690,7 +692,7 @@ func pgToolResultContentCandidateBranch(
 	f db.ContentSearchFilter, lit []db.RegexText, pb *paramBuilder,
 ) string {
 	prefilter := pgPrefilterClause("tc.result_content", lit, pb)
-	prefilter += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	prefilter += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 
 	return fmt.Sprintf(`
 		SELECT tc.session_id, s.project, s.agent,
@@ -721,7 +723,7 @@ func pgToolResultEventsCandidateBranch(
 ) string {
 	eventAnchorJoin := db.LexicalEventAnchorJoinSQL(f.Scope)
 	prefilter := pgPrefilterClause("tre.content", lit, pb)
-	prefilter += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	prefilter += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 
 	return "\n\t\tSELECT tre.session_id, s.project, s.agent,\n\t\t\ts.transcript_revision,\n\t\t\t'tool_result' AS location, 'assistant' AS role, '' AS tool_name,\n\t\t\ttre.tool_call_message_ordinal AS ordinal, tre.timestamp AS ts,\n\t\t\ttre.content AS body, 3 AS src, tre.id AS row_id, FALSE AS legacy_thinking,\n\t\t\tCOALESCE(s.ended_at, s.started_at, s.created_at) AS sort_ts\n\t\tFROM tool_result_events tre\n\t\tJOIN sessions s ON s.id = tre.session_id\n\t\tJOIN scoped sc ON sc.id = tre.session_id\n" + eventAnchorJoin + "\n\t\tWHERE " + prefilter
 }
@@ -729,7 +731,7 @@ func pgToolResultEventsCandidateBranch(
 // pgImageTextBranches search extracted image text as more tool_result content,
 // anchored like the result_content and event branches. A call or event can hold
 // several images, so the final text column breaks ordering ties.
-func pgImageTextBranches(f db.ContentSearchFilter, predicate, body, extra string) []string {
+func pgImageTextBranches(f db.ContentSearchFilter, predicate, body, extra string, pb *paramBuilder) []string {
 	call := fmt.Sprintf(`
 		SELECT DISTINCT tc.session_id, s.project, s.agent,
 			s.transcript_revision,
@@ -752,7 +754,7 @@ func pgImageTextBranches(f db.ContentSearchFilter, predicate, body, extra string
 			WHERE tre.session_id = tc.session_id
 			  AND tre.tool_use_id = tc.tool_use_id
 			  AND tc.tool_use_id <> ''
-		  )`, body, extra, predicate) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		  )`, body, extra, predicate) + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	event := fmt.Sprintf(`
 		SELECT DISTINCT tre.session_id, s.project, s.agent,
 			s.transcript_revision,
@@ -771,7 +773,7 @@ func pgImageTextBranches(f db.ContentSearchFilter, predicate, body, extra string
 		JOIN scoped sc ON sc.id = tre.session_id
 		%[4]s
 		WHERE it.source_kind = 'event' AND %[3]s`, body, extra, predicate, db.LexicalEventAnchorJoinSQL(f.Scope)) +
-		" AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		" AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	return []string{call, event}
 }
 
@@ -806,7 +808,7 @@ func pgThinkingBranch(f db.ContentSearchFilter, escapedPat string, pb *paramBuil
 	if f.ExcludeSystem {
 		sysPred = "m.is_system = FALSE AND " + db.PostgresSystemPrefixSQL("m.content", "m.role")
 	}
-	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	return fmt.Sprintf(`SELECT m.session_id, s.project, s.agent,
         s.transcript_revision,
         'thinking' AS location, m.role, '' AS tool_name, m.ordinal,
@@ -830,7 +832,7 @@ func pgThinkingCandidateBranch(f db.ContentSearchFilter, lit []db.RegexText, pb 
 		}
 		sysPred = "m.is_system = FALSE AND " + prefix
 	}
-	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+	sysPred += " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", pb.searchDialect())
 	return fmt.Sprintf(`SELECT m.session_id, s.project, s.agent,
         s.transcript_revision,
         'thinking' AS location, m.role, '' AS tool_name, m.ordinal,
@@ -853,7 +855,7 @@ func (s *Store) searchContentWordsPG(
 		sysPred = "m.is_system = FALSE AND " + db.PostgresSystemPrefixSQL("m.content", "m.role")
 	}
 	from := "FROM messages m JOIN scoped s ON s.id = m.session_id WHERE " +
-		sysPred + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", db.PostgresQueryDialect())
+		sysPred + " AND " + db.LexicalAnchorScopeSQL(f, "s", "m", s.sessionDialect())
 	var page db.ContentSearchPage
 	var err error
 	for _, all := range []bool{true, false} {

@@ -93,6 +93,11 @@ func (r *hostedRefs) sessionParent(owner string, p **string, plural *[]string, r
 	r.parents = append(r.parents, hostedLink{owner: owner, optional: p, plural: plural, relationship: relationship})
 }
 
+func (r *hostedRefs) searchParent(owner string, p, relationship *string) {
+	r.link(owner, "parent", p)
+	r.parents = append(r.parents, hostedLink{owner: owner, field: p, relationship: relationship})
+}
+
 func (r *hostedRefs) add(p *string) {
 	if p != nil && *p != "" {
 		r.fields = append(r.fields, p)
@@ -260,6 +265,16 @@ func (r *hostedRefs) mapIDs(ctx context.Context, h *HostedStore) error {
 		}
 		slices.Sort(variants)
 		variants = slices.Compact(variants)
+		if p.field != nil {
+			*p.field = ""
+			if len(variants) == 1 {
+				*p.field = variants[0]
+			}
+			if spawned[p.owner] {
+				*p.relationship = "subagent"
+			}
+			continue
+		}
 		*p.optional = nil
 		*p.plural = nil
 		if spawned[p.owner] {

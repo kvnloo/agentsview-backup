@@ -341,7 +341,7 @@ func (s *Store) classifyUnitlessHybridHitsPG(
 	for k, i := range idxs {
 		hits[i].ordinalStart, hits[i].ordinalEnd = ranges[k][0], ranges[k][1]
 		hits[i].subordinate = anchors[k].Sidechain ||
-			db.SubordinateSession(metas[k].relationship, metas[k].parentSessionID)
+			metas[k].subordinate
 	}
 	return nil
 }

@@ -372,7 +372,7 @@ func collectLaunchedResults(calls map[string]*ParsedToolCall, outputs map[string
 	for _, result := range results {
 		if calls[result.ToolUseID] != nil {
 			failed[result.ToolUseID] = failed[result.ToolUseID] || result.Status == "errored"
-			outputs[result.ToolUseID] += DecodeContent(result.ContentRaw) + "\n"
+			outputs[result.ToolUseID] += result.DecodedContent() + "\n"
 		}
 	}
 }

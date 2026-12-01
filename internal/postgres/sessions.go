@@ -145,8 +145,16 @@ const pgSessionCols = pgSessionBaseCols + `,
 
 // paramBuilder generates numbered PostgreSQL placeholders.
 type paramBuilder struct {
-	n    int
-	args []any
+	hosted bool
+	n      int
+	args   []any
+}
+
+func (pb *paramBuilder) searchDialect() db.QueryDialect {
+	if pb.hosted {
+		return db.PostgresQueryDialect().WithSubordinateSession(hostedSubordinateSessionSQL)
+	}
+	return db.PostgresQueryDialect()
 }
 
 func (pb *paramBuilder) add(v any) string {

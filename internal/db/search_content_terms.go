@@ -228,7 +228,7 @@ func buildTermsSearchSQL(
 		dialect.falseLiteral, frag.systemPrefix("m.content", "m.role"),
 		prefilter.String(), strings.Join(exchangeHits, ""),
 		frag.timestamp, frag.messageText, frag.sessionSort,
-		dialect.trueLiteral, SubordinateSessionSQL("s"),
+		dialect.trueLiteral, dialect.SubordinateSession("s"),
 		dialect.trueLiteral, dialect.falseLiteral,
 		strings.Join(hitTests, " AND "), frag.bodyAgg,
 		strings.Join(predicates, " AND "), frag.orderBySort,

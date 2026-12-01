@@ -170,6 +170,7 @@ type pgAnchorKey struct {
 // anchor message row's classification columns — the PG twin of internal/db's
 // contentAnchorMeta.
 type pgAnchorMeta struct {
+	subordinate     bool
 	machine         string
 	displayName     *string
 	relationship    string
@@ -220,7 +221,7 @@ func (s *Store) deriveLexicalUnitsPG(
 		matches[i].ParentSessionID = metas[i].parentSessionID
 		matches[i].Sidechain = anchors[i].Sidechain
 		matches[i].Subordinate = anchors[i].Sidechain ||
-			db.SubordinateSession(metas[i].relationship, metas[i].parentSessionID)
+			metas[i].subordinate
 	}
 	return nil
 }
@@ -282,7 +283,7 @@ func (s *Store) lookupAnchorMetaChunkPG(
 	query := "WITH refs(session_id, ordinal) AS (VALUES " +
 		strings.Join(values, ", ") + ") " +
 		"SELECT r.session_id, r.ordinal, " +
-		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), " +
+		"s.relationship_type, COALESCE(s.parent_session_id,''), " + s.sessionDialect().SubordinateSession("s") + ", s.machine, COALESCE(s.display_name, s.session_name), " +
 		"m.role, m.is_sidechain, " +
 		"CASE WHEN m.is_system = FALSE AND " +
 		db.PostgresSystemPrefixSQL("m.content", "m.role") +
@@ -300,7 +301,7 @@ func (s *Store) lookupAnchorMetaChunkPG(
 		var key pgAnchorKey
 		var meta pgAnchorMeta
 		if err := rows.Scan(&key.sessionID, &key.ordinal,
-			&meta.relationship, &meta.parentSessionID,
+			&meta.relationship, &meta.parentSessionID, &meta.subordinate,
 			&meta.machine, &meta.displayName,
 			&meta.role, &meta.sidechain, &meta.embeddable); err != nil {
 			return fmt.Errorf("scanning match anchor: %w", err)

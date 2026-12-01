@@ -110,12 +110,17 @@ func (s *Store) sessionDialect() db.QueryDialect {
 		return d
 	}
 	d = d.WithMachinePredicate(hostedMachinePredicate)
+	d = d.WithSubordinateSession(hostedSubordinateSessionSQL)
 	d = d.WithRootExclusion(func(child string) string {
 		return "(" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawCallParentEdgesSQL + ") pe WHERE pe.child_id=" + child + ".id))"
 	})
 	return d.WithParentRelation(func(child, parent string) string {
 		return "((" + child + ".provenance_kind='legacy' AND " + child + ".parent_session_id=" + parent + ".id) OR (" + child + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawParentEdgesSQL + ") pe WHERE pe.child_id=" + child + ".id AND pe.parent_id=" + parent + ".id)))"
 	})
+}
+
+func hostedSubordinateSessionSQL(alias string) string {
+	return "(" + db.SubordinateSessionSQL(alias) + " OR (" + alias + ".provenance_kind='raw' AND EXISTS(SELECT 1 FROM (" + hostedRawCallParentEdgesSQL + ") pe WHERE pe.child_id=" + alias + ".id)))"
 }
 
 // Resolve the same contextual parent relation once, before sidebar root and

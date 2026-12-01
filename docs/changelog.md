@@ -11,6 +11,9 @@ The latest release is
 
 **Improvements**
 
+- Save a default remote server for session, recall, insight and MCP reads,
+  with `--local` available for workstation reads.
+
 - A PostgreSQL push watcher that owns the archive now collects scheduled remote
   hosts before its first push and on their intervals. Manual hosts remain manual.
 

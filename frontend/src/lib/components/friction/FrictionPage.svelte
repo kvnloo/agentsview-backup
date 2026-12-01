@@ -5,7 +5,10 @@
   import { ChevronLeftIcon, ChevronRightIcon, CircleCheckIcon, LogsIcon } from "../../icons.js";
   import { friction } from "../../stores/friction.svelte.js";
   import { router } from "../../stores/router.svelte.js";
+  import { settings } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
+  import type { SettingsUpdateRequest } from "../../api/generated/index.js";
+  import RestartAction from "../settings/RestartAction.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
   import FrictionHeadline from "./FrictionHeadline.svelte";
   import FrictionMarkdownPanel from "./FrictionMarkdownPanel.svelte";
@@ -39,6 +42,29 @@
   const canFile = $derived(buildAllowed && friction.kataReady);
   // A pause only matters where the server files patterns automatically.
   const autoFile = $derived(sync.serverVersion?.friction_auto_file === true);
+  // The server can save friction_enabled and restart itself into it.
+  const canEnable = $derived(sync.serverVersion?.friction_can_enable === true);
+  let turningOn = $state(false);
+  let turnOnError = $state<string | null>(null);
+  const turnOnBusy = $derived(turningOn && (settings.saving || settings.restarting));
+  // A refused or lost restart, or a server that turned out unable to
+  // restart, hands over to the shared restart controls.
+  const turnOnStalled = $derived(
+    turningOn && !settings.restarting && (settings.restartFailed || !settings.restartSupported),
+  );
+
+  // A successful restart reloads the page, which then shows the empty list.
+  async function turnOn() {
+    turningOn = true;
+    turnOnError = null;
+    const patch: SettingsUpdateRequest = { friction_enabled: true };
+    if (await settings.save(patch as Parameters<typeof settings.save>[0])) {
+      await settings.restartDaemon();
+    } else {
+      turningOn = false;
+      turnOnError = settings.saveError;
+    }
+  }
   let kataChecked = false;
   $effect(() => {
     if (buildAllowed && !kataChecked) {
@@ -224,11 +250,30 @@
         <EmptyState
           align="top"
           title={m.friction_disabled_title()}
-          description={m.friction_disabled_hint()}
+          description={sync.serverVersion
+            ? canEnable
+              ? m.friction_enable_hint()
+              : m.friction_disabled_hint()
+            : undefined}
         >
           {#snippet icon()}
             <LogsIcon size="24" strokeWidth="1.75" />
           {/snippet}
+          {#if canEnable}
+            {#if turnOnStalled}
+              <RestartAction notice="" recoverySteps={false} />
+            {:else}
+              <Button
+                size="sm"
+                label={turnOnBusy ? m.settings_restart_restarting() : m.friction_turn_on()}
+                disabled={turnOnBusy}
+                onclick={() => void turnOn()}
+              />
+            {/if}
+            {#if turnOnError}
+              <p class="build-status error" role="alert">{turnOnError}</p>
+            {/if}
+          {/if}
         </EmptyState>
       {/if}
     {:else if friction.errors.digest}

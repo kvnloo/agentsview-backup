@@ -2,14 +2,15 @@
      share one restart, so the busy and failed states live in the store.
      Where the server cannot restart itself, the notice says to
      restart the way AgentsView was started, unless `manual` is off because
-     the notice needs no restart. -->
+     the notice needs no restart, and `recoverySteps` off drops the
+     terminal steps after a failed restart. -->
 <script lang="ts">
   import { Button } from "@kenn-io/kit-ui";
   import { m } from "../../i18n/index.js";
   import { settings } from "../../stores/settings.svelte.js";
   import InlineCode from "../shared/InlineCode.svelte";
 
-  let { notice, manual = true }: { notice: string; manual?: boolean } = $props();
+  let { notice, manual = true, recoverySteps = true }: { notice: string; manual?: boolean; recoverySteps?: boolean } = $props();
 </script>
 
 <div class="restart-action">
@@ -59,10 +60,12 @@
           {m.settings_restart_reason({ error: settings.restartError.replace(/[.\s]+$/, "") })}
         </p>
       {/if}
-      <ol class="restart-text restart-steps">
-        <li>{#each m.settings_restart_address({ command: "agentsview serve status" }).split("agentsview serve status") as part, i}{#if i}<InlineCode>agentsview serve status</InlineCode>{/if}{part}{/each}</li>
-        <li>{m.settings_restart_if_stopped()}</li>
-      </ol>
+      {#if recoverySteps}
+        <ol class="restart-text restart-steps">
+          <li>{#each m.settings_restart_address({ command: "agentsview serve status" }).split("agentsview serve status") as part, i}{#if i}<InlineCode>agentsview serve status</InlineCode>{/if}{part}{/each}</li>
+          <li>{m.settings_restart_if_stopped()}</li>
+        </ol>
+      {/if}
     </div>
   {/if}
 </div>

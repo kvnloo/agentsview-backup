@@ -224,7 +224,7 @@ func (s *Server) humaGetVersion(
 	version.InsightGenerationAvailable = supportsInsightGeneration(s.db)
 	_, version.SessionStatsAvailable = s.db.(*db.DB)
 	version.FrictionAvailable = s.frictionRunner != nil
-	version.FrictionCanEnable = !version.FrictionAvailable && review.Supported(s.db) && s.restartSupported()
+	version.FrictionCanEnable = !version.FrictionAvailable && s.restartSupported() && review.Supported(s.db, false)
 	_, version.FrictionReadable = s.db.(db.FrictionReader)
 	version.FrictionBuildAllowed = version.FrictionAvailable && s.frictionRunAllowed(ctx)
 	if restrictedIngress(ctx) {

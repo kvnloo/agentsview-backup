@@ -29,7 +29,7 @@ func newFrictionRunner(cfg config.Config, store frictionRunnerStore, now func() 
 	if !cfg.Friction.Enabled || store == nil {
 		return nil, nil
 	}
-	if !review.Supported(store) {
+	if !review.Supported(store, store.ReadOnly()) {
 		log.Print("friction review disabled: store cannot run Friction Log")
 		return nil, nil
 	}

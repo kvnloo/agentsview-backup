@@ -3,7 +3,8 @@ package review
 import "go.kenn.io/agentsview/internal/config"
 
 // Supported reports whether the store can build Friction Log digests.
-func Supported(store interface{ ReadOnly() bool }) bool {
+// readOnly is the store's current read-only state.
+func Supported(store any, readOnly bool) bool {
 	if store == nil {
 		return false
 	}
@@ -13,5 +14,5 @@ func Supported(store interface{ ReadOnly() bool }) bool {
 	if capable, ok := store.(interface{ FrictionAvailable() bool }); ok {
 		return capable.FrictionAvailable()
 	}
-	return !store.ReadOnly()
+	return !readOnly
 }

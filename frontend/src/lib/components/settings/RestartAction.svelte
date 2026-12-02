@@ -2,8 +2,8 @@
      share one restart, so the busy and failed states live in the store.
      Where the server cannot restart itself, the notice says to
      restart the way AgentsView was started, unless `manual` is off because
-     the notice needs no restart, and `recoverySteps` off drops the
-     terminal steps after a failed restart. -->
+     the notice needs no restart, and `recoverySteps` off keeps only the
+     manual-restart step after a failed restart. -->
 <script lang="ts">
   import { Button } from "@kenn-io/kit-ui";
   import { m } from "../../i18n/index.js";
@@ -70,6 +70,8 @@
           <li>{#each m.settings_restart_address({ command: "agentsview serve status" }).split("agentsview serve status") as part, i}{#if i}<InlineCode>agentsview serve status</InlineCode>{/if}{part}{/each}</li>
           <li>{m.settings_restart_if_stopped()}</li>
         </ol>
+      {:else}
+        <p class="restart-text">{m.settings_restart_if_stopped()}</p>
       {/if}
     </div>
   {/if}

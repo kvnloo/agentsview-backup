@@ -115,6 +115,7 @@ class SettingsStore {
   restarting: boolean = $state(false);
   restartFailed: boolean = $state(false);
   restartCanRetry: boolean = $state(false);
+  frictionEnableServer: string | null = $state(null);
   private originalInstance = "";
   private restartUncertain = false;
   /** The server the last restart attempt was sent to, kept for rechecks. */
@@ -130,6 +131,7 @@ class SettingsStore {
     if (serverUrl !== this.serverUrl) {
       this.serverUrl = serverUrl;
       insights.resetAgent();
+      this.frictionEnableServer = null;
       this.restartFailed = false;
       this.restartCanRetry = false;
       this.restartError = null;

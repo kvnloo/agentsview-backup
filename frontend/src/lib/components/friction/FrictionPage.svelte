@@ -8,7 +8,7 @@
   import { settings } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import type { SettingsUpdateRequest } from "../../api/generated/index.js";
-  import { getServerUrl } from "../../api/runtime.js";
+  import { getServerUrl, SERVER_URL_CHANGE_EVENT } from "../../api/runtime.js";
   import RestartAction from "../settings/RestartAction.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
   import FrictionHeadline from "./FrictionHeadline.svelte";
@@ -45,7 +45,8 @@
   const autoFile = $derived(sync.serverVersion?.friction_auto_file === true);
   // The server can save friction_enabled and restart itself into it.
   const canEnable = $derived(sync.serverVersion?.friction_can_enable === true);
-  let turningOn = $state(false);
+  let selectedServer = $state(getServerUrl());
+  const turningOn = $derived(settings.frictionEnableServer === selectedServer);
   let turnOnError = $state<string | null>(null);
   const turnOnBusy = $derived(turningOn && (settings.saving || settings.restarting));
   // A refused or lost restart, or a server that turned out unable to
@@ -58,14 +59,14 @@
   async function turnOn() {
     if (settings.saving) return;
     const server = getServerUrl();
-    turningOn = true;
+    settings.frictionEnableServer = server;
     turnOnError = null;
     const patch: SettingsUpdateRequest = { friction_enabled: true };
     if (await settings.save(patch as Parameters<typeof settings.save>[0])) {
       if (getServerUrl() === server) await settings.restartDaemon();
-      else turningOn = false;
+      else if (settings.frictionEnableServer === server) settings.frictionEnableServer = null;
     } else {
-      turningOn = false;
+      if (settings.frictionEnableServer === server) settings.frictionEnableServer = null;
       turnOnError = settings.saveError;
     }
   }
@@ -141,6 +142,9 @@
 
   onMount(() => {
     void friction.load(initialDate);
+    const updateServer = () => (selectedServer = getServerUrl());
+    window.addEventListener(SERVER_URL_CHANGE_EVENT, updateServer);
+    return () => window.removeEventListener(SERVER_URL_CHANGE_EVENT, updateServer);
   });
 
   onDestroy(() => {

@@ -670,6 +670,8 @@ describe("FrictionPage", () => {
     });
 
     afterEach(() => {
+      settings.frictionEnableServer = null;
+      settings.restarting = false;
       settings.restartSupported = false;
       settings.restartFailed = false;
       settings.restartError = null;
@@ -765,6 +767,52 @@ describe("FrictionPage", () => {
       finishRestart();
       await tick();
       expect(document.body.textContent).toContain("Check connection");
+    });
+
+    it("shows a refused restart after leaving and returning to Friction Log", async () => {
+      let refuseRestart!: () => void;
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(settings, "restartDaemon").mockImplementation(() => {
+        settings.restarting = true;
+        return new Promise((resolve) => {
+          refuseRestart = () => {
+            settings.restarting = false;
+            settings.restartFailed = true;
+            settings.restartError = "Address is in use";
+            resolve();
+          };
+        });
+      });
+      await render();
+      turnOnButton()!.click();
+      await vi.waitFor(() => expect(settings.restarting).toBe(true));
+      await unmount(component!);
+      component = undefined;
+      refuseRestart();
+      await render();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Address is in use"));
+      expect(document.body.textContent).toContain("Restart now");
+      expect(turnOnButton()).toBeUndefined();
+    });
+
+    it("keeps restart recovery on the server where enabling started", async () => {
+      const originalServer = getServerUrl();
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+        settings.restartFailed = true;
+        settings.restartError = "Restart refused";
+      });
+      try {
+        await render();
+        turnOnButton()!.click();
+        await vi.waitFor(() => expect(document.body.textContent).toContain("Restart refused"));
+        setServerUrl("https://other.example");
+        await tick();
+        expect(turnOnButton()).toBeDefined();
+        expect(document.body.textContent).not.toContain("Restart refused");
+      } finally {
+        setServerUrl(originalServer);
+      }
     });
 
     it.each([

@@ -57,7 +57,6 @@
 
   // A successful restart reloads the page, which then shows the empty list.
   async function turnOn() {
-    if (settings.saving) return;
     const server = getServerUrl();
     settings.frictionEnableServer = server;
     turnOnError = null;
@@ -270,9 +269,7 @@
           {/snippet}
           {#if canEnable || turningOn}
             {#if turnOnStalled}
-              <div class="empty-restart">
-                <RestartAction notice="" recoverySteps={false} />
-              </div>
+              <RestartAction notice="" recoverySteps={false} />
             {:else}
               <Button
                 size="sm"
@@ -355,18 +352,6 @@
 </div>
 
 <style>
-  .empty-restart {
-    max-width: 380px;
-  }
-
-  .empty-restart :global(.restart-action) {
-    align-items: center;
-  }
-
-  .empty-restart :global(.restart-buttons) {
-    justify-content: center;
-  }
-
   .friction-page {
     flex: 1;
     display: flex;

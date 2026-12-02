@@ -4076,9 +4076,6 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 	patch = maps.Clone(patch)
 	frictionEnabled, hasFriction := patch["friction_enabled"]
 	if hasFriction {
-		if _, ok := frictionEnabled.(bool); !ok {
-			return errors.New("friction_enabled must be a boolean")
-		}
 		delete(patch, "friction_enabled")
 	}
 	if value, ok := patch["tool_result_images"]; ok {

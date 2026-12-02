@@ -4279,6 +4279,13 @@ func (e *Engine) ReconcileWatchRoots(
 	return e.reconcileWatchRoots(ctx, roots, full, false)
 }
 
+type startupReconciliationKey struct{}
+
+// ReconcileStartupWatchRoots closes the startup worker's event gap.
+func (e *Engine) ReconcileStartupWatchRoots(ctx context.Context, roots []string, full bool) error {
+	return e.reconcileWatchRoots(context.WithValue(ctx, startupReconciliationKey{}, true), roots, full, false)
+}
+
 // ReconcileWatchRootsWithStats is ReconcileWatchRoots plus the pass outcome and
 // progress callback: the archive-audit worker uses it so progress and synced or
 // tombstoned counts reach the daemon through the worker protocol.
@@ -4856,7 +4863,7 @@ func (e *Engine) reconcileWatchRootsStreamedLocked(
 			ctx, reconciliationBaselineContextKey{}, baselineTracker,
 		)
 		pageStats := e.collectAndBatchWithOptions(pageCtx, e.startWorkers(pageCtx, files), len(files), len(files), onProgress, syncWriteDefault, collectAndBatchOptions{
-			skipVanishedSources: true,
+			skipVanishedSources: ctx.Value(startupReconciliationKey{}) == true,
 			onVanishedSource: func(job syncJob) {
 				stats.vanishedSources = append(stats.vanishedSources, db.SessionSourcePath{Agent: string(job.agent), FilePath: job.path})
 			},
@@ -4879,7 +4886,7 @@ func (e *Engine) reconcileWatchRootsStreamedLocked(
 			break
 		}
 		if len(stats.vanishedSources) > 0 {
-			return stats, mergeMetrics(spool.Metrics()), 0, eligibility, wakePaths, nil
+			break
 		}
 		authority := newReconciliationAuthority(authoritativeProviders, providers, completedScopes, spool)
 		nonAuthoritativeScopes := baselineTracker.listNonAuthoritativeScopes()
@@ -4999,7 +5006,7 @@ func (e *Engine) reconcileWatchRootsStreamedLocked(
 	}
 	canTombstoneCompletedScopes :=
 		retErr == nil && (failures > 0 || stats.Deferred > 0) &&
-			stats.Failed == 0 && !stats.Aborted
+			stats.Failed == 0 && !stats.Aborted && len(stats.vanishedSources) == 0
 	if failures > 0 || stats.Deferred > 0 {
 		retryRoots := append([]string(nil), failedRoots...)
 		if retErr != nil || stats.deferredRetryOverflow {
@@ -5043,7 +5050,7 @@ func (e *Engine) reconcileWatchRootsStreamedLocked(
 		e.lastSyncStats = stats
 		e.mu.Unlock()
 	}
-	if retErr == nil && ctx.Err() == nil && stats.ProcessingComplete() {
+	if retErr == nil && ctx.Err() == nil && stats.ProcessingComplete() && len(stats.vanishedSources) == 0 {
 		tombstoned, retErr = e.tombstoneMissingWatchSourceScopesLocked(
 			ctx, completedScopes, spool,
 		)
@@ -6864,7 +6871,8 @@ func (e *Engine) syncAllLocked(
 			stats.RecordFailed()
 			continue
 		}
-		recovered, _, _, err := e.reconcileScopedWatchRootsLocked(ctx, agent, roots, false, false, nil)
+		startupCtx := context.WithValue(ctx, startupReconciliationKey{}, true)
+		recovered, _, _, err := e.reconcileScopedWatchRootsLocked(startupCtx, agent, roots, false, false, nil)
 		mergeReconciliationSyncStats(&stats, recovered)
 		stats.providerFailures += recovered.providerFailures
 		if err != nil && recovered.Failed == 0 {

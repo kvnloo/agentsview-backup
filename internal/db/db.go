@@ -740,7 +740,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (200: drop skill names that came from unexpanded shell variables, version
 // folders, and Nix store hashes. Re-parse every provider that infers skills
 // from SKILL.md reads in place; source and session identities are unchanged.)
-const dataVersion = 200
+// (201: prevent older binaries from writing archives with pushed sessions.)
+const dataVersion = SessionPushDataVersion
 
 const archiveOnlyVersionBase = 1 << 20
 
@@ -2375,6 +2376,7 @@ var readOnlyRequiredTables = []string{
 	"session_project_assignments",
 	"session_labels",
 	"session_external_parents",
+	"session_push_receipts",
 	"archive_metadata",
 	"background_migrations",
 	"project_identity_observations",

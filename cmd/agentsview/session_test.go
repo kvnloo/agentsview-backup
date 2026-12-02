@@ -1043,11 +1043,21 @@ func TestSessionToolCallsVariants(t *testing.T) {
 	})
 }
 
+// scopedUpgradeFromVersion is the newest earlier version whose upgrade still
+// reparses a provider. Later versions may only guard the archive format.
+func scopedUpgradeFromVersion() int {
+	version := db.CurrentDataVersion() - 1
+	for version > 1 && len(db.ScopedDataVersionProviders(version, db.CurrentDataVersion())) == 0 {
+		version--
+	}
+	return version
+}
+
 func promoteScopedUpgradeForTest(t *testing.T, path string) {
 	t.Helper()
 	raw, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), fmt.Sprintf("PRAGMA user_version = %d", db.CurrentDataVersion()-1))
+	_, err = raw.ExecContext(t.Context(), fmt.Sprintf("PRAGMA user_version = %d", scopedUpgradeFromVersion()))
 	require.NoError(t, err)
 	require.NoError(t, raw.Close())
 	database, err := db.OpenIsolated(t.Context(), path)

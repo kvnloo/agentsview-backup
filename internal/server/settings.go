@@ -64,7 +64,7 @@ type settingsUpdateRequest struct {
 // displayOnly reports whether the request changes only display preferences,
 // which a read-only server still accepts.
 func (r settingsUpdateRequest) displayOnly() bool {
-	return r.FrictionEnabled == nil && r.Terminal == nil && r.AuthToken == nil && r.RequireAuth == nil &&
+	return r.Terminal == nil && r.AuthToken == nil && r.RequireAuth == nil &&
 		r.ToolResultImages == nil && r.DisabledAgents == nil && r.AgentHomes == nil
 }
 

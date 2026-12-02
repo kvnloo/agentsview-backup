@@ -156,9 +156,6 @@ func (s *Server) humaUpdateSettings(
 			"settings cannot be modified in read-only mode")
 	}
 	if in.Body.FrictionEnabled != nil {
-		if !*in.Body.FrictionEnabled {
-			return nil, apiError(http.StatusBadRequest, "friction_enabled must be true")
-		}
 		if !s.restartSupported() || !review.Supported(s.db, false) {
 			return nil, apiError(http.StatusNotImplemented, "friction cannot be enabled on this server")
 		}

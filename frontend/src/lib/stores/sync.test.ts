@@ -812,7 +812,6 @@ describe("SyncStore.remoteUnreachable", () => {
       commit: "abc123",
       data_version: 1,
       friction_available: false,
-      friction_can_enable: false,
       friction_build_allowed: false,
       insight_generation_available: false,
       kata_available: false,

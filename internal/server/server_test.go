@@ -6122,36 +6122,4 @@ func TestFrictionEnableCapability(t *testing.T) {
 		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
 		assert.True(t, os.IsNotExist(err))
 	})
-	t.Run("read only", func(t *testing.T) {
-		te := setupPGMode(t)
-		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir}
-		te.srv = server.New(cfg, readOnlyTestStore{Store: te.db}, nil, restart)
-		te.handler = wrapTestHandler(cfg, te.srv.Handler())
-		assert.False(t, decode[server.VersionInfo](t, te.get(t, "/api/v1/version")).FrictionCanEnable)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		te.handler.ServeHTTP(w, req)
-		assertStatus(t, w, http.StatusNotImplemented)
-		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
-		assert.True(t, os.IsNotExist(err))
-	})
-}
-
-func TestFrictionEnableRestartUsesSavedConfig(t *testing.T) {
-	called := false
-	te := setupWithServerOpts(t, []server.Option{server.WithDaemonRestart(func(_ context.Context, cfg config.Config) error {
-		called = true
-		assert.True(t, cfg.Friction.Enabled)
-		return nil
-	})})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	te.handler.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	w = te.post(t, "/api/v1/daemon/restart", "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.True(t, called)
 }

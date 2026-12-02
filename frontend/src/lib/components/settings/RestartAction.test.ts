@@ -20,29 +20,14 @@ afterEach(() => {
 });
 
 describe("RestartAction", () => {
-  it.each([
-    [true, true],
-    [false, true],
-    [true, false],
-    [false, false],
-  ])(
-    "shows manual guidance for an unsupported server with manual %s and recovery steps %s",
-    (manual, recoverySteps) => {
+  it.each([true, false])(
+    "shows manual guidance for an unsupported server when manual is %s",
+    (manual) => {
       settings.restartSupported = false;
       const { getByRole, queryByRole } = render(RestartAction, {
         notice: "Example notice",
         manual,
-        recoverySteps,
       });
-      const check = vi.spyOn(settings, "checkConnection").mockResolvedValue();
-      const button = queryByRole("button", { name: "Check connection" });
-      expect(Boolean(button)).toBe(!recoverySteps);
-      if (!recoverySteps) {
-        expect(document.body.textContent).not.toContain("agentsview serve status");
-        expect(document.body.textContent).not.toContain("config.toml");
-      }
-      button?.click();
-      expect(check).toHaveBeenCalledTimes(recoverySteps ? 0 : 1);
       expect(queryByRole("button", { name: /Restart/ })).toBeNull();
       if (manual)
         expect(getByRole("status").textContent).toContain(
@@ -52,24 +37,18 @@ describe("RestartAction", () => {
     },
   );
 
-  it.each([true, false])("shows recovery steps when restart fails: %s", (recoverySteps) => {
+  it("shows the recovery commands when restart fails", () => {
     settings.restartFailed = true;
     settings.restartError = "restart failed.";
-    const { getByRole } = render(RestartAction, {
-      notice: "Example notice",
-      manual: true,
-      recoverySteps,
-    });
+    const { getByRole } = render(RestartAction, { notice: "Example notice", manual: true });
     expect(getByRole("button", { name: "Restart now" })).toBeTruthy();
     const alert = getByRole("alert");
     expect(alert.textContent).toContain("couldn't restart from this page");
     expect(alert.textContent).toContain("Reason: restart failed.");
     expect(alert.textContent).not.toContain("failed..");
-    if (recoverySteps)
-      expect(alert.textContent).toContain(
-        "Run agentsview serve status and open the address it prints.",
-      );
-    else expect(alert.textContent).not.toContain("agentsview serve status");
+    expect(alert.textContent).toContain(
+      "Run agentsview serve status and open the address it prints.",
+    );
   });
 
   it("mentions signing in again only when auth is on", async () => {

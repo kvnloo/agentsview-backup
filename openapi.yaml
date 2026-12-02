@@ -9263,7 +9263,6 @@ components:
         - insight_generation_available
         - session_stats_available
         - friction_available
-        - friction_can_enable
         - friction_build_allowed
         - kata_available
         - api_version

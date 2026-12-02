@@ -59,7 +59,7 @@ type VersionInfo struct {
 	InsightGenerationAvailable bool   `json:"insight_generation_available"`
 	SessionStatsAvailable      bool   `json:"session_stats_available"`
 	FrictionAvailable          bool   `json:"friction_available"`
-	FrictionCanEnable          bool   `json:"friction_can_enable"`
+	FrictionCanEnable          bool   `json:"friction_can_enable,omitempty"`
 	// FrictionReadable reports that this store serves the Friction Log
 	// read routes; mirrors without friction tables omit it.
 	FrictionReadable bool `json:"friction_readable,omitempty"`

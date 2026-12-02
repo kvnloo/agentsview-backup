@@ -146,7 +146,6 @@ function version(overrides: Partial<VersionInfo> = {}) {
     data_version: 1,
     insight_generation_available: false,
     friction_available: true,
-    friction_can_enable: false,
     friction_build_allowed: true,
     read_only: false,
     version: "dev",

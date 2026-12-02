@@ -269,7 +269,11 @@
           {#snippet icon()}
             <LogsIcon size="24" strokeWidth="1.75" />
           {/snippet}
-          {#if canEnable || turningOn}
+          {#if sync.serverVersion?.friction_runner_unavailable && !turningOn}
+            <div class="empty-restart">
+              <RestartAction notice="" manual={false} recoverySteps={false} />
+            </div>
+          {:else if canEnable || turningOn}
             {#if turnOnStalled}
               <div class="empty-restart">
                 <RestartAction notice="" recoverySteps={false} />

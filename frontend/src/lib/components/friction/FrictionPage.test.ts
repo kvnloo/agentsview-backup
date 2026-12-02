@@ -855,16 +855,33 @@ describe("FrictionPage", () => {
       },
     );
 
-    it("shows a startup failure instead of offering Turn on again", async () => {
+    it("offers restart after reloading with Friction enabled but unavailable", async () => {
       sync.serverVersion = version({
         friction_available: false,
         friction_build_allowed: false,
         friction_can_enable: false,
         friction_runner_unavailable: true,
       });
+      const save = vi.spyOn(settings, "save");
+      const restart = vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+        settings.restartFailed = true;
+        settings.restartError = "Address is in use";
+      });
       await render();
       expect(document.body.textContent).toContain("Friction Log is enabled but couldn't start");
       expect(turnOnButton()).toBeUndefined();
+      const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Restart now");
+      expect(button).toBeDefined();
+      button!.click();
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Address is in use"));
+      expect(restart).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain("Restart now");
+      settings.restartSupported = false;
+      settings.restartFailed = false;
+      await tick();
+      expect(document.body.textContent).toContain("Check connection");
+      expect(document.body.textContent).not.toContain("agentsview serve status");
     });
 
     it("says the server can't turn it on here, with no button", async () => {

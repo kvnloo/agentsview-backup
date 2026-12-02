@@ -682,24 +682,30 @@ describe("FrictionPage", () => {
       { canEnable: true, hint: "restarts AgentsView", button: true },
       { canEnable: false, hint: "can't turn on Friction Log from this page", button: false },
       { canEnable: null, hint: null, button: false },
-    ])("shows the disabled state for capability $canEnable", async ({ canEnable, hint, button }) => {
-      sync.serverVersion = canEnable === null ? null : version({
-        friction_available: false,
-        friction_build_allowed: false,
-        friction_can_enable: canEnable,
-      });
-      await render();
-      const text = document.body.textContent ?? "";
-      expect(text).toContain("Friction Log is off on this server");
-      expect(text).not.toContain("config.toml");
-      expect(text).not.toContain("No friction digests yet");
-      if (hint) expect(text).toContain(hint);
-      else {
-        expect(text).not.toContain("restarts AgentsView");
-        expect(text).not.toContain("can't turn on");
-      }
-      expect(Boolean(turnOnButton())).toBe(button);
-    });
+    ])(
+      "shows the disabled state for capability $canEnable",
+      async ({ canEnable, hint, button }) => {
+        sync.serverVersion =
+          canEnable === null
+            ? null
+            : version({
+                friction_available: false,
+                friction_build_allowed: false,
+                friction_can_enable: canEnable,
+              });
+        await render();
+        const text = document.body.textContent ?? "";
+        expect(text).toContain("Friction Log is off on this server");
+        expect(text).not.toContain("config.toml");
+        expect(text).not.toContain("No friction digests yet");
+        if (hint) expect(text).toContain(hint);
+        else {
+          expect(text).not.toContain("restarts AgentsView");
+          expect(text).not.toContain("can't turn on");
+        }
+        expect(Boolean(turnOnButton())).toBe(button);
+      },
+    );
 
     it("waits for a slow first save before offering restart recovery", async () => {
       settings.restartSupported = false;
@@ -859,15 +865,15 @@ describe("FrictionPage", () => {
       await render();
       expect(document.body.textContent).toContain("Friction Log is enabled but couldn't start");
       expect(turnOnButton()).toBeUndefined();
-      const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Restart now");
+      const button = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Restart now",
+      );
       expect(button).toBeDefined();
       button!.click();
       await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
       expect(save).not.toHaveBeenCalled();
       expect(document.body.textContent).not.toContain("agentsview serve status");
     });
-
-
   });
 
   it("still shows stored digests when the server no longer builds them", async () => {

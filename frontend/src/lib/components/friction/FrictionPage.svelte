@@ -262,7 +262,11 @@
         <EmptyState
           align="top"
           title={m.friction_disabled_title()}
-          description={canEnable || turningOn ? m.friction_enable_hint() : m.friction_disabled_hint()}
+          description={canEnable || turningOn
+            ? m.friction_enable_hint()
+            : sync.serverVersion
+              ? m.friction_disabled_hint()
+              : undefined}
         >
           {#snippet icon()}
             <LogsIcon size="24" strokeWidth="1.75" />

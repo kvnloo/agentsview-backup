@@ -257,8 +257,10 @@
       {:else}
         <EmptyState
           align="top"
-          title={m.friction_disabled_title()}
-          description={sync.serverVersion
+          title={sync.serverVersion?.friction_runner_unavailable ? m.friction_start_failed_title() : m.friction_disabled_title()}
+          description={sync.serverVersion?.friction_runner_unavailable
+            ? undefined
+            : sync.serverVersion
             ? canEnable || turningOn
               ? m.friction_enable_hint()
               : m.friction_disabled_hint()

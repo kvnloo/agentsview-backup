@@ -288,6 +288,9 @@ func (s *Server) ingestionRollbackLocked(patch map[string]any) map[string]any {
 	if len(rollback) == 0 {
 		return nil
 	}
+	if _, ok := patch["friction_enabled"]; ok {
+		rollback["friction_enabled"] = s.cfg.Friction.Enabled
+	}
 	return rollback
 }
 

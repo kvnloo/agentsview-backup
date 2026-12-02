@@ -855,6 +855,18 @@ describe("FrictionPage", () => {
       },
     );
 
+    it("shows a startup failure instead of offering Turn on again", async () => {
+      sync.serverVersion = version({
+        friction_available: false,
+        friction_build_allowed: false,
+        friction_can_enable: false,
+        friction_runner_unavailable: true,
+      });
+      await render();
+      expect(document.body.textContent).toContain("Friction Log is enabled but couldn't start");
+      expect(turnOnButton()).toBeUndefined();
+    });
+
     it("says the server can't turn it on here, with no button", async () => {
       sync.serverVersion = version({
         friction_available: false,

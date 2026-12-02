@@ -53,7 +53,11 @@ from rules rather than a model, check the session before acting on one.
 
 ![Friction Log daily digest with alerts, new patterns, and recurring patterns](/docs/assets/generated/screenshots/friction-log.png)
 
-To turn on the Friction Log:
+On a supported server, open **Friction Log** from the header or go to
+`/friction`, then select **Turn on**. AgentsView saves the setting and restarts
+the daemon.
+
+To enable it in the configuration file instead:
 
 1. Add the following to `config.toml`:
 
@@ -63,7 +67,6 @@ To turn on the Friction Log:
    ```
 
 1. Restart the daemon.
-1. Open **Friction Log** from the header, or go to `/friction`.
 
 AgentsView builds one digest for each completed day and never builds today's. To
 build missing days without waiting for the hourly job, choose **Build now**.

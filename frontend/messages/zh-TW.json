@@ -3124,6 +3124,7 @@
   "friction_kind_diagnostic": "診斷",
   "friction_disabled_title": "此伺服器已關閉摩擦日誌",
   "friction_disabled_hint": "此 AgentsView 伺服器無法在此頁面開啟摩擦日誌。",
+  "friction_start_failed_title": "摩擦日誌已啟用，但無法啟動",
   "friction_enable_hint": "摩擦日誌會檢查每天的工作階段，找出修正、工具錯誤和變通做法。開啟後 AgentsView 會重新啟動。",
   "friction_turn_on": "開啟",
   "friction_markdown_title": "Markdown",

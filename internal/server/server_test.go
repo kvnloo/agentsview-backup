@@ -5993,7 +5993,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 		}, reloadErr
 	}
 	te := setupWithServerOpts(t,
-		[]server.Option{server.WithIngestionReloader(reloader)},
+		[]server.Option{server.WithIngestionReloader(reloader), server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })},
 		func(cfg *config.Config) {
 			cfg.AgentDirs = map[parser.AgentType][]string{
 				parser.AgentClaude: {"/sessions/claude"},
@@ -6038,7 +6038,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	assert.Equal(t, 2, reloads)
 
 	reloadErr = errors.New("config file is invalid")
-	w = put(`{"disabled_agents":[]}`)
+	w = put(`{"disabled_agents":[],"friction_enabled":true}`)
 	assertStatus(t, w, http.StatusInternalServerError)
 	assert.Equal(t, 3, reloads)
 
@@ -6052,10 +6052,16 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, got.DisabledAgents)
 	var persisted struct {
 		DisabledAgents []parser.AgentType `toml:"disabled_agents"`
+		Friction       struct {
+			Enabled bool `toml:"enabled"`
+		} `toml:"friction"`
 	}
 	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
+	assert.False(t, persisted.Friction.Enabled)
+	w = te.get(t, "/api/v1/version")
+	assert.True(t, decode[server.VersionInfo](t, w).FrictionCanEnable)
 }
 
 func TestFrictionEnableCapability(t *testing.T) {
@@ -6122,4 +6128,16 @@ func TestFrictionEnableCapability(t *testing.T) {
 		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
 		assert.True(t, os.IsNotExist(err))
 	})
+}
+
+func TestFrictionEnabledWithoutRunner(t *testing.T) {
+	te := setupWithServerOpts(t, []server.Option{server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })}, func(cfg *config.Config) {
+		cfg.Friction.Enabled = true
+	})
+	w := te.get(t, "/api/v1/version")
+	assertStatus(t, w, http.StatusOK)
+	var version map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &version))
+	assert.NotEqual(t, true, version["friction_can_enable"])
+	assert.Equal(t, true, version["friction_runner_unavailable"])
 }

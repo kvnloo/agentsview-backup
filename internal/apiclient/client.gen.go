@@ -32966,6 +32966,7 @@ type VersionInfo struct {
 	FrictionBuildAllowed       bool   `json:"friction_build_allowed"`
 	FrictionCanEnable          *bool  `json:"friction_can_enable,omitempty"`
 	FrictionReadable           *bool  `json:"friction_readable,omitempty"`
+	FrictionRunnerUnavailable  *bool  `json:"friction_runner_unavailable,omitempty"`
 	HostPathsDetached          *bool  `json:"host_paths_detached,omitempty"`
 	InsightGenerationAvailable bool   `json:"insight_generation_available"`
 	KataAvailable              bool   `json:"kata_available"`

@@ -14,6 +14,7 @@ export interface VersionInfo {
   friction_build_allowed: boolean;
   friction_can_enable?: boolean;
   friction_readable?: boolean;
+  friction_runner_unavailable?: boolean;
   host_paths_detached?: boolean;
   insight_generation_available: boolean;
   kata_available: boolean;

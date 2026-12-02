@@ -265,7 +265,9 @@
           {/snippet}
           {#if canEnable || turningOn}
             {#if turnOnStalled}
-              <RestartAction notice="" recoverySteps={false} />
+              <div class="empty-restart">
+                <RestartAction notice="" recoverySteps={false} />
+              </div>
             {:else}
               <Button
                 size="sm"
@@ -348,6 +350,18 @@
 </div>
 
 <style>
+  .empty-restart {
+    max-width: 380px;
+  }
+
+  .empty-restart :global(.restart-action) {
+    align-items: center;
+  }
+
+  .empty-restart :global(.restart-buttons) {
+    justify-content: center;
+  }
+
   .friction-page {
     flex: 1;
     display: flex;

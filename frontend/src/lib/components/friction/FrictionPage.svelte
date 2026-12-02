@@ -62,8 +62,7 @@
     turnOnError = null;
     const patch: SettingsUpdateRequest = { friction_enabled: true };
     if (await settings.save(patch as Parameters<typeof settings.save>[0])) {
-      if (getServerUrl() === server) await settings.restartDaemon();
-      else if (settings.frictionEnableServer === server) settings.frictionEnableServer = null;
+      await settings.restartDaemon(server);
     } else {
       if (settings.frictionEnableServer === server) settings.frictionEnableServer = null;
       turnOnError = settings.saveError;

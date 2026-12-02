@@ -642,6 +642,15 @@ describe("SettingsStore.restartDaemon", () => {
     expect(settings.restartError).toBeNull();
 
     settings.frictionEnableServer = getServerUrl();
+    settings.restartFailed = true;
+    settings.restartError = "second server failed";
+    await settings.restartDaemon("https://first.example");
+    expect(restartDaemon).not.toHaveBeenCalled();
+    expect(settings.frictionEnableServer).toBe("https://second.example");
+    expect(settings.restartFailed).toBe(true);
+    expect(settings.restartError).toBe("second server failed");
+
+    settings.frictionEnableServer = getServerUrl();
     await settings.restartDaemon();
     expect(restartDaemon).toHaveBeenCalledOnce();
   });

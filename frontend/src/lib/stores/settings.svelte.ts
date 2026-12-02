@@ -214,9 +214,9 @@ class SettingsStore {
 
   /** Restart the daemon and reload once a new instance answers. Queued
    *  behind saves so it restarts with the settings just written. */
-  restartDaemon(): Promise<void> {
-    if (this.frictionEnableServer !== null && this.frictionEnableServer !== getServerUrl()) {
-      this.clearRestartRecovery();
+  restartDaemon(expectedServer: string | null = this.frictionEnableServer): Promise<void> {
+    if (expectedServer !== null && expectedServer !== getServerUrl()) {
+      if (this.frictionEnableServer === expectedServer) this.clearRestartRecovery();
       return Promise.resolve();
     }
     if (this.restarting) return Promise.resolve();

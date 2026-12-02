@@ -702,13 +702,6 @@ func (e *Engine) processProviderFile(
 			return processResult{skip: true, suppressPresenceSweep: true, sourceExcluded: true}, true
 		}
 	}
-	excluded, err := e.checkSourceExcludedContent(ctx, resolvedFile)
-	if err != nil {
-		return processResult{err: err}, true
-	}
-	if excluded {
-		return processResult{skip: true, suppressPresenceSweep: true, sourceExcluded: true}, true
-	}
 	if source.ConfiguredRoot != "" {
 		if sourceMachine, ok := e.configuredMachineForPath(
 			file.Agent, source.ConfiguredRoot,
@@ -802,6 +795,13 @@ func (e *Engine) processProviderFile(
 		// if the row disappeared, the Codex cold-parse path can derive its
 		// fingerprint from the parse instead of paying for a redundant read.
 		verifiedFresh = false
+	}
+	excluded, err := e.checkSourceExcludedContent(ctx, resolvedFile)
+	if err != nil {
+		return processResult{err: err}, true
+	}
+	if excluded {
+		return processResult{skip: true, suppressPresenceSweep: true, sourceExcluded: true}, true
 	}
 
 	// Capture the per-component stat digest from the same pre-parse

@@ -349,7 +349,7 @@ func findDaemonRuntime(ctx context.Context, dataDir string, includeIncompatible,
 			}
 			continue
 		}
-		if compatible == nil || (compatible.ReadOnly && !rt.ReadOnly) {
+		if compatible == nil {
 			compatible = rt
 		}
 		if !includeIncompatible && !rt.ReadOnly {

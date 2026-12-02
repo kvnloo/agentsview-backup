@@ -56,10 +56,10 @@ describe("RestartAction", () => {
   });
 
   it.each([
-    [false, undefined],
-    [true, undefined],
-    [false, false],
-    [true, false],
+    [false, undefined, undefined],
+    [true, undefined, undefined],
+    [false, false, undefined],
+    [true, false, undefined],
     [false, undefined, "restart failed."],
   ] as const)(
     "shows recovery with retry availability %s, recovery steps %s, and error %s",

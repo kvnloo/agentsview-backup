@@ -58,6 +58,7 @@ interface AppSettings extends Omit<
   session_providers: SessionProvider[];
   disabled_agents: string[];
   agent_homes?: Record<string, string[]>;
+  friction_enabled?: true;
   terminal: TerminalConfig;
   chart_palette: ChartPalette;
 }

@@ -7,7 +7,6 @@
   import { router } from "../../stores/router.svelte.js";
   import { settings } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
-  import type { SettingsUpdateRequest } from "../../api/generated/index.js";
   import { getServerUrl, SERVER_URL_CHANGE_EVENT, SERVER_URL_KEY } from "../../api/runtime.js";
   import RestartAction from "../settings/RestartAction.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
@@ -60,11 +59,10 @@
     const server = getServerUrl();
     settings.frictionEnableServer = server;
     turnOnError = null;
-    const patch: SettingsUpdateRequest = { friction_enabled: true };
-    if (await settings.save(patch as Parameters<typeof settings.save>[0])) {
+    if (await settings.save({ friction_enabled: true })) {
       await settings.restartDaemon(server);
     } else {
-      if (settings.frictionEnableServer === server) settings.frictionEnableServer = null;
+      settings.frictionEnableServer = null;
       turnOnError = settings.saveError;
     }
   }

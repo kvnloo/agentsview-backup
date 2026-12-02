@@ -4075,9 +4075,7 @@ func (c *Config) SaveTerminalConfig(tc TerminalConfig) error {
 func (c *Config) SaveSettings(patch map[string]any) error {
 	patch = maps.Clone(patch)
 	frictionEnabled, hasFriction := patch["friction_enabled"]
-	if hasFriction {
-		delete(patch, "friction_enabled")
-	}
+	delete(patch, "friction_enabled")
 	if value, ok := patch["tool_result_images"]; ok {
 		policy, ok := value.(ToolResultImages)
 		if !ok {

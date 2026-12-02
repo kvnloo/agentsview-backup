@@ -2579,7 +2579,9 @@ kinds = [] # Kinds to file automatically; empty means all that can be filed.
 min_sessions = 2 # File only patterns seen in at least this many sessions.
 ```
 
-Restart the daemon after changing this setting. When enabled:
+Restart the daemon after changing this setting. On a server that can restart
+itself, you can instead choose **Turn on** on the empty **Friction Log** page,
+which sets `enabled = true` and restarts AgentsView. When enabled:
 
 - Sync stays as fast as with review off: sync marks changed sessions for review,
   and the daemon reviews them in the background afterward.

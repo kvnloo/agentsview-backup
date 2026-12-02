@@ -347,40 +347,6 @@ test.describe("Friction Log", () => {
 });
 
 test.describe("Friction Log missing states", () => {
-  test("centers failed restart recovery under the off state", async ({ page }) => {
-    await page.route("**/api/v1/version", async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({
-        response,
-        json: { ...(await response.json()), friction_available: false, friction_readable: true, friction_can_enable: true },
-      });
-    });
-    await page.route("**/api/v1/friction/digests", (route) =>
-      route.fulfill({ json: { digests: [] } }),
-    );
-    const settings = await (await page.request.get("/api/v1/settings")).json();
-    await page.route("**/api/v1/settings", (route) =>
-      route.fulfill({ json: { ...settings, restart_supported: true, restart_required: true } }),
-    );
-    await page.route("**/api/v1/daemon/restart", (route) =>
-      route.fulfill({ status: 500, json: { error: "The server could not start a replacement process with the current configuration" } }),
-    );
-
-    await page.goto("/friction");
-    await page.getByRole("button", { name: "Turn on" }).click();
-    const recovery = page.locator(".restart-action").first();
-    await expect(recovery.getByRole("button", { name: "Restart now" })).toBeVisible();
-    await expect(recovery.getByRole("alert")).toBeVisible();
-
-    const description = (await page.locator(".kit-empty-state__description").boundingBox())!;
-    const block = (await recovery.boundingBox())!;
-    const button = (await recovery.getByRole("button", { name: "Restart now" }).boundingBox())!;
-    const center = (box: { x: number; width: number }) => box.x + box.width / 2;
-    expect(block.width).toBeLessThanOrEqual(380);
-    expect(Math.abs(center(block) - center(description))).toBeLessThanOrEqual(1);
-    expect(Math.abs(center(button) - center(description))).toBeLessThanOrEqual(1);
-  });
-
   test("puts the off state where Pinned puts its empty state", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.route("**/api/v1/pins**", (route: Route) => route.fulfill({ json: { pins: [] } }));

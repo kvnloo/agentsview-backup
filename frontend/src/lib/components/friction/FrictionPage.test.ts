@@ -704,7 +704,11 @@ describe("FrictionPage", () => {
     it("does not restart another server when selection changes during save", async () => {
       const originalServer = getServerUrl();
       let finishSave!: (saved: boolean) => void;
-      vi.spyOn(settings, "save").mockReturnValue(new Promise((resolve) => { finishSave = resolve; }));
+      vi.spyOn(settings, "save").mockReturnValue(
+        new Promise((resolve) => {
+          finishSave = resolve;
+        }),
+      );
       const restart = vi.spyOn(settings, "restartDaemon").mockResolvedValue();
       try {
         setServerUrl("https://server-a.example.com");
@@ -739,13 +743,19 @@ describe("FrictionPage", () => {
       vi.spyOn(settings, "save").mockResolvedValue(true);
       vi.spyOn(settings, "restartDaemon").mockImplementation(() => {
         settings.restarting = true;
-        return new Promise((resolve) => { finishRestart = resolve; });
+        return new Promise((resolve) => {
+          finishRestart = resolve;
+        });
       });
       await render();
       turnOnButton()!.click();
       await vi.waitFor(() => expect(settings.restarting).toBe(true));
-      vi.mocked(friction.load).mockImplementation(async () => { friction.loading.dates = true; });
-      document.querySelector<HTMLButtonElement>('button[aria-label="Refresh Friction Log"]')!.click();
+      vi.mocked(friction.load).mockImplementation(async () => {
+        friction.loading.dates = true;
+      });
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh Friction Log"]')!
+        .click();
       await tick();
       expect(document.body.textContent).toContain("Restarting");
       friction.loading.dates = false;

@@ -1,0 +1,9 @@
+{
+  "version": 196,
+  "digest": "332e5f884e499ce49ee142c1f695c30b38e9be3264b9e60adc28be06a42d0f0f",
+  "providers": {
+    "freebuff-desktop": {
+      "demo/desktop-v2.db#demo-thread": "50d820125ffb9e6daedc4e33d7f50c977322dc0c5510ec69d61f70073bbd850d"
+    }
+  }
+}

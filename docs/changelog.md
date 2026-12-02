@@ -9,6 +9,17 @@ The latest release is
 
 ## Unreleased
 
+**New features**
+
+- Freebuff Desktop sessions now sync under their own `freebuff-desktop` agent
+  with transcripts, thinking, tool activity, and per-turn token counts. Set
+  `FREEBUFF_DESKTOP_DIR` or `agents.freebuff-desktop.dirs` if the app stores
+  projects outside `~/.config/freebuff-desktop/projects/`. Tool results exist
+  only for each thread's recent window, so older tool calls can appear without
+  output. Opaque gateway model keys (`m-<hex>`) are reported verbatim and can be
+  grouped or priced through `[model_aliases]` and `[custom_model_pricing]` in
+  `config.toml`.
+
 **Improvements**
 
 - An archive restored on another computer can report that computer's own

@@ -934,7 +934,6 @@ func TestOpenAPIEndpointDocumentsEnumsAndRequestBodies(t *testing.T) {
 	require.True(t, ok, "post /api/v1/config/terminal missing mode property")
 	mode = resolveSchema(mode)
 	assert.Equal(t, []any{"auto", "custom", "clipboard"}, mode.Enum)
-
 }
 
 func TestSearchContentSemanticGETRequiresIntentHeader(t *testing.T) {
@@ -6061,20 +6060,19 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 func TestFrictionEnableCapability(t *testing.T) {
 	restart := server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })
 	for _, tc := range []struct {
-		name        string
-		content     config.ArchiveContent
-		restart     bool
-		runner      bool
-		enabled     bool
-		want        bool
-		unavailable bool
+		name    string
+		content config.ArchiveContent
+		restart bool
+		runner  bool
+		enabled bool
+		want    bool
 	}{
-		{"full", config.ArchiveContentFull, true, false, false, true, false},
-		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true, false},
-		{"usage", config.ArchiveContentUsage, true, false, false, false, false},
-		{"no restart", config.ArchiveContentFull, false, false, false, false, false},
-		{"runner active", config.ArchiveContentFull, true, true, true, false, false},
-		{"enabled, no runner", config.ArchiveContentFull, true, false, true, false, true},
+		{"full", config.ArchiveContentFull, true, false, false, true},
+		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true},
+		{"usage", config.ArchiveContentUsage, true, false, false, false},
+		{"no restart", config.ArchiveContentFull, false, false, false, false},
+		{"runner active", config.ArchiveContentFull, true, true, true, false},
+		{"enabled, no runner", config.ArchiveContentFull, true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opts []server.Option
@@ -6098,7 +6096,6 @@ func TestFrictionEnableCapability(t *testing.T) {
 			assertStatus(t, versionResponse, http.StatusOK)
 			version := decode[server.VersionInfo](t, versionResponse)
 			assert.Equal(t, tc.want, version.FrictionCanEnable)
-			assert.Equal(t, tc.unavailable, version.FrictionRunnerUnavailable)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()

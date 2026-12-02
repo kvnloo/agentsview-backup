@@ -16,7 +16,7 @@ import { router } from "../../stores/router.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { sync } from "../../stores/sync.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
-import { getServerUrl, setServerUrl } from "../../api/runtime.js";
+import { getServerUrl, SERVER_URL_KEY, setServerUrl } from "../../api/runtime.js";
 // @ts-ignore
 import FrictionPage from "./FrictionPage.svelte";
 
@@ -678,34 +678,11 @@ describe("FrictionPage", () => {
       settings.saveError = null;
     });
 
-    it.each([
-      { canEnable: true, hint: "restarts AgentsView", button: true },
-      { canEnable: false, hint: "can't turn on Friction Log from this page", button: false },
-      { canEnable: null, hint: null, button: false },
-    ])(
-      "shows the disabled state for capability $canEnable",
-      async ({ canEnable, hint, button }) => {
-        sync.serverVersion =
-          canEnable === null
-            ? null
-            : version({
-                friction_available: false,
-                friction_build_allowed: false,
-                friction_can_enable: canEnable,
-              });
-        await render();
-        const text = document.body.textContent ?? "";
-        expect(text).toContain("Friction Log is off on this server");
-        expect(text).not.toContain("config.toml");
-        expect(text).not.toContain("No friction digests yet");
-        if (hint) expect(text).toContain(hint);
-        else {
-          expect(text).not.toContain("restarts AgentsView");
-          expect(text).not.toContain("can't turn on");
-        }
-        expect(Boolean(turnOnButton())).toBe(button);
-      },
-    );
+    it("offers to turn on Friction Log", async () => {
+      await render();
+      expect(document.body.textContent).toContain("restarts AgentsView");
+      expect(turnOnButton()).toBeDefined();
+    });
 
     it("waits for a slow first save before offering restart recovery", async () => {
       settings.restartSupported = false;
@@ -794,6 +771,10 @@ describe("FrictionPage", () => {
       finishRestart();
       await tick();
       expect(document.body.textContent).toContain("Check connection");
+      expect(document.body.textContent).toContain(
+        "restart AgentsView the way you started it, then reload this page",
+      );
+      expect(document.body.textContent).not.toContain("agentsview serve status");
     });
 
     it("shows a refused restart after leaving and returning to Friction Log", async () => {
@@ -842,6 +823,27 @@ describe("FrictionPage", () => {
       }
     });
 
+    it("hides recovery when another tab selects a different server", async () => {
+      const originalServer = getServerUrl();
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+        settings.restartFailed = true;
+        settings.restartError = "Restart refused";
+      });
+      try {
+        await render();
+        turnOnButton()!.click();
+        await vi.waitFor(() => expect(document.body.textContent).toContain("Restart refused"));
+        localStorage.setItem(SERVER_URL_KEY, "https://other.example");
+        window.dispatchEvent(new StorageEvent("storage", { key: SERVER_URL_KEY }));
+        await tick();
+        expect(document.body.textContent).not.toContain("Restart refused");
+        expect(turnOnButton()).toBeDefined();
+      } finally {
+        setServerUrl(originalServer);
+      }
+    });
+
     it("offers connection recovery when restart is unsupported", async () => {
       vi.spyOn(settings, "save").mockResolvedValue(true);
       vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
@@ -851,28 +853,6 @@ describe("FrictionPage", () => {
       turnOnButton()!.click();
       await vi.waitFor(() => expect(document.body.textContent).toContain("Check connection"));
       expect(turnOnButton()).toBeUndefined();
-    });
-
-    it("offers restart after reloading with Friction enabled but unavailable", async () => {
-      sync.serverVersion = version({
-        friction_available: false,
-        friction_build_allowed: false,
-        friction_can_enable: false,
-        friction_runner_unavailable: true,
-      });
-      const save = vi.spyOn(settings, "save");
-      const restart = vi.spyOn(settings, "restartDaemon").mockResolvedValue();
-      await render();
-      expect(document.body.textContent).toContain("Friction Log is enabled but couldn't start");
-      expect(turnOnButton()).toBeUndefined();
-      const button = Array.from(document.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Restart now",
-      );
-      expect(button).toBeDefined();
-      button!.click();
-      await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
-      expect(save).not.toHaveBeenCalled();
-      expect(document.body.textContent).not.toContain("agentsview serve status");
     });
   });
 

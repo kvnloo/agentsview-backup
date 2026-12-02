@@ -224,7 +224,7 @@ func (s *Server) humaGetVersion(
 	version.InsightGenerationAvailable = supportsInsightGeneration(s.db)
 	_, version.SessionStatsAvailable = s.db.(*db.DB)
 	version.FrictionAvailable = s.frictionRunner != nil
-	s.setFrictionStartupState(&version)
+	version.FrictionCanEnable = !version.FrictionAvailable && s.restartSupported() && review.Supported(s.db, false)
 	_, version.FrictionReadable = s.db.(db.FrictionReader)
 	version.FrictionBuildAllowed = version.FrictionAvailable && s.frictionRunAllowed(ctx)
 	if restrictedIngress(ctx) {
@@ -234,7 +234,6 @@ func (s *Server) humaGetVersion(
 		version.SessionStatsAvailable = false
 		version.FrictionAvailable = false
 		version.FrictionCanEnable = false
-		version.FrictionRunnerUnavailable = false
 		version.FrictionReadable = false
 		version.FrictionBuildAllowed = false
 	} else {
@@ -242,15 +241,6 @@ func (s *Server) humaGetVersion(
 		version.FrictionAutoFile = s.frictionAutoFileOn()
 	}
 	return &jsonOutput[VersionInfo]{Body: version}, nil
-}
-
-func (s *Server) setFrictionStartupState(version *VersionInfo) {
-	s.mu.RLock()
-	enabled := s.cfg.Friction.Enabled
-	s.mu.RUnlock()
-	supported := review.Supported(s.db, false)
-	version.FrictionRunnerUnavailable = enabled && !version.FrictionAvailable && supported
-	version.FrictionCanEnable = !enabled && !version.FrictionAvailable && s.restartSupported() && supported
 }
 
 func (s *Server) humaGetMemoryStatus(

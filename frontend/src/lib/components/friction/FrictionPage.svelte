@@ -8,7 +8,7 @@
   import { settings } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import type { SettingsUpdateRequest } from "../../api/generated/index.js";
-  import { getServerUrl, SERVER_URL_CHANGE_EVENT } from "../../api/runtime.js";
+  import { getServerUrl, SERVER_URL_CHANGE_EVENT, SERVER_URL_KEY } from "../../api/runtime.js";
   import RestartAction from "../settings/RestartAction.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
   import FrictionHeadline from "./FrictionHeadline.svelte";
@@ -144,7 +144,12 @@
     void friction.load(initialDate);
     const updateServer = () => (selectedServer = getServerUrl());
     window.addEventListener(SERVER_URL_CHANGE_EVENT, updateServer);
-    return () => window.removeEventListener(SERVER_URL_CHANGE_EVENT, updateServer);
+    const onStorage = (e: StorageEvent) => { if (e.key === SERVER_URL_KEY) updateServer(); };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(SERVER_URL_CHANGE_EVENT, updateServer);
+      window.removeEventListener("storage", onStorage);
+    };
   });
 
   onDestroy(() => {
@@ -257,23 +262,13 @@
       {:else}
         <EmptyState
           align="top"
-          title={sync.serverVersion?.friction_runner_unavailable ? m.friction_start_failed_title() : m.friction_disabled_title()}
-          description={sync.serverVersion?.friction_runner_unavailable
-            ? undefined
-            : sync.serverVersion
-            ? canEnable || turningOn
-              ? m.friction_enable_hint()
-              : m.friction_disabled_hint()
-            : undefined}
+          title={m.friction_disabled_title()}
+          description={canEnable || turningOn ? m.friction_enable_hint() : m.friction_disabled_hint()}
         >
           {#snippet icon()}
             <LogsIcon size="24" strokeWidth="1.75" />
           {/snippet}
-          {#if sync.serverVersion?.friction_runner_unavailable && !turningOn}
-            <div class="empty-restart">
-              <RestartAction notice="" manual={false} recoverySteps={false} />
-            </div>
-          {:else if canEnable || turningOn}
+          {#if canEnable || turningOn}
             {#if turnOnStalled}
               <div class="empty-restart">
                 <RestartAction notice="" recoverySteps={false} />

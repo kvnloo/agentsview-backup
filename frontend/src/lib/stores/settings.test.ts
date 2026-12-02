@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { DaemonService, HealthService, SettingsService } from "../api/generated/index";
-import { ApiError, setServerUrl } from "../api/runtime.js";
+import { ApiError, getServerUrl, SERVER_URL_KEY, setServerUrl } from "../api/runtime.js";
 
 let settings: typeof import("./settings.svelte.js").settings;
 let ui: typeof import("./ui.svelte.js").ui;
@@ -623,6 +623,27 @@ describe("SettingsStore.restartDaemon", () => {
   afterEach(() => {
     vi.useRealTimers();
     Object.defineProperty(window, "location", { value: originalLocation, writable: true });
+  });
+
+  it("only restarts the server where Friction was enabled", async () => {
+    setServerUrl("https://first.example");
+    settings.frictionEnableServer = getServerUrl();
+    settings.restartFailed = true;
+    settings.restartCanRetry = true;
+    settings.restartError = "failed";
+    localStorage.setItem(SERVER_URL_KEY, "https://second.example");
+    ping.mockResolvedValue({ healthy: true, ok: true, pid: 100, instance_id: "old" });
+    restartDaemon.mockRejectedValue(new ApiError(500, "restart failed"));
+    await settings.restartDaemon();
+    expect(restartDaemon).not.toHaveBeenCalled();
+    expect(settings.frictionEnableServer).toBeNull();
+    expect(settings.restartFailed).toBe(false);
+    expect(settings.restartCanRetry).toBe(false);
+    expect(settings.restartError).toBeNull();
+
+    settings.frictionEnableServer = getServerUrl();
+    await settings.restartDaemon();
+    expect(restartDaemon).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(

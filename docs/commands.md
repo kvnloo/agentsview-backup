@@ -2696,8 +2696,7 @@ ______________________________________________________________________
 ### `agentsview friction`
 
 Build and read the [Friction Log](/docs/configuration/#friction-log). To use
-it, select **Turn on** on the Friction Log page on a supported server, or set
-`enabled = true` in `[friction]` and restart the daemon.
+it, enable review with `[friction] enabled = true`.
 
 ```bash
 agentsview friction run [--date YYYY-MM-DD] [--rebuild] [--dry-run] [--format human|json | --json]

@@ -60,7 +60,6 @@ type VersionInfo struct {
 	SessionStatsAvailable      bool   `json:"session_stats_available"`
 	FrictionAvailable          bool   `json:"friction_available"`
 	FrictionCanEnable          bool   `json:"friction_can_enable,omitempty"`
-	FrictionRunnerUnavailable  bool   `json:"friction_runner_unavailable,omitempty"`
 	// FrictionReadable reports that this store serves the Friction Log
 	// read routes; mirrors without friction tables omit it.
 	FrictionReadable bool `json:"friction_readable,omitempty"`

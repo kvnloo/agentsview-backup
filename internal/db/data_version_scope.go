@@ -312,9 +312,6 @@ func (db *DB) RemoveRetiredToolSubstringIndex(ctx context.Context, onPending fun
 	if err != nil || !pending {
 		return err
 	}
-	if onPending != nil {
-		onPending()
-	}
 	var affected bool
 	err = db.Update(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -327,6 +324,9 @@ func (db *DB) RemoveRetiredToolSubstringIndex(ctx context.Context, onPending fun
 	})
 	if err != nil || !affected {
 		return err
+	}
+	if onPending != nil {
+		onPending()
 	}
 	return db.Update(ctx, func(tx *sql.Tx) error {
 		for _, stmt := range dropToolSubstringSQL() {

@@ -16,6 +16,7 @@ import { router } from "../../stores/router.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { sync } from "../../stores/sync.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
+import { getServerUrl, setServerUrl } from "../../api/runtime.js";
 // @ts-ignore
 import FrictionPage from "./FrictionPage.svelte";
 
@@ -699,6 +700,24 @@ describe("FrictionPage", () => {
       turnOnButton()!.click();
       await vi.waitFor(() => expect(calls).toEqual(["save", "restart"]));
       expect(save).toHaveBeenCalledWith({ friction_enabled: true });
+    });
+
+    it("does not restart another server when selection changes during save", async () => {
+      const originalServer = getServerUrl();
+      let finishSave!: (saved: boolean) => void;
+      vi.spyOn(settings, "save").mockReturnValue(new Promise((resolve) => { finishSave = resolve; }));
+      const restart = vi.spyOn(settings, "restartDaemon").mockResolvedValue();
+      try {
+        setServerUrl("https://server-a.example.com");
+        await render();
+        turnOnButton()!.click();
+        setServerUrl("https://server-b.example.com");
+        finishSave(true);
+        await tick();
+        expect(restart).not.toHaveBeenCalled();
+      } finally {
+        setServerUrl(originalServer);
+      }
     });
 
     it("shows a save error and does not restart", async () => {

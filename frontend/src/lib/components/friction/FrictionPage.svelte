@@ -8,6 +8,7 @@
   import { settings } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import type { SettingsUpdateRequest } from "../../api/generated/index.js";
+  import { getServerUrl } from "../../api/runtime.js";
   import RestartAction from "../settings/RestartAction.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
   import FrictionHeadline from "./FrictionHeadline.svelte";
@@ -55,11 +56,14 @@
 
   // A successful restart reloads the page, which then shows the empty list.
   async function turnOn() {
+    if (settings.saving) return;
+    const server = getServerUrl();
     turningOn = true;
     turnOnError = null;
     const patch: SettingsUpdateRequest = { friction_enabled: true };
     if (await settings.save(patch as Parameters<typeof settings.save>[0])) {
-      await settings.restartDaemon();
+      if (getServerUrl() === server) await settings.restartDaemon();
+      else turningOn = false;
     } else {
       turningOn = false;
       turnOnError = settings.saveError;
@@ -266,7 +270,7 @@
               <Button
                 size="sm"
                 label={turnOnBusy ? m.settings_restart_restarting() : m.friction_turn_on()}
-                disabled={turnOnBusy}
+                disabled={turnOnBusy || settings.saving}
                 onclick={() => void turnOn()}
               />
             {/if}

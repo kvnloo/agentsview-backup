@@ -60,8 +60,10 @@ To turn on the Friction Log:
    to the page.
 
 The page offers **Turn on** only when the server can restart itself and build
-digests. A read-only or usage-only archive cannot build digests. If the button
-does not appear, add the following to `config.toml` and restart the daemon:
+digests. A read-only or usage-only archive cannot build digests, and editing
+`config.toml` does not change that. If your archive can build digests but
+AgentsView cannot restart itself, add the following to `config.toml` and restart
+the daemon instead:
 
 ```toml
 [friction]

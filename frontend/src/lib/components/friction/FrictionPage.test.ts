@@ -703,6 +703,27 @@ describe("FrictionPage", () => {
       expect(save).toHaveBeenCalledWith({ friction_enabled: true });
     });
 
+    it("waits for a slow first save before offering restart recovery", async () => {
+      settings.restartSupported = false;
+      let finishSave!: () => void;
+      vi.spyOn(settings, "save").mockImplementation(() => {
+        settings.saving = true;
+        return new Promise((resolve) => {
+          finishSave = () => {
+            settings.saving = false;
+            resolve(true);
+          };
+        });
+      });
+      const restart = vi.spyOn(settings, "restartDaemon").mockResolvedValue();
+      await render();
+      turnOnButton()!.click();
+      await tick();
+      expect(document.body.textContent).not.toContain("Check connection");
+      finishSave();
+      await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    });
+
     it("does not restart another server when selection changes during save", async () => {
       const originalServer = getServerUrl();
       let finishSave!: (saved: boolean) => void;

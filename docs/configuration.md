@@ -2566,6 +2566,10 @@ interruptions. Review is off by default because it reads every changed
 transcript a second time. To see how to read a digest, visit
 [Friction Log](/docs/quality/#friction-log).
 
+On a supported server, open the **Friction Log** page and select **Turn on**.
+AgentsView saves the setting and restarts. You can also enable it in the config
+file:
+
 ```toml
 [friction]
 enabled = true

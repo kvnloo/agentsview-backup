@@ -52,7 +52,7 @@
   // A refused or lost restart, or a server that turned out unable to
   // restart, hands over to the shared restart controls.
   const turnOnStalled = $derived(
-    turningOn && !settings.restarting && (settings.restartFailed || !settings.restartSupported),
+    turningOn && !settings.saving && !settings.restarting && (settings.restartFailed || !settings.restartSupported),
   );
 
   // A successful restart reloads the page, which then shows the empty list.

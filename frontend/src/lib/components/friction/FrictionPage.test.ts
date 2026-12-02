@@ -697,6 +697,14 @@ describe("FrictionPage", () => {
       expect(Boolean(turnOnButton())).toBe(canEnable);
     });
 
+    it("waits for server information before showing the off-state description", async () => {
+      sync.serverVersion = null;
+      await render();
+      expect(document.body.textContent).toContain("Friction Log is off on this server");
+      expect(document.querySelector(".kit-empty-state__description")).toBeNull();
+      expect(turnOnButton()).toBeUndefined();
+    });
+
     it("waits for a slow first save before offering restart recovery", async () => {
       settings.restartSupported = false;
       let finishSave!: () => void;

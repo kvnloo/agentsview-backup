@@ -2653,7 +2653,7 @@ func (c *Config) writeConfigMap(m map[string]any) error {
 	if err := toml.NewEncoder(&buf).Encode(m); err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	if err := atomicfile.WriteFile(c.configPath(), buf.Bytes(), atomicfile.WithCreatePerm(0o600), atomicfile.WithPreserveMode(), atomicfile.WithFollowLink()); err != nil {
+	if err := os.WriteFile(c.configPath(), buf.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	return nil

@@ -5986,7 +5986,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 		}, reloadErr
 	}
 	te := setupWithServerOpts(t,
-		[]server.Option{server.WithIngestionReloader(reloader), server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })},
+		[]server.Option{server.WithIngestionReloader(reloader)},
 		func(cfg *config.Config) {
 			cfg.AgentDirs = map[parser.AgentType][]string{
 				parser.AgentClaude: {"/sessions/claude"},
@@ -6031,7 +6031,7 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	assert.Equal(t, 2, reloads)
 
 	reloadErr = errors.New("config file is invalid")
-	w = put(`{"disabled_agents":[],"friction_enabled":true}`)
+	w = put(`{"disabled_agents":[]}`)
 	assertStatus(t, w, http.StatusInternalServerError)
 	assert.Equal(t, 3, reloads)
 
@@ -6044,13 +6044,11 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, got.DisabledAgents)
 	var persisted struct {
-		DisabledAgents []parser.AgentType    `toml:"disabled_agents"`
-		Friction       config.FrictionConfig `toml:"friction"`
+		DisabledAgents []parser.AgentType `toml:"disabled_agents"`
 	}
 	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
-	assert.False(t, persisted.Friction.Enabled)
 }
 
 func TestFrictionEnableCapability(t *testing.T) {

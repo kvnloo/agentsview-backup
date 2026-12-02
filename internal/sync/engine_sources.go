@@ -38,7 +38,7 @@ type engineSources struct {
 }
 
 func newEngineSources(
-	base []parser.ProviderFactory, cfg SourceConfig,
+	base []parser.ProviderFactory, cfg SourceConfig, excluded func(parser.AgentType, string, string) bool,
 ) *engineSources {
 	dirs := make(map[parser.AgentType][]string, len(cfg.AgentDirs))
 	for k, v := range cfg.AgentDirs {
@@ -57,9 +57,8 @@ func newEngineSources(
 		if slices.Contains(disabledAgents, agent) {
 			continue
 		}
-		factories = append(factories, parser.ConfigureProviderFactory(
-			factory, cfg.ProviderMetadata[agent],
-		))
+		configured := parser.ConfigureProviderFactory(factory, cfg.ProviderMetadata[agent])
+		factories = append(factories, sourcePolicyFactory{ProviderFactory: configured, excluded: excluded})
 	}
 	factoryMap := providerFactoryMap(factories)
 	return &engineSources{
@@ -69,6 +68,16 @@ func newEngineSources(
 		providerFactories:   factoryMap,
 		providerStatHashers: buildProviderStatHashers(factoryMap),
 	}
+}
+
+type sourcePolicyFactory struct {
+	parser.ProviderFactory
+	excluded func(parser.AgentType, string, string) bool
+}
+
+func (f sourcePolicyFactory) NewProvider(cfg parser.ProviderConfig) parser.Provider {
+	cfg.SourcePathExcluded = f.excluded
+	return f.ProviderFactory.NewProvider(cfg)
 }
 
 // noEngineSources is the empty snapshot seen by an engine that was never
@@ -93,7 +102,7 @@ func (e *Engine) ReconfigureSources(ctx context.Context, cfg SourceConfig) error
 	if e.sourceSyncErr != nil {
 		return nil
 	}
-	next := newEngineSources(e.baseProviderFactories, cfg)
+	next := newEngineSources(e.baseProviderFactories, cfg, e.constructionSourceExcluded)
 	if err := lockctx.Lock(ctx, &e.syncMu); err != nil {
 		return err
 	}

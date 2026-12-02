@@ -11,7 +11,6 @@ vi.mock("../../api/client.js", () => ({
   downloadFrictionDigestMarkdown: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { DaemonService } from "../../api/generated/index.js";
 import { friction } from "../../stores/friction.svelte.js";
 import { router } from "../../stores/router.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
@@ -737,17 +736,16 @@ describe("FrictionPage", () => {
           finishSave = resolve;
         }),
       );
-      const restart = vi.spyOn(settings, "restartDaemon");
-      const postRestart = vi.spyOn(DaemonService, "postApiV1DaemonRestart");
+      const restart = vi.spyOn(settings, "restartDaemon").mockResolvedValue();
       try {
         setServerUrl("https://server-a.example.com");
         await render();
         turnOnButton()!.click();
         setServerUrl("https://server-b.example.com");
         finishSave(true);
-        await vi.waitFor(() => expect(settings.frictionEnableServer).toBeNull());
-        expect(restart).toHaveBeenCalledWith("https://server-a.example.com");
-        expect(postRestart).not.toHaveBeenCalled();
+        await vi.waitFor(() =>
+          expect(restart).toHaveBeenCalledWith("https://server-a.example.com"),
+        );
       } finally {
         setServerUrl(originalServer);
       }

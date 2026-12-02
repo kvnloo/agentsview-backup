@@ -713,7 +713,7 @@ describe("FrictionPage", () => {
         turnOnButton()!.click();
         setServerUrl("https://server-b.example.com");
         finishSave(true);
-        await tick();
+        await vi.waitFor(() => expect(turnOnButton()).toBeDefined());
         expect(restart).not.toHaveBeenCalled();
       } finally {
         setServerUrl(originalServer);
@@ -733,23 +733,6 @@ describe("FrictionPage", () => {
       );
       expect(restart).not.toHaveBeenCalled();
       expect(turnOnButton()).toBeDefined();
-    });
-
-    it("offers recovery when an accepted restart never reconnects", async () => {
-      vi.spyOn(settings, "save").mockResolvedValue(true);
-      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
-        settings.restartFailed = true;
-        settings.restartCanRetry = false;
-        settings.restartError = null;
-      });
-      await render();
-      expect(document.body.textContent).not.toContain("If the server stopped or never restarted");
-      turnOnButton()!.click();
-      await vi.waitFor(() => expect(document.body.textContent).toContain("Check connection"));
-      expect(document.body.textContent).not.toContain("agentsview serve status");
-      expect(document.body.textContent).toContain(
-        "If the server stopped or never restarted, restart AgentsView the way you started it, then reload this page.",
-      );
     });
 
     it("keeps restart recovery visible when refreshing the digest list fails", async () => {

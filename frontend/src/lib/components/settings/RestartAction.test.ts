@@ -86,9 +86,10 @@ describe("RestartAction", () => {
     settings.restartCanRetry = canRetry;
     const { getByRole, getByText, queryByRole } = render(RestartAction, {
       notice: "Example notice",
+      recoverySteps: false,
     });
-    expect(getByText(/restart AgentsView the way you started it/i)).toBeTruthy();
-    expect(getByText(/open the address/i)).toBeTruthy();
+    expect(getByText(/If the server stopped or never restarted/i)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("agentsview serve status");
     expect(Boolean(queryByRole("button", { name: "Restart now" }))).toBe(canRetry);
     expect(getByRole("button", { name: "Check connection" })).toBeTruthy();
     if (canRetry) expect(getByRole("status").textContent).toContain("may not have reached");

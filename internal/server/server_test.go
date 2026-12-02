@@ -6075,8 +6075,12 @@ func TestFrictionEnableCapability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opts []server.Option
+			restartedWithFriction := false
 			if tc.restart {
-				opts = append(opts, restart)
+				opts = append(opts, server.WithDaemonRestart(func(_ context.Context, cfg config.Config) error {
+					restartedWithFriction = cfg.Friction.Enabled
+					return nil
+				}))
 			}
 			if tc.runner {
 				opts = append(opts, server.WithFriction(&review.Runner{}, nil))
@@ -6098,12 +6102,9 @@ func TestFrictionEnableCapability(t *testing.T) {
 			te.handler.ServeHTTP(w, req)
 			if tc.want || tc.runner {
 				assertStatus(t, w, http.StatusOK)
-				if tc.name == "full" {
-					assert.False(t, decode[struct {
-						RestartRequired bool `json:"restart_required"`
-					}](t, w).RestartRequired)
-				}
-				assert.Equal(t, tc.want, version())
+				w = te.post(t, "/api/v1/daemon/restart", "")
+				assertStatus(t, w, http.StatusOK)
+				assert.True(t, restartedWithFriction)
 			} else {
 				assertStatus(t, w, http.StatusNotImplemented)
 				_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))

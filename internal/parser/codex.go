@@ -2095,12 +2095,17 @@ func CodexReplayParentID(childPath string) (string, bool) {
 func codexReplayParentIDContext(
 	ctx context.Context, childPath string,
 ) (string, bool) {
+	id, needed, _ := codexReplayParentIDRead(ctx, childPath)
+	return id, needed
+}
+
+func codexReplayParentIDRead(ctx context.Context, childPath string) (string, bool, error) {
 	if ctx.Err() != nil {
-		return "", false
+		return "", false, ctx.Err()
 	}
 	f, err := openCodexRolloutLines(childPath)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	defer f.Close()
 
@@ -2111,7 +2116,7 @@ func codexReplayParentIDContext(
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
 	for scanner.Scan() {
 		if ctx.Err() != nil {
-			return "", false
+			return "", false, ctx.Err()
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if !gjson.Valid(line) {
@@ -2141,10 +2146,13 @@ func codexReplayParentIDContext(
 			continue
 		}
 	}
-	if scanner.Err() != nil || parentID == "" || !resolutionNeeded {
-		return "", false
+	if err := scanner.Err(); err != nil {
+		return "", false, err
 	}
-	return strings.Clone(parentID), true
+	if parentID == "" || !resolutionNeeded {
+		return "", false, nil
+	}
+	return strings.Clone(parentID), true, nil
 }
 
 // parseSessionSnapshot parses exactly the raw-size snapshot captured from f.

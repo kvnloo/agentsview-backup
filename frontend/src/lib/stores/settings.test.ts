@@ -748,6 +748,29 @@ describe("SettingsStore.restartDaemon", () => {
     expect(settings.restartRequired).toBe(true);
   });
 
+  it("keeps Friction restart recovery when loading the server selected in another tab", async () => {
+    setServerUrl("https://first.example");
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      terminal: { mode: "auto" },
+      restart_supported: true,
+    });
+    await settings.load();
+    localStorage.setItem(SERVER_URL_KEY, "https://second.example");
+    settings.frictionEnableServer = getServerUrl();
+    ping.mockResolvedValue({ healthy: true, ok: true, pid: 100, instance_id: "old" });
+    restartDaemon.mockRejectedValue(new ApiError(500, "restart failed"));
+    await settings.restartDaemon();
+    expect(settings.restartFailed).toBe(true);
+    expect(settings.restartError).toBe("restart failed");
+
+    await settings.load();
+    expect(settings.frictionEnableServer).toBe("https://second.example");
+    expect(settings.restartFailed).toBe(true);
+    expect(settings.restartError).toBe("restart failed");
+  });
+
   it("queues restart behind saves and reconnects after a lost response", async () => {
     let finishSave!: () => void;
     const save = settings.runMutation(() => new Promise<void>((resolve) => (finishSave = resolve)));

@@ -131,10 +131,7 @@ class SettingsStore {
     if (serverUrl !== this.serverUrl) {
       this.serverUrl = serverUrl;
       insights.resetAgent();
-      this.frictionEnableServer = null;
-      this.restartFailed = false;
-      this.restartCanRetry = false;
-      this.restartError = null;
+      if (this.frictionEnableServer !== serverUrl) this.clearRestartRecovery();
     }
     if (this.saving && this.mutationQueue) {
       await this.mutationQueue;
@@ -219,10 +216,7 @@ class SettingsStore {
    *  behind saves so it restarts with the settings just written. */
   restartDaemon(): Promise<void> {
     if (this.frictionEnableServer !== null && this.frictionEnableServer !== getServerUrl()) {
-      this.frictionEnableServer = null;
-      this.restartFailed = false;
-      this.restartCanRetry = false;
-      this.restartError = null;
+      this.clearRestartRecovery();
       return Promise.resolve();
     }
     if (this.restarting) return Promise.resolve();
@@ -233,6 +227,13 @@ class SettingsStore {
     this.restartUncertain = false;
     this.restartTargetUsed = restartTarget();
     return this.runMutation(() => this.performRestart(true, this.restartTargetUsed));
+  }
+
+  private clearRestartRecovery(): void {
+    this.frictionEnableServer = null;
+    this.restartFailed = false;
+    this.restartCanRetry = false;
+    this.restartError = null;
   }
 
   /** Check again for the same replacement without sending another restart. */

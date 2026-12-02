@@ -83,6 +83,10 @@ type DaemonRuntime struct {
 	RuntimeError     string
 }
 
+func (rt *DaemonRuntime) collectionOff() bool {
+	return rt != nil && !rt.ReadOnly && rt.NoSync && rt.API <= daemonAPIVersion
+}
+
 type daemonRuntimeStore struct {
 	daemon.RuntimeStore
 	legacyDir string

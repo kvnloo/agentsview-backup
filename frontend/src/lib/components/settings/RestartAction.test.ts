@@ -20,17 +20,24 @@ afterEach(() => {
 });
 
 describe("RestartAction", () => {
-  it.each([true, false])(
-    "shows manual guidance for an unsupported server when manual is %s",
-    (manual) => {
+  it.each([
+    [true, undefined],
+    [false, undefined],
+    [true, false],
+    [false, false],
+  ])(
+    "shows manual guidance for an unsupported server when manual is %s and recovery steps are %s",
+    (manual, recoverySteps) => {
       settings.restartSupported = false;
       const { getByRole, queryByRole } = render(RestartAction, {
         notice: "Example notice",
         manual,
-        recoverySteps: false,
+        recoverySteps,
       });
       expect(queryByRole("button", { name: /Restart/ })).toBeNull();
-      expect(getByRole("button", { name: "Check connection" })).toBeTruthy();
+      expect(Boolean(queryByRole("button", { name: "Check connection" }))).toBe(
+        recoverySteps === false,
+      );
       if (manual)
         expect(getByRole("status").textContent).toContain(
           "Restart AgentsView the way you started it",
@@ -62,18 +69,28 @@ describe("RestartAction", () => {
     expect(getByRole("status").textContent).toContain("You may need to sign in again.");
   });
 
-  it.each([false, true])("shows recovery with retry availability %s", (canRetry) => {
-    settings.restartFailed = true;
-    settings.restartCanRetry = canRetry;
-    const { getByRole, getByText, queryByRole } = render(RestartAction, {
-      notice: "Example notice",
-      recoverySteps: false,
-    });
-    expect(getByText(/If the server stopped or never restarted/i)).toBeTruthy();
-    expect(document.body.textContent).not.toContain("agentsview serve status");
-    expect(Boolean(queryByRole("button", { name: "Restart now" }))).toBe(canRetry);
-    expect(getByRole("button", { name: "Check connection" })).toBeTruthy();
-    if (canRetry) expect(getByRole("status").textContent).toContain("may not have reached");
-    else expect(getByRole("status").textContent).toContain("has not reconnected");
-  });
+  it.each([
+    [false, undefined],
+    [true, undefined],
+    [false, false],
+    [true, false],
+  ])(
+    "shows recovery with retry availability %s and recovery steps %s",
+    (canRetry, recoverySteps) => {
+      settings.restartFailed = true;
+      settings.restartCanRetry = canRetry;
+      const { getByRole, getByText, queryByRole } = render(RestartAction, {
+        notice: "Example notice",
+        recoverySteps,
+      });
+      expect(getByText(/If the server stopped or never restarted/i)).toBeTruthy();
+      expect(document.body.textContent?.includes("agentsview serve status")).toBe(
+        recoverySteps !== false,
+      );
+      expect(Boolean(queryByRole("button", { name: "Restart now" }))).toBe(canRetry);
+      expect(getByRole("button", { name: "Check connection" })).toBeTruthy();
+      if (canRetry) expect(getByRole("status").textContent).toContain("may not have reached");
+      else expect(getByRole("status").textContent).toContain("has not reconnected");
+    },
+  );
 });

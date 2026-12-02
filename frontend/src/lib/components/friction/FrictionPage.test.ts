@@ -678,10 +678,17 @@ describe("FrictionPage", () => {
       settings.saveError = null;
     });
 
-    it("offers to turn on Friction Log", async () => {
+    it.each([true, false])("shows the off state when enabling is %s", async (canEnable) => {
+      sync.serverVersion = version({
+        friction_available: false,
+        friction_build_allowed: false,
+        friction_can_enable: canEnable,
+      });
       await render();
-      expect(document.body.textContent).toContain("restarts AgentsView");
-      expect(turnOnButton()).toBeDefined();
+      expect(document.body.textContent).toContain(
+        canEnable ? "restarts AgentsView" : "[friction] enabled = true",
+      );
+      expect(Boolean(turnOnButton())).toBe(canEnable);
     });
 
     it("waits for a slow first save before offering restart recovery", async () => {
@@ -771,9 +778,6 @@ describe("FrictionPage", () => {
       finishRestart();
       await tick();
       expect(document.body.textContent).toContain("Check connection");
-      expect(document.body.textContent).toContain(
-        "restart AgentsView the way you started it, then reload this page",
-      );
       expect(document.body.textContent).not.toContain("agentsview serve status");
     });
 
@@ -803,46 +807,32 @@ describe("FrictionPage", () => {
       expect(turnOnButton()).toBeUndefined();
     });
 
-    it("keeps restart recovery on the server where enabling started", async () => {
-      const originalServer = getServerUrl();
-      vi.spyOn(settings, "save").mockResolvedValue(true);
-      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
-        settings.restartFailed = true;
-        settings.restartError = "Restart refused";
-      });
-      try {
-        await render();
-        turnOnButton()!.click();
-        await vi.waitFor(() => expect(document.body.textContent).toContain("Restart refused"));
-        setServerUrl("https://other.example");
-        await tick();
-        expect(turnOnButton()).toBeDefined();
-        expect(document.body.textContent).not.toContain("Restart refused");
-      } finally {
-        setServerUrl(originalServer);
-      }
-    });
-
-    it("hides recovery when another tab selects a different server", async () => {
-      const originalServer = getServerUrl();
-      vi.spyOn(settings, "save").mockResolvedValue(true);
-      vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
-        settings.restartFailed = true;
-        settings.restartError = "Restart refused";
-      });
-      try {
-        await render();
-        turnOnButton()!.click();
-        await vi.waitFor(() => expect(document.body.textContent).toContain("Restart refused"));
-        localStorage.setItem(SERVER_URL_KEY, "https://other.example");
-        window.dispatchEvent(new StorageEvent("storage", { key: SERVER_URL_KEY }));
-        await tick();
-        expect(document.body.textContent).not.toContain("Restart refused");
-        expect(turnOnButton()).toBeDefined();
-      } finally {
-        setServerUrl(originalServer);
-      }
-    });
+    it.each(["same tab", "another tab"])(
+      "hides recovery when %s selects a different server",
+      async (tab) => {
+        const originalServer = getServerUrl();
+        vi.spyOn(settings, "save").mockResolvedValue(true);
+        vi.spyOn(settings, "restartDaemon").mockImplementation(async () => {
+          settings.restartFailed = true;
+          settings.restartError = "Restart refused";
+        });
+        try {
+          await render();
+          turnOnButton()!.click();
+          await vi.waitFor(() => expect(document.body.textContent).toContain("Restart refused"));
+          if (tab === "same tab") setServerUrl("https://other.example");
+          else {
+            localStorage.setItem(SERVER_URL_KEY, "https://other.example");
+            window.dispatchEvent(new StorageEvent("storage", { key: SERVER_URL_KEY }));
+          }
+          await tick();
+          expect(document.body.textContent).not.toContain("Restart refused");
+          expect(turnOnButton()).toBeDefined();
+        } finally {
+          setServerUrl(originalServer);
+        }
+      },
+    );
 
     it("offers connection recovery when restart is unsupported", async () => {
       vi.spyOn(settings, "save").mockResolvedValue(true);

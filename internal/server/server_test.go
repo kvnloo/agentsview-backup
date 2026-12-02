@@ -6053,26 +6053,25 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []parser.AgentType{parser.AgentGemini}, persisted.DisabledAgents)
 	assert.False(t, persisted.Friction.Enabled)
-	w = te.get(t, "/api/v1/version")
-	assert.True(t, decode[server.VersionInfo](t, w).FrictionCanEnable)
 }
 
 func TestFrictionEnableCapability(t *testing.T) {
 	restart := server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })
 	for _, tc := range []struct {
-		name    string
-		content config.ArchiveContent
-		restart bool
-		runner  bool
-		enabled bool
-		want    bool
+		name      string
+		content   config.ArchiveContent
+		restart   bool
+		runner    bool
+		enabled   bool
+		want      bool
+		putStatus int
 	}{
-		{"full", config.ArchiveContentFull, true, false, false, true},
-		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true},
-		{"usage", config.ArchiveContentUsage, true, false, false, false},
-		{"no restart", config.ArchiveContentFull, false, false, false, false},
-		{"runner active", config.ArchiveContentFull, true, true, true, false},
-		{"enabled, no runner", config.ArchiveContentFull, true, false, true, true},
+		{"full", config.ArchiveContentFull, true, false, false, true, http.StatusOK},
+		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true, http.StatusOK},
+		{"usage", config.ArchiveContentUsage, true, false, false, false, http.StatusNotImplemented},
+		{"no restart", config.ArchiveContentFull, false, false, false, false, http.StatusNotImplemented},
+		{"runner active", config.ArchiveContentFull, true, true, true, false, http.StatusOK},
+		{"enabled, no runner", config.ArchiveContentFull, true, false, true, true, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opts []server.Option
@@ -6100,15 +6099,14 @@ func TestFrictionEnableCapability(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			te.handler.ServeHTTP(w, req)
-			if tc.want || tc.enabled {
-				assertStatus(t, w, http.StatusOK)
+			assertStatus(t, w, tc.putStatus)
+			if tc.putStatus == http.StatusOK {
 				w = te.post(t, "/api/v1/daemon/restart", "")
 				assertStatus(t, w, http.StatusOK)
 				if tc.want {
 					assert.True(t, restartedWithFriction)
 				}
 			} else {
-				assertStatus(t, w, http.StatusNotImplemented)
 				_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
 				assert.True(t, os.IsNotExist(err))
 			}

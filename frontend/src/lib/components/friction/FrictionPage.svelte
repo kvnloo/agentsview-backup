@@ -83,9 +83,9 @@
   // one EmptyState, centered across the page like Pinned's instead
   // of inside the left-aligned digest column.
   const listMissing = $derived(
-    friction.errors.dates
+    turningOn || (friction.errors.dates
       ? frictionUnreadable
-      : !friction.loading.dates && friction.dates.length === 0,
+      : !friction.loading.dates && friction.dates.length === 0),
   );
   // Backend reasons arrive lowercase; set them as a sentence.
   const datesErrorSentence = $derived(
@@ -219,7 +219,7 @@
       </div>
     {/if}
 
-    {#if friction.errors.dates && frictionUnreadable}
+    {#if !turningOn && friction.errors.dates && frictionUnreadable}
       <EmptyState
         align="top"
         role="status"
@@ -231,7 +231,7 @@
         {/snippet}
         <Button size="sm" label={m.friction_retry()} onclick={refresh} />
       </EmptyState>
-    {:else if friction.errors.dates}
+    {:else if !turningOn && friction.errors.dates}
       <Card level="default" padding="none" class="state-panel">
         <div class="state-panel-alert" role="alert">
           <strong>{m.friction_load_error()}</strong>
@@ -239,8 +239,8 @@
           <Button size="sm" label={m.friction_retry()} onclick={refresh} />
         </div>
       </Card>
-    {:else if !friction.loading.dates && friction.dates.length === 0}
-      {#if frictionAvailable}
+    {:else if turningOn || (!friction.loading.dates && friction.dates.length === 0)}
+      {#if frictionAvailable && !turningOn}
         <EmptyState
           align="top"
           title={m.friction_empty_title()}
@@ -255,7 +255,7 @@
           align="top"
           title={m.friction_disabled_title()}
           description={sync.serverVersion
-            ? canEnable
+            ? canEnable || turningOn
               ? m.friction_enable_hint()
               : m.friction_disabled_hint()
             : undefined}
@@ -263,7 +263,7 @@
           {#snippet icon()}
             <LogsIcon size="24" strokeWidth="1.75" />
           {/snippet}
-          {#if canEnable}
+          {#if canEnable || turningOn}
             {#if turnOnStalled}
               <RestartAction notice="" recoverySteps={false} />
             {:else}

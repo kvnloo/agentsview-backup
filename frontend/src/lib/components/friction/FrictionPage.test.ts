@@ -752,6 +752,29 @@ describe("FrictionPage", () => {
       );
     });
 
+    it("keeps restart recovery visible when refreshing the digest list fails", async () => {
+      let finishRestart!: () => void;
+      vi.spyOn(settings, "save").mockResolvedValue(true);
+      vi.spyOn(settings, "restartDaemon").mockImplementation(() => {
+        settings.restarting = true;
+        return new Promise((resolve) => { finishRestart = resolve; });
+      });
+      await render();
+      turnOnButton()!.click();
+      await vi.waitFor(() => expect(settings.restarting).toBe(true));
+      vi.mocked(friction.load).mockImplementation(async () => { friction.loading.dates = true; });
+      document.querySelector<HTMLButtonElement>('button[aria-label="Refresh Friction Log"]')!.click();
+      await tick();
+      expect(document.body.textContent).toContain("Restarting");
+      friction.loading.dates = false;
+      friction.errors.dates = "Network error";
+      settings.restarting = false;
+      settings.restartFailed = true;
+      finishRestart();
+      await tick();
+      expect(document.body.textContent).toContain("Check connection");
+    });
+
     it.each([
       { failed: true, supported: true, action: "Restart now" },
       { failed: false, supported: false, action: "Check connection" },

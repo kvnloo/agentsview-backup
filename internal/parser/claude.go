@@ -2622,6 +2622,14 @@ func resolveClaudePersistedToolResultsContext(
 	ctx context.Context, sessionPath, line string,
 	pathResolver func(string) (string, bool), outputs *claudeSavedOutputs,
 ) (string, error) {
+	return resolveClaudePersistedToolResultsWithReader(ctx, sessionPath, line, pathResolver, outputs, readClaudePersistedToolResultContext)
+}
+
+func resolveClaudePersistedToolResultsWithReader(
+	ctx context.Context, sessionPath, line string,
+	pathResolver func(string) (string, bool), outputs *claudeSavedOutputs,
+	readResult func(context.Context, string, string) (string, bool, error),
+) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -2686,9 +2694,7 @@ func resolveClaudePersistedToolResultsContext(
 				path = resolved
 			}
 		}
-		output, ok, err := readClaudePersistedToolResultContext(
-			ctx, sessionPath, path,
-		)
+		output, ok, err := readResult(ctx, sessionPath, path)
 		if err != nil {
 			outputs.truncate(kept)
 			return "", err

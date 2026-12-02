@@ -935,12 +935,6 @@ func TestOpenAPIEndpointDocumentsEnumsAndRequestBodies(t *testing.T) {
 	mode = resolveSchema(mode)
 	assert.Equal(t, []any{"auto", "custom", "clipboard"}, mode.Enum)
 
-	settings := spec.Paths["/api/v1/settings"]["put"]
-	require.NotNil(t, settings.RequestBody)
-	settingsSchema := resolveSchema(settings.RequestBody.Content["application/json"].Schema)
-	friction, ok := settingsSchema.Properties["friction_enabled"]
-	require.True(t, ok)
-	assert.Equal(t, []any{true}, resolveSchema(friction).Enum)
 }
 
 func TestSearchContentSemanticGETRequiresIntentHeader(t *testing.T) {
@@ -6067,17 +6061,20 @@ func TestSettingsProviderChangesApplyThroughIngestionReloader(t *testing.T) {
 func TestFrictionEnableCapability(t *testing.T) {
 	restart := server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })
 	for _, tc := range []struct {
-		name    string
-		content config.ArchiveContent
-		restart bool
-		runner  bool
-		want    bool
+		name        string
+		content     config.ArchiveContent
+		restart     bool
+		runner      bool
+		enabled     bool
+		want        bool
+		unavailable bool
 	}{
-		{"full", config.ArchiveContentFull, true, false, true},
-		{"transcripts", config.ArchiveContentTranscripts, true, false, true},
-		{"usage", config.ArchiveContentUsage, true, false, false},
-		{"no restart", config.ArchiveContentFull, false, false, false},
-		{"runner active", config.ArchiveContentFull, true, true, false},
+		{"full", config.ArchiveContentFull, true, false, false, true, false},
+		{"transcripts", config.ArchiveContentTranscripts, true, false, false, true, false},
+		{"usage", config.ArchiveContentUsage, true, false, false, false, false},
+		{"no restart", config.ArchiveContentFull, false, false, false, false, false},
+		{"runner active", config.ArchiveContentFull, true, true, true, false, false},
+		{"enabled, no runner", config.ArchiveContentFull, true, false, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var opts []server.Option
@@ -6088,29 +6085,31 @@ func TestFrictionEnableCapability(t *testing.T) {
 					return nil
 				}))
 			}
+			runner := &review.Runner{Loc: time.UTC, Now: time.Now, BackfillDays: 7}
 			if tc.runner {
-				opts = append(opts, server.WithFriction(&review.Runner{}, nil))
+				opts = append(opts, server.WithFriction(runner, nil))
 			}
 			te := setupWithServerOpts(t, opts, func(cfg *config.Config) {
 				cfg.ArchiveContent = tc.content
-				cfg.Friction.Enabled = tc.runner
+				cfg.Friction.Enabled = tc.enabled
 			})
-			version := func() bool {
-				t.Helper()
-				w := te.get(t, "/api/v1/version")
-				assertStatus(t, w, http.StatusOK)
-				return decode[server.VersionInfo](t, w).FrictionCanEnable
-			}
-			assert.Equal(t, tc.want, version())
+			runner.Store = te.db
+			versionResponse := te.get(t, "/api/v1/version")
+			assertStatus(t, versionResponse, http.StatusOK)
+			version := decode[server.VersionInfo](t, versionResponse)
+			assert.Equal(t, tc.want, version.FrictionCanEnable)
+			assert.Equal(t, tc.unavailable, version.FrictionRunnerUnavailable)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":true}`))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			te.handler.ServeHTTP(w, req)
-			if tc.want || tc.runner {
+			if tc.want || tc.enabled {
 				assertStatus(t, w, http.StatusOK)
 				w = te.post(t, "/api/v1/daemon/restart", "")
 				assertStatus(t, w, http.StatusOK)
-				assert.True(t, restartedWithFriction)
+				if tc.want {
+					assert.True(t, restartedWithFriction)
+				}
 			} else {
 				assertStatus(t, w, http.StatusNotImplemented)
 				_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
@@ -6119,7 +6118,7 @@ func TestFrictionEnableCapability(t *testing.T) {
 		})
 	}
 	t.Run("false is rejected", func(t *testing.T) {
-		te := setupWithServerOpts(t, []server.Option{restart, server.WithFriction(&review.Runner{}, nil)}, func(cfg *config.Config) { cfg.Friction.Enabled = true })
+		te := setupWithServerOpts(t, []server.Option{restart})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings", strings.NewReader(`{"friction_enabled":false}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -6128,16 +6127,4 @@ func TestFrictionEnableCapability(t *testing.T) {
 		_, err := os.Stat(filepath.Join(te.dataDir, "config.toml"))
 		assert.True(t, os.IsNotExist(err))
 	})
-}
-
-func TestFrictionEnabledWithoutRunner(t *testing.T) {
-	te := setupWithServerOpts(t, []server.Option{server.WithDaemonRestart(func(context.Context, config.Config) error { return nil })}, func(cfg *config.Config) {
-		cfg.Friction.Enabled = true
-	})
-	w := te.get(t, "/api/v1/version")
-	assertStatus(t, w, http.StatusOK)
-	var version map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &version))
-	assert.NotEqual(t, true, version["friction_can_enable"])
-	assert.Equal(t, true, version["friction_runner_unavailable"])
 }

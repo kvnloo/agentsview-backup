@@ -27,8 +27,10 @@ describe("RestartAction", () => {
       const { getByRole, queryByRole } = render(RestartAction, {
         notice: "Example notice",
         manual,
+        recoverySteps: false,
       });
       expect(queryByRole("button", { name: /Restart/ })).toBeNull();
+      expect(getByRole("button", { name: "Check connection" })).toBeTruthy();
       if (manual)
         expect(getByRole("status").textContent).toContain(
           "Restart AgentsView the way you started it",

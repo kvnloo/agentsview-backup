@@ -6921,6 +6921,15 @@ func (e *Engine) syncAllLocked(
 			return stats
 		}
 	}
+	if scope.includesAny(e.sources().agentDirs[parser.AgentFreebuffDesktop]) {
+		if e.syncProviderDBBackedAgent(
+			ctx, parser.AgentFreebuffDesktop, "freebuff desktop",
+			writeMode, verbose, scope, &stats, advanceDBProgress, scopedDB[parser.AgentFreebuffDesktop],
+		) {
+			stats.Aborted = true
+			return stats
+		}
+	}
 	// Link subagent child sessions to their parents after all DB-backed
 	// agent writes (including provider-authoritative Crush, Forge, Goose,
 	// Piebald, and ZCode).
@@ -7938,11 +7947,19 @@ func (e *Engine) syncProviderDBBacked(
 		}
 		pending := make([]pendingWrite, 0, len(outcome.Results))
 		for _, result := range outcome.Results {
+			sess := &result.Result.Session
+			_, moved, err := e.sourceCollisionID(ctx, provider,
+				e.effectiveSourcePath(sess.File.Path), sess, e.cwdFilter.allows(sess.Cwd), e.idPrefix,
+			)
+			if err != nil {
+				return fmt.Errorf("resolve %s source identity: %w", agent, err)
+			}
 			pending = append(pending, pendingWrite{
-				sess:        result.Result.Session,
-				msgs:        result.Result.Messages,
-				usageEvents: result.Result.UsageEvents,
-				needsRetry:  !complete,
+				sess:         *sess,
+				msgs:         result.Result.Messages,
+				usageEvents:  result.Result.UsageEvents,
+				needsRetry:   !complete,
+				forceReplace: moved,
 			})
 		}
 		if len(pending) > 0 && !flush(pending) {
@@ -8021,16 +8038,17 @@ func (e *Engine) providerDBBackedSourceFresh(ctx context.Context,
 	if !ok {
 		return false
 	}
-	if storedMtime != fingerprint.MTimeNS {
+	statsMatch := storedMtime == fingerprint.MTimeNS
+	if !statsMatch &&
+		(fingerprint.Hash == "" || !providerFingerprintHashEstablishesFreshness(agent)) {
 		return false
 	}
-	if factory, ok := e.sources().providerFactories[agent]; ok && factory != nil &&
-		!e.providerFingerprintHashMatchesDB(ctx,
-			agent,
-			lookupPath,
-			fingerprint,
-			factory.Capabilities().Sync.FingerprintHashRequiredForFreshness,
-		) {
+	required := !statsMatch
+	if factory, ok := e.sources().providerFactories[agent]; ok && factory != nil {
+		required = required || factory.Capabilities().Sync.FingerprintHashRequiredForFreshness
+	}
+	if fingerprint.Hash != "" && (!statsMatch || required) &&
+		!e.providerFingerprintHashMatchesDB(ctx, agent, lookupPath, fingerprint, required) {
 		return false
 	}
 	return e.db.GetDataVersionByAgentPath(ctx,
@@ -10112,7 +10130,9 @@ func (e *Engine) providerFingerprintHashMatchesDB(ctx context.Context,
 // members instead of the whole archive. Providers whose fingerprint stat is
 // per-source stay stat-gated: a stat mismatch there means real change.
 func providerFingerprintHashEstablishesFreshness(agent parser.AgentType) bool {
-	return agent == parser.AgentHermes || agent == parser.AgentAugureDesktop
+	return agent == parser.AgentHermes ||
+		agent == parser.AgentAugureDesktop ||
+		agent == parser.AgentFreebuffDesktop
 }
 
 // shouldSkipByPath checks file size and mtime against what is

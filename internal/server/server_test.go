@@ -934,6 +934,13 @@ func TestOpenAPIEndpointDocumentsEnumsAndRequestBodies(t *testing.T) {
 	require.True(t, ok, "post /api/v1/config/terminal missing mode property")
 	mode = resolveSchema(mode)
 	assert.Equal(t, []any{"auto", "custom", "clipboard"}, mode.Enum)
+
+	settings := spec.Paths["/api/v1/settings"]["put"]
+	require.NotNil(t, settings.RequestBody)
+	settingsSchema := resolveSchema(settings.RequestBody.Content["application/json"].Schema)
+	friction, ok := settingsSchema.Properties["friction_enabled"]
+	require.True(t, ok)
+	assert.Equal(t, []any{true}, resolveSchema(friction).Enum)
 }
 
 func TestSearchContentSemanticGETRequiresIntentHeader(t *testing.T) {

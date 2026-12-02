@@ -8555,6 +8555,8 @@ components:
             type: string
           type: array
         friction_enabled:
+          enum:
+            - true
           type: boolean
         require_auth:
           type: boolean

@@ -3982,6 +3982,17 @@ func (e *Engine) RunExclusiveCtx(ctx context.Context, work func() error) error {
 	return work()
 }
 
+// HoldExclusiveCtx holds the archive lock until the returned function is called.
+func (e *Engine) HoldExclusiveCtx(ctx context.Context) (func(), error) {
+	if e.refuseWriteInForceParse("HoldExclusiveCtx") {
+		return nil, errors.New("HoldExclusiveCtx refused on report-only parse-diff engine")
+	}
+	if err := lockctx.Lock(ctx, &e.syncMu); err != nil {
+		return nil, err
+	}
+	return e.syncMu.Unlock, nil
+}
+
 // ErrSyncInProgress reports that non-blocking foreground sync coordination
 // found another sync or maintenance pass holding the exclusive engine lock.
 var ErrSyncInProgress = errors.New("sync already in progress")
@@ -6742,6 +6753,15 @@ func (e *Engine) syncAllLocked(
 	}
 	stats = e.collectAndBatchWithOptions(ctx, e.startWorkers(ctx, all), len(all), progressTotal, onProgress, writeMode, options)
 	stats.filesDiscovered = fileCount
+	if writeTurnFrom(ctx) != nil && (stats.Aborted || ctx.Err() != nil) {
+		stats.Aborted = true
+		return stats
+	}
+	postFilesTurn, err := HoldWriteTurn(ctx)
+	if err != nil {
+		stats.Aborted = true
+		return stats
+	}
 	if err := e.finishCodexParentInventoryBatch(ctx, &stats); err != nil {
 		log.Printf("%v", err)
 	}
@@ -6765,6 +6785,7 @@ func (e *Engine) syncAllLocked(
 		)
 		verifiedPassFinished = true
 	}
+	postFilesTurn()
 	stats.nonContainerDiscovered = nonContainerDiscovered
 	if verbose || writeMode == syncWriteBulk || (since.IsZero() && scope == nil) {
 		log.Printf(
@@ -6900,6 +6921,12 @@ func (e *Engine) syncAllLocked(
 			return stats
 		}
 	}
+	releaseTurn, err := HoldWriteTurn(ctx)
+	if err != nil {
+		stats.Aborted = true
+		return stats
+	}
+	defer releaseTurn()
 	// Link subagent child sessions to their parents after all DB-backed
 	// agent writes (including provider-authoritative Crush, Forge, Goose,
 	// Piebald, and ZCode).
@@ -8034,6 +8061,11 @@ func (e *Engine) syncProviderDBBackedAgent(
 	var pendingCount, indexedMessages, written int
 	var writeDuration time.Duration
 	flush := func(pending []pendingWrite) bool {
+		release, err := HoldWriteTurn(ctx)
+		if err != nil {
+			return false
+		}
+		defer release()
 		complete := true
 		pendingCount += len(pending)
 		for _, pw := range pending {
@@ -8668,7 +8700,11 @@ func (e *Engine) collectAndBatchWithOptions(
 		}
 		budget.scavengeIfNeeded()
 	}()
+	turn := writeTurnFrom(ctx)
+	turnFailed := false
+	defer turn.drop()
 	for i := range total {
+		turn.drop()
 		var r syncJob
 		for {
 			var pressure <-chan struct{}
@@ -8681,7 +8717,14 @@ func (e *Engine) collectAndBatchWithOptions(
 				drainResults(results, total-i)
 				goto flush
 			case <-pressure:
+				if err := turn.hold(ctx); err != nil {
+					turnFailed = true
+					stats.Aborted = true
+					drainResults(results, total-i)
+					goto flush
+				}
 				flushPending()
+				turn.drop()
 				continue
 			case r = <-results:
 				if runtimeMetrics != nil {
@@ -8689,6 +8732,13 @@ func (e *Engine) collectAndBatchWithOptions(
 				}
 			}
 			break
+		}
+		if err := turn.hold(ctx); err != nil {
+			turnFailed = true
+			stats.Aborted = true
+			r.releaseAll()
+			drainResults(results, total-i-1)
+			goto flush
 		}
 		scannedSinceFlush++
 		if options.observeResult != nil {
@@ -9215,6 +9265,13 @@ func (e *Engine) collectAndBatchWithOptions(
 	}
 
 flush:
+	if turnFailed || turn.hold(ctx) != nil {
+		stats.Aborted = true
+		releaseParseRetentionLeases(pendingLeases)
+		closeCodexStagingSinks(pendingStaged)
+		releaseStagedGCGuards(pendingStagedGC)
+		return stats
+	}
 	if len(pending) > 0 {
 		e.reportFinalizingProgress(
 			onProgress, writeMode, finalizingSessionWritesDetail,

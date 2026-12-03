@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,7 +28,7 @@ func writeAntigravitySummaryRow(t *testing.T, root, id, workspacePath string) {
 			app_data_dir TEXT NOT NULL DEFAULT ''
 		)`)
 	require.NoError(t, err)
-	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(workspacePath)}).String()
+	uri := fileURI(workspacePath)
 	_, err = conn.ExecContext(t.Context(),
 		`INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, workspace_uris, app_data_dir) VALUES (?, ?, ?, ?)`,
 		id, "Sample Title", `["`+uri+`"]`, "antigravity-acp",

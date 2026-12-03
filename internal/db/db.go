@@ -748,7 +748,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // dialogue without leaking thinking, tool renderings, or system rows.
 // Re-parse Antigravity sources in place; source and session identities are
 // unchanged.)
-const dataVersion = 203
+// (204: retain recorded workspace cwd for remote and foreign-machine
+// Antigravity and Antigravity CLI sources while keeping local filesystem
+// project discovery disabled for remote roots. Re-parse Antigravity sources
+// in place; source and session identities are unchanged.)
+const dataVersion = 204
 
 const archiveOnlyVersionBase = 1 << 20
 

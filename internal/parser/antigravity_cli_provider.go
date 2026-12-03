@@ -130,7 +130,7 @@ func (p *antigravityCLIProvider) Parse(
 	if req.Source.CwdResolution.State == SourceCwdResolved {
 		cwd = req.Source.CwdResolution.Path
 	}
-	if req.Source.CwdResolution.State == SourceCwdRemote {
+	if p.sources.isRemoteRoot(src.Root) || req.Source.CwdResolution.State == SourceCwdRemote {
 		ctx = WithoutFilesystemProjectDiscovery(ctx)
 	}
 	sess, msgs, usageEvents, status, err := p.parseSessionWithStatus(
@@ -261,6 +261,10 @@ func (s antigravityCLISourceSet) expandedRoots() ([]string, error) {
 		}
 	}
 	return roots, expandErr
+}
+
+func (s antigravityCLISourceSet) isRemoteRoot(root string) bool {
+	return s.remote || antigravityRemoteRoot(s.remoteRoots, root)
 }
 
 func antigravityRemoteRoot(remoteRoots map[string]bool, root string) bool {
@@ -881,9 +885,7 @@ func (s antigravityCLISourceSet) newSourceRef(
 ) SourceRef {
 	cwd := normalizeAntigravityCLIWorkspace(workspace)
 	resolution := SourceCwdResolution{}
-	if s.remote || antigravityRemoteRoot(s.remoteRoots, root) {
-		resolution.State = SourceCwdRemote
-	} else if workspace != "" && cwd == "" {
+	if workspace != "" && cwd == "" {
 		resolution.State = SourceCwdAmbiguous
 	} else if cwd != "" {
 		resolution = SourceCwdResolution{State: SourceCwdResolved, Path: cwd}

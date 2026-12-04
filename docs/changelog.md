@@ -30,6 +30,11 @@ The latest release is
 - Conversation exports can list repositories each session worked in, in
   first-touch order.
 
+- Conversation exports can say which machine each session started on and give
+  each session's display name, so a copy can keep only this machine's sessions
+  and show readable titles. Pass `--machines` and `--display-names` to
+  `agentsview export conversations changes` or `session`.
+
 - Reporting schema 8 credits Claude Code and Codex replies to the last
   repository their tools touched, and includes touched repositories in the
   project catalog.

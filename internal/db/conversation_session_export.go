@@ -30,6 +30,12 @@ type ConversationSessionOptions struct {
 	ToolSummaries bool
 	// Repositories adds first-touch references to the live tool summary; requires ToolSummaries.
 	Repositories bool
+	// Machines adds the session's originating machine and the archive's local
+	// machine identity to the header; requires visible text mode.
+	Machines bool
+	// DisplayNames adds the session's display name to the header; requires
+	// visible text mode.
+	DisplayNames bool
 	// RevealSecrets writes stored text unchanged instead of masking detected
 	// secrets.
 	RevealSecrets bool
@@ -41,15 +47,18 @@ type ConversationSessionOptions struct {
 // revision from the separate tool journal counter. Session and Project are nil
 // for a session the archive no longer holds.
 type ConversationSessionHeader struct {
-	Type          string                   `json:"type"`
-	SchemaVersion int                      `json:"schema_version"`
-	TextMode      string                   `json:"text_mode,omitempty"`
-	ArchiveID     string                   `json:"archive_id"`
-	DatabaseID    string                   `json:"database_id"`
-	SessionID     string                   `json:"session_id"`
-	Revision      string                   `json:"revision"`
-	Session       *ConversationSession     `json:"session"`
-	Project       *export.ProjectReference `json:"project"`
+	Type          string `json:"type"`
+	SchemaVersion int    `json:"schema_version"`
+	TextMode      string `json:"text_mode,omitempty"`
+	ArchiveID     string `json:"archive_id"`
+	DatabaseID    string `json:"database_id"`
+	SessionID     string `json:"session_id"`
+	Revision      string `json:"revision"`
+	// LocalMachineID is this installation's machine identity, present only
+	// when machine IDs were requested.
+	LocalMachineID string                   `json:"local_machine_id,omitempty"`
+	Session        *ConversationSession     `json:"session"`
+	Project        *export.ProjectReference `json:"project"`
 }
 
 // ConversationSessionChange is one change row of the session, without the
@@ -148,6 +157,13 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		return err
 	}
 	header.Revision = strconv.FormatInt(current, 10)
+	fields, err := conversationSessionFieldsTx(ctx, tx, mode, opts.Machines, opts.DisplayNames)
+	if err != nil {
+		return err
+	}
+	if fields.machines != nil {
+		header.LocalMachineID = fields.machines.local
+	}
 	var known bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)`, opts.SessionID).Scan(&known); err != nil {
 		return err
@@ -156,7 +172,7 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		// Attach through a live change, as a walk would, so the header carries
 		// the classification and project a change row would carry.
 		probe := []ConversationChange{{SessionID: opts.SessionID}}
-		if err := db.attachConversationMetadata(ctx, tx, header.ArchiveID, probe, "visible"); err != nil {
+		if err := db.attachConversationMetadata(ctx, tx, header.ArchiveID, probe, "visible", fields); err != nil {
 			return err
 		}
 		header.Session, header.Project = probe[0].Session, &probe[0].Project

@@ -275,24 +275,64 @@ func TestCopilotSubagentMultiShutdownTotals(t *testing.T) {
 		assert.Equal(t, int64(140), total.Models[0].InputTokens)
 		assert.Equal(t, int64(57), total.Models[0].OutputTokens)
 	})
+
+	t.Run("child-only receipts keep only latest cumulative parent agentMetrics.main snapshot", func(t *testing.T) {
+		path := writeCopilotJSONL(t,
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"child-receipts-only"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main 1","model":"gpt-5.4","outputTokens":10}}`,
+			`{"type":"session.usage_record","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"usage":{"model":"gpt-5.4","inputTokens":30,"outputTokens":7}}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"content":"Child 1","model":"gpt-5.4","outputTokens":7}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:03Z","data":{"totalNanoAiu":1000000000,"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":80,"outputTokens":17}}},"agentMetrics":{"main":{"totalNanoAiu":600000000,"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":50,"outputTokens":10}}}}}}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:04Z","data":{"content":"Main 2","model":"gpt-5.4","outputTokens":5}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:05Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":110,"outputTokens":22}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":80,"outputTokens":15}}}}}}}`,
+		)
+		results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+		require.NoError(t, err)
+		require.Len(t, results, 2)
+		parent, child := results[0], results[1]
+		require.Len(t, parent.UsageEvents, 1, "later cumulative agentMetrics.main shutdown must replace the earlier post-receipt snapshot")
+		assert.Equal(t, 15, parent.UsageEvents[0].OutputTokens)
+		assert.Equal(t, 80, parent.UsageEvents[0].InputTokens)
+		require.NotNil(t, parent.UsageEvents[0].Cost, "omitted totalNanoAiu on later cumulative main shutdown must preserve prior cost")
+		assert.Equal(t, money.MustParseDollars("0.006"), *parent.UsageEvents[0].Cost)
+		assert.Equal(t, 7, child.Session.TotalOutputTokens)
+	})
 }
 
 func TestCopilotSubagentParentToolCallOwnership(t *testing.T) {
-	path := writeCopilotJSONL(t,
-		`{"type":"session.start","data":{"sessionId":"legacy"}}`,
-		`{"type":"assistant.message","data":{"toolRequests":[{"name":"task","toolCallId":"spawn"}]}}`,
-		`{"type":"subagent.started","data":{"toolCallId":"spawn","agentName":"explore","model":"gpt-5.4"}}`,
-		`{"type":"assistant.message","data":{"parentToolCallId":"spawn","content":"Child answer","outputTokens":3}}`,
-		`{"type":"assistant.message","data":{"content":"Main answer","model":"gpt-5.4","outputTokens":2}}`,
-	)
-	results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
-	require.NoError(t, err)
-	require.Len(t, results, 2)
-	assert.Equal(t, "copilot:legacy:agent:tool-spawn", results[1].Session.ID)
-	assert.Equal(t, "copilot:legacy:agent:tool-spawn", results[0].Messages[0].ToolCalls[0].SubagentSessionID)
-	assert.Equal(t, []int{2, 3}, []int{results[0].Session.TotalOutputTokens, results[1].Session.TotalOutputTokens})
-	require.Len(t, results[1].Messages, 1)
-	assert.Equal(t, "Child answer", results[1].Messages[0].Content)
+	t.Run("routes parentToolCallId when agentId is known", func(t *testing.T) {
+		path := writeCopilotJSONL(t,
+			`{"type":"session.start","data":{"sessionId":"known-spawn"}}`,
+			`{"type":"assistant.message","data":{"toolRequests":[{"name":"task","toolCallId":"spawn"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","data":{"toolCallId":"spawn","agentName":"explore","model":"gpt-5.4"}}`,
+			`{"type":"assistant.message","data":{"parentToolCallId":"spawn","content":"Child answer","outputTokens":3}}`,
+			`{"type":"assistant.message","data":{"content":"Main answer","model":"gpt-5.4","outputTokens":2}}`,
+		)
+		results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+		require.NoError(t, err)
+		require.Len(t, results, 2)
+		assert.Equal(t, "copilot:known-spawn:agent:child-a", results[1].Session.ID)
+		assert.Equal(t, "copilot:known-spawn:agent:child-a", results[0].Messages[0].ToolCalls[0].SubagentSessionID)
+		assert.Equal(t, []int{2, 3}, []int{results[0].Session.TotalOutputTokens, results[1].Session.TotalOutputTokens})
+		require.Len(t, results[1].Messages, 1)
+		assert.Equal(t, "Child answer", results[1].Messages[0].Content)
+	})
+
+	t.Run("idless start without any agentId stays flattened on parent", func(t *testing.T) {
+		path := writeCopilotJSONL(t,
+			`{"type":"session.start","data":{"sessionId":"legacy"}}`,
+			`{"type":"assistant.message","data":{"toolRequests":[{"name":"task","toolCallId":"spawn"}]}}`,
+			`{"type":"subagent.started","data":{"toolCallId":"spawn","agentName":"explore","model":"gpt-5.4"}}`,
+			`{"type":"assistant.message","data":{"parentToolCallId":"spawn","content":"Child answer","outputTokens":3}}`,
+			`{"type":"assistant.message","data":{"content":"Main answer","model":"gpt-5.4","outputTokens":2}}`,
+		)
+		results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+		require.NoError(t, err)
+		require.Len(t, results, 1, "subagents without an observed agentId must not invent synthetic child IDs")
+		assert.Equal(t, "copilot:legacy", results[0].Session.ID)
+		assert.Empty(t, results[0].Messages[0].ToolCalls[0].SubagentSessionID)
+		assert.Equal(t, 5, results[0].Session.TotalOutputTokens)
+	})
 }
 
 func TestParseCopilotSession_ToolCalls(t *testing.T) {

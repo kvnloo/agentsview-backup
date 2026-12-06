@@ -2061,11 +2061,12 @@ fixtures retain this field; missing identities remain source-local.
     AgentsView emits one linked child session per agent ID, scoped to the
     containing session. It separates messages, tools, and usage, links the
     spawning task call, and keeps subsequent turns under the same child.
-    `data.parentToolCallId` also routes events to a known spawn; a lifecycle
-    event without an agent ID uses its tool-call ID as the child identity.
-    Missing lifecycle records do not discard explicitly owned messages or index
-    usage. Stores without ownership columns cannot safely split usage; these
-    sessions use owned transcript receipts instead.
+    `data.parentToolCallId` also routes events to a spawn whose agent ID is
+    known from transcript or index ownership; subagent events without any
+    observed agent ID remain on the parent session. Missing lifecycle records do
+    not discard explicitly owned messages or index usage. Stores without
+    ownership columns cannot safely split usage; these sessions use owned
+    transcript receipts instead.
 
     Shutdown `modelMetrics` and `totalNanoAiu` include children. The observed
     `agentMetrics.main` bucket supplies parent-only shutdown accounting, but

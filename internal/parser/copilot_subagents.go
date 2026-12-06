@@ -83,7 +83,7 @@ func (b *copilotSessionBuilder) applyShutdowns(splitRoot bool) *ParsedSessionTot
 				continue
 			}
 		}
-		b.handleShutdown(data, shutdown.timestamp, shutdown.messages, shutdown.receipts)
+		b.handleShutdown(data, shutdown.timestamp, shutdown.messages, shutdown.receipts, shutdown.conversationReceipts)
 	}
 	if !splitRoot {
 		return nil
@@ -144,23 +144,12 @@ type copilotSubagent struct {
 	title   string
 }
 
-type copilotSpawnObservation struct {
-	id           string
-	timestamp    time.Time
-	fromStart    bool
-	isCompletion bool
-}
-
 type copilotConversation struct {
 	main                  *copilotSessionBuilder
 	agents                map[string]*copilotSubagent
 	order                 []string
 	spawns                map[string]string
-	aliases               map[string]string
-	transcriptFirst       map[string]copilotSpawnObservation
-	transcriptAgentIDs    map[string][]string
 	unresolvedParentTools map[string]struct{}
-	ownershipLocked       bool
 	conversationReceipts  int
 }
 
@@ -169,209 +158,50 @@ func newCopilotConversation() *copilotConversation {
 		main:                  newCopilotSessionBuilder(),
 		agents:                make(map[string]*copilotSubagent),
 		spawns:                make(map[string]string),
-		aliases:               make(map[string]string),
-		transcriptFirst:       make(map[string]copilotSpawnObservation),
-		transcriptAgentIDs:    make(map[string][]string),
 		unresolvedParentTools: make(map[string]struct{}),
 	}
 }
 
-func newCopilotConversationWithOwnership(
-	spawns, aliases map[string]string,
-) *copilotConversation {
+func newCopilotConversationWithSpawns(spawns map[string]string) *copilotConversation {
 	conv := newCopilotConversation()
-	conv.ownershipLocked = true
 	for callID, agentID := range spawns {
 		if callID != "" && agentID != "" {
 			conv.spawns[callID] = agentID
 		}
 	}
-	for rawID, canonID := range aliases {
-		if rawID != "" && canonID != "" {
-			conv.aliases[rawID] = canonID
-		}
-	}
 	return conv
 }
 
-func (c *copilotConversation) canonicalID(id string) string {
-	if mapped := c.aliases[id]; mapped != "" {
-		return mapped
-	}
-	return id
-}
-
-func copilotEventTimestamp(line string) time.Time {
-	if occurred := parseTimestamp(gjson.Get(line, "occurredAt").Str); !occurred.IsZero() {
-		return occurred
-	}
-	return parseTimestamp(gjson.Get(line, "timestamp").Str)
-}
-
-func isCanonicalSpawnTarget(spawns map[string]string, id string) bool {
-	for _, target := range spawns {
-		if target == id {
-			return true
-		}
-	}
-	return false
-}
-
-// bindSpawn associates a spawning toolCallId with its child identity.
-// The first observed identity for a spawn stays canonical so later
-// confirmation of an agentId never forks an already-archived child session.
-func (c *copilotConversation) bindSpawn(callID, id string, ts time.Time, fromStart, isCompletion bool) {
-	if callID == "" || id == "" {
+// recordSpawn links a spawning toolCallId to a real observed agentId.
+// Child sessions are keyed exclusively by agentId so session identities stay
+// stable across syncs even if lifecycle or store rows arrive in different order.
+func (c *copilotConversation) recordSpawn(callID, agentID string) {
+	if callID == "" || agentID == "" {
 		return
 	}
-	if !strings.HasPrefix(id, "tool-") {
-		c.transcriptAgentIDs[callID] = append(c.transcriptAgentIDs[callID], id)
+	if c.spawns[callID] == "" {
+		c.spawns[callID] = agentID
 	}
-	if _, seen := c.transcriptFirst[callID]; !seen || (fromStart && !c.transcriptFirst[callID].fromStart) {
-		c.transcriptFirst[callID] = copilotSpawnObservation{
-			id:           id,
-			timestamp:    ts,
-			fromStart:    fromStart,
-			isCompletion: isCompletion,
-		}
-	}
-	if c.ownershipLocked {
-		return
-	}
-	if existing := c.spawns[callID]; existing != "" {
-		if id != existing && !strings.HasPrefix(id, "tool-") &&
-			c.aliases[id] == "" && !isCanonicalSpawnTarget(c.spawns, id) {
-			c.aliases[id] = existing
-		}
-		return
-	}
-	c.spawns[callID] = c.canonicalID(id)
 }
 
-func chooseCanonicalSpawn(
-	txObs copilotSpawnObservation, hasTx bool,
-	storeObs copilotSpawnObservation, hasStore bool,
-) string {
-	switch {
-	case hasTx && !hasStore:
-		return txObs.id
-	case hasStore && !hasTx:
-		return storeObs.id
-	case !hasTx && !hasStore:
-		return ""
-	case txObs.fromStart:
-		return txObs.id
-	case !storeObs.timestamp.IsZero() && !txObs.timestamp.IsZero():
-		if storeObs.timestamp.Before(txObs.timestamp) {
-			return storeObs.id
-		}
-		if txObs.timestamp.Before(storeObs.timestamp) {
-			return txObs.id
-		}
-	}
-	if txObs.isCompletion {
-		return storeObs.id
-	}
-	return txObs.id
-}
-
-func (c *copilotConversation) computeOwnership(
-	store []copilotStoreUsageEvent,
-) (map[string]string, map[string]string) {
-	if c.ownershipLocked {
-		return maps.Clone(c.spawns), maps.Clone(c.aliases)
-	}
-	storeFirst := make(map[string]copilotSpawnObservation)
-	storeAgentIDs := make(map[string][]string)
-	var callOrder []string
-	seenCall := make(map[string]bool)
-	recordCall := func(callID string) {
-		if callID != "" && !seenCall[callID] {
-			seenCall[callID] = true
-			callOrder = append(callOrder, callID)
-		}
-	}
-	for callID := range c.transcriptFirst {
-		recordCall(callID)
-	}
+func (c *copilotConversation) applyStoreSpawns(store []copilotStoreUsageEvent) {
 	for _, event := range store {
-		if event.ParentToolCallID == "" {
-			continue
-		}
-		callID := event.ParentToolCallID
-		recordCall(callID)
-		id := event.AgentID
-		if id == "" {
-			id = "tool-" + callID
-		} else {
-			storeAgentIDs[callID] = append(storeAgentIDs[callID], id)
-		}
-		if _, seen := storeFirst[callID]; !seen {
-			storeFirst[callID] = copilotSpawnObservation{
-				id:        id,
-				timestamp: parseTimestamp(event.OccurredAt),
-			}
+		if event.AgentID != "" && event.ParentToolCallID != "" {
+			c.recordSpawn(event.ParentToolCallID, event.AgentID)
 		}
 	}
-	sort.Strings(callOrder)
-
-	spawns := make(map[string]string, len(callOrder))
-	aliases := make(map[string]string)
-	for _, callID := range callOrder {
-		txObs, hasTx := c.transcriptFirst[callID]
-		stObs, hasSt := storeFirst[callID]
-		if canon := chooseCanonicalSpawn(txObs, hasTx, stObs, hasSt); canon != "" {
-			spawns[callID] = canon
-		}
-	}
-	addAlias := func(callID, rawID string) {
-		canon := spawns[callID]
-		if canon == "" || rawID == "" || rawID == canon || strings.HasPrefix(rawID, "tool-") {
-			return
-		}
-		if aliases[rawID] == "" && !isCanonicalSpawnTarget(spawns, rawID) {
-			aliases[rawID] = canon
-		}
-	}
-	for _, callID := range callOrder {
-		for _, rawID := range c.transcriptAgentIDs[callID] {
-			addAlias(callID, rawID)
-		}
-		for _, rawID := range storeAgentIDs[callID] {
-			addAlias(callID, rawID)
-		}
-	}
-	// Resolve any spawn whose canonical target was itself aliased by another spawn.
-	for _, callID := range callOrder {
-		if mapped := aliases[spawns[callID]]; mapped != "" {
-			spawns[callID] = mapped
-		}
-	}
-	return spawns, aliases
 }
 
-func (c *copilotConversation) resolvedOwnership(
+func (c *copilotConversation) resolvedSpawns(
 	store []copilotStoreUsageEvent,
-) (map[string]string, map[string]string, bool) {
-	spawns, aliases := c.computeOwnership(store)
+) (map[string]string, bool) {
+	c.applyStoreSpawns(store)
 	for callID := range c.unresolvedParentTools {
-		if spawns[callID] != "" {
-			return spawns, aliases, true
+		if c.spawns[callID] != "" {
+			return maps.Clone(c.spawns), true
 		}
 	}
-	for callID, prev := range c.spawns {
-		if spawns[callID] != "" && spawns[callID] != prev {
-			return spawns, aliases, true
-		}
-	}
-	for rawID, target := range aliases {
-		if target != "" && target != rawID && c.agents[rawID] != nil {
-			return spawns, aliases, true
-		}
-	}
-	c.spawns = spawns
-	c.aliases = aliases
-	return spawns, aliases, false
+	return maps.Clone(c.spawns), false
 }
 
 func (c *copilotConversation) agent(id string) *copilotSubagent {
@@ -388,7 +218,6 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 	id := gjson.Get(line, "agentId").Str
 	typ := gjson.Get(line, "type").Str
 	data := gjson.Get(line, "data")
-	ts := copilotEventTimestamp(line)
 	parentCallID := data.Get("parentToolCallId").Str
 	if typ == copilotEventUsageRecord {
 		if _, ok := copilotTokenUsage(data.Get("usage")); ok {
@@ -398,29 +227,19 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 	if strings.HasPrefix(typ, "subagent.") {
 		callID := data.Get("toolCallId").Str
 		if callID != "" {
-			fromStart := typ == "subagent.started"
-			isCompletion := typ == "subagent.completed" || typ == "subagent.failed"
 			if id != "" {
-				c.bindSpawn(callID, id, ts, fromStart, isCompletion)
+				c.recordSpawn(callID, id)
 			} else if existing := c.spawns[callID]; existing != "" {
 				id = existing
-				if fromStart {
-					c.bindSpawn(callID, existing, ts, true, false)
-				}
-			} else if fromStart {
-				id = "tool-" + callID
-				c.bindSpawn(callID, id, ts, true, false)
 			} else {
 				c.unresolvedParentTools[callID] = struct{}{}
 			}
 		}
 	}
 	if id != "" && parentCallID != "" {
-		c.bindSpawn(parentCallID, id, ts, false, false)
+		c.recordSpawn(parentCallID, id)
 	}
-	if id != "" {
-		id = c.canonicalID(id)
-	} else if parentCallID != "" {
+	if id == "" && parentCallID != "" {
 		if existing := c.spawns[parentCallID]; existing != "" {
 			id = existing
 		} else {
@@ -473,10 +292,10 @@ func (c *copilotConversation) results(
 	path, machine, rawID string, info os.FileInfo, malformed int,
 	store []copilotStoreUsageEvent,
 ) []ParseResult {
-	c.spawns, c.aliases = c.computeOwnership(store)
+	c.applyStoreSpawns(store)
 	storeByAgent := make(map[string][]ParsedUsageEvent)
 	for _, event := range store {
-		id := c.canonicalID(event.AgentID)
+		id := event.AgentID
 		if id == "" && event.ParentToolCallID != "" {
 			id = c.spawns[event.ParentToolCallID]
 		}

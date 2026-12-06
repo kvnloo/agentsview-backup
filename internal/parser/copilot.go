@@ -53,6 +53,8 @@ type copilotSessionBuilder struct {
 	ordinal                  int
 	currentModel             string
 	shutdownCoveredMessages  int
+	postReceiptShutdownStart int
+	postReceiptShutdownEnd   int
 	fallbackOutput           int
 	hasFallbackOutput        bool
 }
@@ -344,7 +346,7 @@ func (b *copilotSessionBuilder) clearReportedCost() {
 // handleShutdown extracts per-model token usage from the
 // session.shutdown event's modelMetrics field.
 func (b *copilotSessionBuilder) handleShutdown(
-	data gjson.Result, ts time.Time, messages, receipts int,
+	data gjson.Result, ts time.Time, messages, receipts, conversationReceipts int,
 ) {
 	useReportedCost := !b.startedAt.IsZero() &&
 		!b.startedAt.Before(copilotUsageBasedPricingStartedAt)
@@ -373,7 +375,8 @@ func (b *copilotSessionBuilder) handleShutdown(
 			return true
 		},
 	)
-	if len(events) > 0 {
+	hasTokenEvents := len(events) > 0
+	if hasTokenEvents {
 		// Transcript order identifies covered messages even without timestamps.
 		b.shutdownCoveredMessages = messages
 	}
@@ -381,10 +384,27 @@ func (b *copilotSessionBuilder) handleShutdown(
 		return events[i].Model < events[j].Model
 	})
 	// Sum shutdown tokens before the first usable receipt, as in receipt-free sessions.
-	// After that receipt, shutdowns are cumulative snapshots of usage receipts already record.
+	// After any receipt appears in the conversation, shutdowns are cumulative snapshots.
 	// See the Copilot CLI 1.0.105 schema evidence in docs/internal/session-format-sources.md.
-	if receipts == 0 {
+	isPostReceipt := conversationReceipts > 0
+	if receipts == 0 && !isPostReceipt {
 		b.uncoveredShutdownUsage = append(b.uncoveredShutdownUsage, events...)
+	}
+
+	var preservedCost *ParsedUsageEvent
+	if isPostReceipt && hasTokenEvents && b.postReceiptShutdownEnd > b.postReceiptShutdownStart {
+		if !hasReportedCost {
+			for i := b.postReceiptShutdownStart; i < b.postReceiptShutdownEnd; i++ {
+				if b.usageEvents[i].Cost != nil && b.usageEvents[i].CostSource == copilotReportedCostSource {
+					c := b.usageEvents[i]
+					preservedCost = &c
+					break
+				}
+			}
+		}
+		b.usageEvents = slices.Delete(b.usageEvents, b.postReceiptShutdownStart, b.postReceiptShutdownEnd)
+		b.postReceiptShutdownStart = 0
+		b.postReceiptShutdownEnd = 0
 	}
 
 	if hasReportedCost {
@@ -401,8 +421,20 @@ func (b *copilotSessionBuilder) handleShutdown(
 		events[0].Cost = &cost
 		events[0].CostStatus = "exact"
 		events[0].CostSource = copilotReportedCostSource
+	} else if preservedCost != nil && len(events) > 0 {
+		events[0].Cost = preservedCost.Cost
+		events[0].CostStatus = preservedCost.CostStatus
+		events[0].CostSource = preservedCost.CostSource
 	}
+
+	start := len(b.usageEvents)
 	b.usageEvents = append(b.usageEvents, events...)
+	if isPostReceipt && len(events) > 0 {
+		if hasTokenEvents || b.postReceiptShutdownEnd == 0 {
+			b.postReceiptShutdownStart = start
+		}
+		b.postReceiptShutdownEnd = len(b.usageEvents)
+	}
 }
 
 // retainStoreOutputRemainder treats request and transcript output as
@@ -675,11 +707,11 @@ func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 			return nil, err
 		}
 	}
-	if spawns, aliases, reprocess := conversation.resolvedOwnership(storeUsage); reprocess {
+	if spawns, reprocess := conversation.resolvedSpawns(storeUsage); reprocess {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return nil, fmt.Errorf("rewinding copilot %s: %w", path, err)
 		}
-		conversation = newCopilotConversationWithOwnership(spawns, aliases)
+		conversation = newCopilotConversationWithSpawns(spawns)
 		malformed, err = scanLines(conversation)
 		if err != nil {
 			return nil, err

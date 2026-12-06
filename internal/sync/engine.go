@@ -7526,13 +7526,24 @@ func claudeSubagentMetaEffectiveMtime(ctx context.Context, path string, mtime in
 // the owning provider's Fingerprint. The boolean reports whether the provider
 // runtime produced a usable timestamp; a false result tells the caller to fall
 // back to the legacy mtime path.
+type fileHashByAgentPathReader interface {
+	GetFileHashByAgentPath(ctx context.Context, path, agent string) (string, bool)
+}
+
 func (e *Engine) providerFingerprint(ctx context.Context, provider parser.Provider, source parser.SourceRef) (parser.SourceFingerprint, error) {
 	if reusable, ok := provider.(parser.StoredFingerprintProvider); ok {
 		return reusable.FingerprintWithStored(ctx, source, func(path string) (string, bool) {
 			if e.pathRewriter != nil {
 				path = e.pathRewriter(path)
 			}
-			return e.db.GetFileHashByAgentPath(ctx, path, string(provider.Definition().Type))
+			agent := string(provider.Definition().Type)
+			if hash, ok := e.db.GetFileHashByAgentPath(ctx, path, agent); ok {
+				return hash, true
+			}
+			if archived, ok := e.archiveStore.(fileHashByAgentPathReader); ok {
+				return archived.GetFileHashByAgentPath(ctx, path, agent)
+			}
+			return "", false
 		})
 	}
 	return provider.Fingerprint(ctx, source)

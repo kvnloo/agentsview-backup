@@ -660,24 +660,24 @@ func readCopilotWorkspaceName(eventsPath string) string {
 func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 	path, machine, storePath string,
 ) ([]ParseResult, error) {
-	results, _, err := p.parseSessionsWithStoreAndSpawns(ctx, path, machine, storePath, nil)
+	results, _, err := p.parseSessionsWithStoreAndOwnership(ctx, path, machine, storePath, copilotPersistedOwnership{})
 	return results, err
 }
 
-func (p *copilotProvider) parseSessionsWithStoreAndSpawns(ctx context.Context,
-	path, machine, storePath string, persistedSpawns map[string]string,
-) ([]ParseResult, map[string]string, error) {
+func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context,
+	path, machine, storePath string, persisted copilotPersistedOwnership,
+) ([]ParseResult, copilotPersistedOwnership, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, nil
+			return nil, copilotPersistedOwnership{}, nil
 		}
-		return nil, nil, fmt.Errorf("stat %s: %w", path, err)
+		return nil, copilotPersistedOwnership{}, fmt.Errorf("stat %s: %w", path, err)
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, copilotPersistedOwnership{}, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 
@@ -700,10 +700,10 @@ func (p *copilotProvider) parseSessionsWithStoreAndSpawns(ctx context.Context,
 		return lr.SkippedLines(), nil
 	}
 
-	conversation := newCopilotConversationWithSpawns(persistedSpawns)
+	conversation := newCopilotConversationWithOwnership(persisted)
 	malformed, err := scanLines(conversation)
 	if err != nil {
-		return nil, nil, err
+		return nil, copilotPersistedOwnership{}, err
 	}
 
 	rawSessionID := conversation.main.sessionID
@@ -714,31 +714,38 @@ func (p *copilotProvider) parseSessionsWithStoreAndSpawns(ctx context.Context,
 	if !conversation.main.startedAt.Before(copilotUsageBasedPricingStartedAt) {
 		storeUsage, err = loadCopilotStoreUsage(ctx, storePath, rawSessionID)
 		if err != nil {
-			return nil, nil, err
+			return nil, copilotPersistedOwnership{}, err
 		}
 	}
-	var storeSpawns map[string]string
+	var storeOwnership copilotPersistedOwnership
 	for _, event := range storeUsage {
-		if event.AgentID != "" && event.ParentToolCallID != "" {
-			if storeSpawns == nil {
-				storeSpawns = make(map[string]string)
+		if event.AgentID == "" {
+			continue
+		}
+		storeOwnership.HasStoreChild = true
+		if event.ParentToolCallID != "" {
+			if storeOwnership.Spawns == nil {
+				storeOwnership.Spawns = make(map[string]string)
 			}
-			if storeSpawns[event.ParentToolCallID] == "" {
-				storeSpawns[event.ParentToolCallID] = event.AgentID
+			if storeOwnership.Spawns[event.ParentToolCallID] == "" {
+				storeOwnership.Spawns[event.ParentToolCallID] = event.AgentID
 			}
 		}
 	}
 	if spawns, reprocess := conversation.resolvedSpawns(storeUsage); reprocess {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, nil, fmt.Errorf("rewinding copilot %s: %w", path, err)
+			return nil, copilotPersistedOwnership{}, fmt.Errorf("rewinding copilot %s: %w", path, err)
 		}
-		conversation = newCopilotConversationWithSpawns(spawns)
+		conversation = newCopilotConversationWithOwnership(copilotPersistedOwnership{
+			Spawns:        spawns,
+			HasStoreChild: conversation.hasPersistedChildren || storeOwnership.HasStoreChild,
+		})
 		malformed, err = scanLines(conversation)
 		if err != nil {
-			return nil, nil, err
+			return nil, copilotPersistedOwnership{}, err
 		}
 	}
-	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), storeSpawns, nil
+	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), storeOwnership, nil
 }
 
 func (b *copilotSessionBuilder) result(

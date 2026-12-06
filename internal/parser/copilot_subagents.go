@@ -151,6 +151,7 @@ type copilotConversation struct {
 	spawns                map[string]string
 	unresolvedParentTools map[string]struct{}
 	unidentifiedModels    map[string]string
+	hasPersistedChildren  bool
 	conversationReceipts  int
 }
 
@@ -164,13 +165,14 @@ func newCopilotConversation() *copilotConversation {
 	}
 }
 
-func newCopilotConversationWithSpawns(spawns map[string]string) *copilotConversation {
+func newCopilotConversationWithOwnership(ownership copilotPersistedOwnership) *copilotConversation {
 	conv := newCopilotConversation()
-	for callID, agentID := range spawns {
+	for callID, agentID := range ownership.Spawns {
 		if callID != "" && agentID != "" {
 			conv.spawns[callID] = agentID
 		}
 	}
+	conv.hasPersistedChildren = ownership.HasStoreChild || len(conv.spawns) > 0
 	return conv
 }
 
@@ -326,7 +328,7 @@ func (c *copilotConversation) results(
 		}
 		storeByAgent[id] = append(storeByAgent[id], event.ParsedUsageEvent)
 	}
-	split := len(c.order) > 0
+	split := len(c.order) > 0 || c.hasPersistedChildren
 	if split && len(store) > 0 && !store[0].HasOwnership {
 		// Old stores flatten all requests. Use owned transcript receipts
 		// rather than charge every child's request to the parent again.

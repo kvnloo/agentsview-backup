@@ -56,81 +56,119 @@ type copilotSpawnEntry struct {
 	AgentID string `json:"a"`
 }
 
-func encodeCopilotSpawns(spawns map[string]string) (string, error) {
-	if len(spawns) == 0 {
+type copilotPersistedOwnership struct {
+	Spawns        map[string]string
+	HasStoreChild bool
+}
+
+func (o copilotPersistedOwnership) empty() bool {
+	return len(o.Spawns) == 0 && !o.HasStoreChild
+}
+
+func (o copilotPersistedOwnership) clone() copilotPersistedOwnership {
+	return copilotPersistedOwnership{
+		Spawns:        maps.Clone(o.Spawns),
+		HasStoreChild: o.HasStoreChild,
+	}
+}
+
+func (o copilotPersistedOwnership) equal(other copilotPersistedOwnership) bool {
+	return o.HasStoreChild == other.HasStoreChild && maps.Equal(o.Spawns, other.Spawns)
+}
+
+type copilotEncodedOwnership struct {
+	Spawns        []copilotSpawnEntry `json:"s,omitempty"`
+	HasStoreChild bool                `json:"h,omitempty"`
+}
+
+func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error) {
+	if ownership.empty() {
 		return "", nil
 	}
-	entries := make([]copilotSpawnEntry, 0, len(spawns))
-	for callID, agentID := range spawns {
+	entries := make([]copilotSpawnEntry, 0, len(ownership.Spawns))
+	for callID, agentID := range ownership.Spawns {
 		if callID != "" && agentID != "" {
 			entries = append(entries, copilotSpawnEntry{CallID: callID, AgentID: agentID})
 		}
 	}
-	if len(entries) == 0 {
+	hasChild := ownership.HasStoreChild || len(entries) > 0
+	if !hasChild {
 		return "", nil
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].CallID < entries[j].CallID
 	})
-	data, err := json.Marshal(entries)
+	data, err := json.Marshal(copilotEncodedOwnership{
+		Spawns:        entries,
+		HasStoreChild: hasChild,
+	})
 	if err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
-func mergeCopilotSpawns(prior, current map[string]string) map[string]string {
-	if len(prior) == 0 && len(current) == 0 {
-		return nil
-	}
-	merged := make(map[string]string, len(prior)+len(current))
-	for callID, agentID := range prior {
-		if callID != "" && agentID != "" {
-			merged[callID] = agentID
+func mergeCopilotOwnership(prior, current copilotPersistedOwnership) copilotPersistedOwnership {
+	var spawns map[string]string
+	if len(prior.Spawns) > 0 || len(current.Spawns) > 0 {
+		spawns = make(map[string]string, len(prior.Spawns)+len(current.Spawns))
+		for callID, agentID := range prior.Spawns {
+			if callID != "" && agentID != "" {
+				spawns[callID] = agentID
+			}
+		}
+		for callID, agentID := range current.Spawns {
+			if callID != "" && agentID != "" && spawns[callID] == "" {
+				spawns[callID] = agentID
+			}
+		}
+		if len(spawns) == 0 {
+			spawns = nil
 		}
 	}
-	for callID, agentID := range current {
-		if callID != "" && agentID != "" && merged[callID] == "" {
-			merged[callID] = agentID
-		}
+	return copilotPersistedOwnership{
+		Spawns:        spawns,
+		HasStoreChild: prior.HasStoreChild || current.HasStoreChild || len(spawns) > 0,
 	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
 }
 
-func restoreCopilotPersistedSpawns(value string) map[string]string {
+func restoreCopilotPersistedOwnership(value string) copilotPersistedOwnership {
 	rest, ok := strings.CutPrefix(value, "copilot-session:v5:")
 	if !ok {
-		return nil
+		return copilotPersistedOwnership{}
 	}
 	parts := strings.SplitN(rest, ":", 3)
 	if len(parts) != 3 || parts[1] == "" {
-		return nil
+		return copilotPersistedOwnership{}
 	}
 	data, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil
+		return copilotPersistedOwnership{}
 	}
-	var entries []copilotSpawnEntry
-	if json.Unmarshal(data, &entries) != nil || len(entries) == 0 {
-		return nil
+	var encoded copilotEncodedOwnership
+	if json.Unmarshal(data, &encoded) != nil {
+		return copilotPersistedOwnership{}
 	}
-	spawns := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if entry.CallID != "" && entry.AgentID != "" && spawns[entry.CallID] == "" {
-			spawns[entry.CallID] = entry.AgentID
+	var spawns map[string]string
+	if len(encoded.Spawns) > 0 {
+		spawns = make(map[string]string, len(encoded.Spawns))
+		for _, entry := range encoded.Spawns {
+			if entry.CallID != "" && entry.AgentID != "" && spawns[entry.CallID] == "" {
+				spawns[entry.CallID] = entry.AgentID
+			}
+		}
+		if len(spawns) == 0 {
+			spawns = nil
 		}
 	}
-	if len(spawns) == 0 {
-		return nil
+	return copilotPersistedOwnership{
+		Spawns:        spawns,
+		HasStoreChild: encoded.HasStoreChild || len(spawns) > 0,
 	}
-	return spawns
 }
 
-func mergeCopilotFingerprintSpawns(hash string, storeSpawns map[string]string) string {
-	if hash == "" || len(storeSpawns) == 0 {
+func mergeCopilotFingerprintOwnership(hash string, storeOwnership copilotPersistedOwnership) string {
+	if hash == "" || storeOwnership.empty() {
 		return hash
 	}
 	var encodedTranscript, storeHash string
@@ -149,16 +187,16 @@ func mergeCopilotFingerprintSpawns(hash string, storeSpawns map[string]string) s
 	} else {
 		return hash
 	}
-	priorSpawns := restoreCopilotPersistedSpawns(hash)
-	merged := mergeCopilotSpawns(priorSpawns, storeSpawns)
-	if len(merged) == 0 || maps.Equal(priorSpawns, merged) {
+	prior := restoreCopilotPersistedOwnership(hash)
+	merged := mergeCopilotOwnership(prior, storeOwnership)
+	if merged.empty() || prior.equal(merged) {
 		return hash
 	}
-	encodedSpawns, err := encodeCopilotSpawns(merged)
+	encodedOwnership, err := encodeCopilotOwnership(merged)
 	if err != nil {
 		return hash
 	}
-	return fmt.Sprintf("copilot-session:v5:%s:%s:%s", encodedTranscript, encodedSpawns, storeHash)
+	return fmt.Sprintf("copilot-session:v5:%s:%s:%s", encodedTranscript, encodedOwnership, storeHash)
 }
 
 func restoreCopilotTranscriptFingerprint(value string, stat uint64) (copilotTranscriptFingerprint, bool) {
@@ -193,9 +231,9 @@ func restoreCopilotTranscriptFingerprint(value string, stat uint64) (copilotTran
 }
 
 type copilotStoreMember struct {
-	lastID int64
-	hash   string
-	spawns map[string]string
+	lastID    int64
+	hash      string
+	ownership copilotPersistedOwnership
 }
 
 type copilotStoreFingerprint struct {
@@ -289,14 +327,14 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	return result, nil
 }
 
-func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID string) (string, map[string]string, error) {
+func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID string) (string, copilotPersistedOwnership, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state, valid := StatSQLiteContainerState(path)
 	if !valid {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			delete(c.stores, path)
-			return "", nil, nil
+			return "", copilotPersistedOwnership{}, nil
 		}
 	}
 	prior, exists := c.stores[path]
@@ -304,21 +342,21 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 		state.DBInode != prior.state.DBInode || state.DBDevice != prior.state.DBDevice
 	if valid && exists && state == prior.state && !full {
 		member := prior.members[sessionID]
-		return member.hash, maps.Clone(member.spawns), nil
+		return member.hash, member.ownership.clone(), nil
 	}
 	store, err := openSQLiteReadOnly(path, sqliteReadOptions{busyTimeoutMS: 3000})
 	if err != nil {
-		return "", nil, err
+		return "", copilotPersistedOwnership{}, err
 	}
 	defer store.Close()
 	tx, err := store.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", nil, err
+		return "", copilotPersistedOwnership{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	hasUsage, err := copilotStoreHasUsageSchema(ctx, tx.QueryRowContext)
 	if err != nil {
-		return "", nil, fmt.Errorf("checking copilot usage schema: %w", err)
+		return "", copilotPersistedOwnership{}, fmt.Errorf("checking copilot usage schema: %w", err)
 	}
 	// Missing or incomplete usage schemas are valid empty results. Cache them
 	// with this SQLite state and check again only after the store changes.
@@ -365,17 +403,17 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 		}
 	}
 	if err != nil {
-		return "", nil, fmt.Errorf("fingerprinting copilot usage: %w", err)
+		return "", copilotPersistedOwnership{}, fmt.Errorf("fingerprinting copilot usage: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", nil, err
+		return "", copilotPersistedOwnership{}, err
 	}
 	// A failed or unreadable state is never trusted for an idle skip.
 	if valid {
 		c.stores[path] = copilotStoreFingerprint{state, members}
 	}
 	member := members[sessionID]
-	return member.hash, maps.Clone(member.spawns), nil
+	return member.hash, member.ownership.clone(), nil
 }
 
 func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, where string, args []any) (map[string]copilotStoreMember, error) {
@@ -395,10 +433,10 @@ func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, wh
 	var current string
 	var h hash.Hash
 	var lastID int64
-	var spawns map[string]string
+	var memberOwnership copilotPersistedOwnership
 	finish := func() {
 		if h != nil {
-			result[current] = copilotStoreMember{lastID, hex.EncodeToString(h.Sum(nil)), spawns}
+			result[current] = copilotStoreMember{lastID, hex.EncodeToString(h.Sum(nil)), memberOwnership}
 		}
 	}
 	for rows.Next() {
@@ -414,15 +452,18 @@ func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, wh
 			finish()
 			current = sessionID
 			h = sha256.New()
-			spawns = nil
+			memberOwnership = copilotPersistedOwnership{}
 		}
 		lastID = id
-		if agentID != "" && parentToolCallID != "" {
-			if spawns == nil {
-				spawns = make(map[string]string)
-			}
-			if spawns[parentToolCallID] == "" {
-				spawns[parentToolCallID] = agentID
+		if agentID != "" {
+			memberOwnership.HasStoreChild = true
+			if parentToolCallID != "" {
+				if memberOwnership.Spawns == nil {
+					memberOwnership.Spawns = make(map[string]string)
+				}
+				if memberOwnership.Spawns[parentToolCallID] == "" {
+					memberOwnership.Spawns[parentToolCallID] = agentID
+				}
 			}
 		}
 		fmt.Fprintf(h, "%d:%q:%d:%d:%d:%d:%d:%q\n", id, model, input, output, read, write, reasoning, timestamp)

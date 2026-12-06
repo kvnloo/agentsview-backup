@@ -773,4 +773,167 @@ INSERT INTO sessions VALUES ('storeloss');`)
 	require.NoError(t, err)
 	require.NotNil(t, childUsage)
 	assert.Equal(t, 40, childUsage.TotalOutputTokens)
+
+	// Sync 4: delete session-store.db again and run a full archive rebuild
+	// (ResyncAll) to verify ownership is read from the original archive rather
+	// than the empty replacement DB, keeping transcripts and usage unduplicated.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := os.Remove(storePath + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			require.NoError(t, err)
+		}
+	}
+	resyncStats := newEngine().ResyncAll(t.Context(), nil)
+	require.Zero(t, resyncStats.Failed)
+	require.False(t, resyncStats.Aborted)
+
+	children, err = archive.GetChildSessions(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, children, 1)
+	assert.Equal(t, childID, children[0].ID)
+
+	child, err = archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	assert.Equal(t, &childName, child.DisplayName, "child rename must survive ResyncAll after store loss")
+
+	starred, err = archive.ListStarredSessionIDs(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{childID}, starred, "child star must survive ResyncAll after store loss")
+
+	parentMsgs, err = archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 2, "ResyncAll must not duplicate child-a messages onto parent")
+
+	childMsgs, err = archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	require.Len(t, childMsgs, 2)
+
+	parentUsage, err = archive.GetSessionUsage(t.Context(), parentID, true)
+	require.NoError(t, err)
+	require.NotNil(t, parentUsage)
+	assert.Equal(t, 35, parentUsage.TotalOutputTokens)
+
+	childUsage, err = archive.GetSessionUsage(t.Context(), childID, true)
+	require.NoError(t, err)
+	require.NotNil(t, childUsage)
+	assert.Equal(t, 40, childUsage.TotalOutputTokens)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 75, daily.Totals.OutputTokens, "daily analytics must count parent and child output exactly once after ResyncAll")
+}
+
+func TestCopilotSubagentStoreOnlyChildPreservesSplitShutdownAcrossStoreLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		parentToolExpr string
+	}{
+		{name: "with parent_tool_call_id", parentToolExpr: `'call-a'`},
+		{name: "without parent_tool_call_id", parentToolExpr: `NULL`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			storePath := filepath.Join(root, "session-store.db")
+			store, err := sql.Open("sqlite3", storePath)
+			require.NoError(t, err)
+			_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('storeonly');
+INSERT INTO assistant_usage_events VALUES
+  (1,'storeonly',NULL,NULL,'gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z'),
+  (2,'storeonly','child-a',`+tc.parentToolExpr+`,'claude-sonnet-4.6',250,50,0,0,0,'2026-11-01T10:00:02Z');`)
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+
+			path := filepath.Join(root, "session-state", "storeonly", "events.jsonl")
+			transcript := strings.Join([]string{
+				`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"storeonly"}}`,
+				`{"type":"session.model_change","timestamp":"2026-11-01T10:00:00Z","data":{"newModel":"gpt-5.4"}}`,
+				`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+				`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:03Z","data":{"totalNanoAiu":10000000,"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":100,"outputTokens":20}},"claude-sonnet-4.6":{"usage":{"inputTokens":250,"outputTokens":50}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":100,"outputTokens":20}}}}}}}`,
+			}, "\n") + "\n"
+			dbtest.WriteTestFile(t, path, []byte(transcript))
+
+			archive := dbtest.OpenTestDB(t)
+			newEngine := func() *agentsync.Engine {
+				eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+					AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+					Machine:   "local",
+				})
+				t.Cleanup(eng.Close)
+				return eng
+			}
+
+			const (
+				parentID = "copilot:storeonly"
+				childID  = "copilot:storeonly:agent:child-a"
+			)
+
+			assertAnalytics := func(phase string) {
+				t.Helper()
+				parentUsage, err := archive.GetSessionUsage(t.Context(), parentID, true)
+				require.NoError(t, err)
+				require.NotNil(t, parentUsage)
+				assert.Equal(t, 20, parentUsage.TotalOutputTokens, "%s: parent must keep parent-only output", phase)
+
+				childUsage, err := archive.GetSessionUsage(t.Context(), childID, true)
+				require.NoError(t, err)
+				require.NotNil(t, childUsage)
+				assert.Equal(t, 50, childUsage.TotalOutputTokens, "%s: archived child must keep its usage", phase)
+
+				daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+					From:     "2026-11-01",
+					To:       "2026-11-01",
+					Timezone: "UTC",
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 70, daily.Totals.OutputTokens, "%s: daily analytics must not double-count inclusive shutdown totals", phase)
+				require.Len(t, daily.Daily, 1)
+				byModel := make(map[string]int, len(daily.Daily[0].ModelBreakdowns))
+				for _, b := range daily.Daily[0].ModelBreakdowns {
+					byModel[b.ModelName] = b.OutputTokens
+				}
+				assert.Equal(t, map[string]int{
+					"gpt-5.4":           20,
+					"claude-sonnet-4-6": 50,
+				}, byModel, "%s: per-model breakdown must match without double-counting", phase)
+
+				total, err := archive.GetSessionUsageTotal(t.Context(), parentID)
+				require.NoError(t, err)
+				require.NotNil(t, total)
+				assert.Equal(t, parser.SubagentScopeIncluded, total.SubagentScope)
+			}
+
+			// Sync 1: import parent and store-only child.
+			engine := newEngine()
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			assertAnalytics("initial sync")
+
+			// Sync 2: remove session-store.db and resync; inclusive shutdown must
+			// stay non-additive so archived child-a is not double-counted.
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				err := os.Remove(storePath + suffix)
+				if err != nil && !os.IsNotExist(err) {
+					require.NoError(t, err)
+				}
+			}
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			assertAnalytics("after store deletion")
+
+			// Sync 3: full rebuild (ResyncAll) with store still missing.
+			resyncStats := newEngine().ResyncAll(t.Context(), nil)
+			require.Zero(t, resyncStats.Failed)
+			require.False(t, resyncStats.Aborted)
+			assertAnalytics("after ResyncAll with store missing")
+		})
+	}
 }

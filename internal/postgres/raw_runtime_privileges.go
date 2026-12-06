@@ -46,6 +46,7 @@ var hostedProjectionPrivileges = []struct{ table, privileges string }{
 	{"model_pricing", "SELECT,INSERT,UPDATE,DELETE"},
 	{"model_pricing_bands", "SELECT,INSERT,UPDATE,DELETE"},
 	{"genai_pricing", "SELECT,INSERT,UPDATE,DELETE"},
+	{"pricing_meta", "SELECT,INSERT,UPDATE"},
 	{"sync_metadata", "SELECT,INSERT,UPDATE"},
 }
 

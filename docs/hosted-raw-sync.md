@@ -168,6 +168,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON hosted_sessions.raw_message_dialogue
   TO hosted_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON hosted_sessions.model_pricing,
   hosted_sessions.model_pricing_bands, hosted_sessions.genai_pricing TO hosted_runtime;
+GRANT SELECT, INSERT, UPDATE ON hosted_sessions.pricing_meta TO hosted_runtime;
 GRANT SELECT, INSERT, UPDATE ON hosted_sessions.sync_metadata TO hosted_runtime;
 
 GRANT INSERT, UPDATE, DELETE ON hosted_sessions.raw_upload_sessions,
@@ -187,6 +188,8 @@ GRANT USAGE ON SEQUENCE hosted_sessions.raw_ingest_jobs_id_seq,
 For an existing deployment, run
 `agentsview replica pg hosted-provision provision` first, then apply the
 `raw_message_dialogue` and `UPDATE (dialogue_text)` grants above as the owner.
+Reapply the pricing table grants above, including `SELECT, INSERT, UPDATE` on
+`pricing_meta`, so startup and scheduled pricing refreshes can save metadata.
 `ON ALL TABLES` grants cover only tables that existed when they ran, and the
 runtime fails startup until both provisioning and these grants are complete.
 

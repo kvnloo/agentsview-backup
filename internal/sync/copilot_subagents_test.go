@@ -399,7 +399,7 @@ func TestCopilotSubagentLateConfirmationPreservesIdentityAndUsage(t *testing.T) 
 			name:            "idless start confirmed later by transcript completion then resumed",
 			withStart:       true,
 			confirmLines:    `{"type":"subagent.completed","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"spawn","agentName":"explore"}}` + "\n",
-			followupLines:   `{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:05Z","data":{"toolCallId":"spawn-2","agentName":"explore","model":"gpt-5.4"}}` + "\n" + `{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:06Z","data":{"parentToolCallId":"spawn-2","content":"Resumed answer","model":"gpt-5.4","outputTokens":4}}` + "\n",
+			followupLines:   `{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:05Z","data":{"toolCallId":"spawn-2"}}` + "\n" + `{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:06Z","data":{"parentToolCallId":"spawn-2","content":"Resumed answer","outputTokens":4}}` + "\n",
 			wantChildOutput: 7,
 			wantChildMsgs:   2,
 		},
@@ -530,6 +530,11 @@ INSERT INTO sessions VALUES ('late');`)
 			require.NoError(t, err)
 			require.NotNil(t, child)
 			assert.Equal(t, &childName, child.DisplayName, "child rename must survive follow-up syncs")
+			if tc.withStart {
+				require.NotNil(t, child.SessionName)
+				assert.Equal(t, "module-explorer", *child.SessionName, "native child title must survive resumes omitting display name")
+				assert.Equal(t, "explore", child.AgentLabel)
+			}
 
 			starred, err := archive.ListStarredSessionIDs(t.Context())
 			require.NoError(t, err)
@@ -545,6 +550,9 @@ INSERT INTO sessions VALUES ('late');`)
 			require.NoError(t, err)
 			require.Len(t, childMsgs, tc.wantChildMsgs)
 			assert.Equal(t, "First answer", childMsgs[0].Content)
+			if tc.wantChildMsgs > 1 {
+				assert.Equal(t, "gpt-5.4", childMsgs[1].Model, "resumed message without explicit model must inherit prior child model")
+			}
 
 			parentUsage, err := archive.GetSessionUsage(t.Context(), parentID, true)
 			require.NoError(t, err)
@@ -936,4 +944,110 @@ INSERT INTO assistant_usage_events VALUES
 			assertAnalytics("after ResyncAll with store missing")
 		})
 	}
+}
+
+func TestCopilotSubagentRestoreMissingSourceWithoutStorePreservesOwnership(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, "session-store.db")
+	store, err := sql.Open("sqlite3", storePath)
+	require.NoError(t, err)
+	_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('restored');
+INSERT INTO assistant_usage_events VALUES
+  (1,'restored',NULL,NULL,'gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z'),
+  (2,'restored','child-a','call-a','gpt-5.4',150,30,0,0,0,'2026-11-01T10:00:03Z');`)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	path := filepath.Join(root, "session-state", "restored", "events.jsonl")
+	transcript := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"restored"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Store-identified child","model":"gpt-5.4","outputTokens":30}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(transcript))
+
+	archive := dbtest.OpenTestDB(t)
+	newEngine := func() *agentsync.Engine {
+		eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(eng.Close)
+		return eng
+	}
+
+	const (
+		parentID = "copilot:restored"
+		childID  = "copilot:restored:agent:child-a"
+	)
+
+	// 1. Initial sync discovers store-only ownership and creates child-a.
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+	childName := "Restored child"
+	require.NoError(t, archive.RenameSession(t.Context(), childID, &childName))
+	_, err = archive.StarSession(t.Context(), childID)
+	require.NoError(t, err)
+
+	// 2. Both transcript and store disappear; reconcile marks sessions source_missing_at.
+	require.NoError(t, os.Remove(path))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := os.Remove(storePath + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, newEngine().ReconcileWatchRoots(t.Context(), []string{root}, false))
+
+	parentMissing, err := archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	require.NotNil(t, parentMissing)
+	require.NotNil(t, parentMissing.SourceMissingAt, "missing transcript must be marked source_missing_at")
+	childMissing, err := archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, childMissing)
+	require.NotNil(t, childMissing.SourceMissingAt, "missing child must be marked source_missing_at")
+
+	// 3. Cold engine restart after transcript is restored without session-store.db.
+	dbtest.WriteTestFile(t, path, []byte(transcript))
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+
+	parentRestored, err := archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	require.NotNil(t, parentRestored)
+	assert.Nil(t, parentRestored.SourceMissingAt, "restored transcript must clear source_missing_at")
+
+	childRestored, err := archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, childRestored)
+	assert.Nil(t, childRestored.SourceMissingAt)
+	assert.Equal(t, &childName, childRestored.DisplayName)
+
+	starred, err := archive.ListStarredSessionIDs(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{childID}, starred)
+
+	parentMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 1, "restoring without store must not duplicate child messages onto parent")
+	require.Len(t, parentMsgs[0].ToolCalls, 1)
+	assert.Equal(t, childID, parentMsgs[0].ToolCalls[0].SubagentSessionID)
+
+	childMsgs, err := archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	require.Len(t, childMsgs, 1)
+	assert.Equal(t, "Store-identified child", childMsgs[0].Content)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 50, daily.Totals.OutputTokens, "restored transcript must not double-count child output")
 }

@@ -15,6 +15,7 @@ func TestAgentScopedSourceQueriesSeekByFilePath(t *testing.T) {
 	}{
 		{name: "file metadata", query: getFileInfoByAgentPathQuery},
 		{name: "file hash", query: getFileHashByAgentPathQuery},
+		{name: "stored file hash", query: getStoredFileHashByAgentPathQuery},
 		{name: "data version", query: getDataVersionByAgentPathQuery},
 		{name: "trash", query: hasTrashedSessionByFilePathQuery},
 	}

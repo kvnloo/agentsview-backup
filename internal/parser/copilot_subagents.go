@@ -281,12 +281,18 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 	agent := c.agent(id)
 	switch typ {
 	case "subagent.started":
-		agent.name = data.Get("agentName").Str
-		agent.title = data.Get("agentDisplayName").Str
-		agent.builder.currentModel = normalizeCopilotModel(data.Get("model").Str)
+		if name := data.Get("agentName").Str; name != "" {
+			agent.name = name
+		}
+		if title := data.Get("agentDisplayName").Str; title != "" {
+			agent.title = title
+		}
+		if model := normalizeCopilotModel(data.Get("model").Str); model != "" {
+			agent.builder.currentModel = model
+		}
 	case "subagent.configured":
-		if model := data.Get("model").Str; model != "" {
-			agent.builder.currentModel = normalizeCopilotModel(model)
+		if model := normalizeCopilotModel(data.Get("model").Str); model != "" {
+			agent.builder.currentModel = model
 		}
 	}
 	agent.builder.processLine(ctx, line)

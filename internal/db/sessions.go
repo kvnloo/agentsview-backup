@@ -4489,6 +4489,30 @@ func (db *DB) GetFileHashByAgentPath(ctx context.Context,
 	return h.String, h.Valid
 }
 
+// GetStoredFileHashByAgentPath returns the most recent non-empty stored
+// file_hash for a source path and agent, preferring active rows and falling
+// back to rows marked source_missing_at so persisted provider metadata (such as
+// Copilot store ownership) survives source disappearance and restoration.
+// Freshness skip checks must keep using GetFileHashByAgentPath so missing
+// sources are never skipped when they reappear.
+const getStoredFileHashByAgentPathQuery = "SELECT file_hash FROM sessions" +
+	" INDEXED BY idx_sessions_file_path" +
+	" WHERE file_path = ? AND agent = ?" +
+	" AND file_hash IS NOT NULL AND file_hash != ''" +
+	" ORDER BY source_missing_at IS NOT NULL, file_mtime DESC LIMIT 1"
+
+func (db *DB) GetStoredFileHashByAgentPath(ctx context.Context,
+	path, agent string,
+) (hash string, ok bool) {
+	var h sql.NullString
+	err := db.getReader().QueryRow(ctx, getStoredFileHashByAgentPathQuery, path, agent).
+		Scan(&h)
+	if err != nil {
+		return "", false
+	}
+	return h.String, h.Valid
+}
+
 // ListSessionIDsByFilePath returns non-deleted session IDs for a source path
 // and agent. Used by parsers whose canonical session ID can change while the
 // underlying source file remains the same.

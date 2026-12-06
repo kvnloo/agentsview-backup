@@ -761,9 +761,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // token_count.total_token_usage diverge. Re-parse Codex-format sessions whose
 // transcripts contain token_usage_record in place; source and session
 // identities are unchanged.)
+// (210: split Copilot CLI subagent transcripts and usage into linked sessions.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 209
+	dataVersion                         = 210
 )
 
 const archiveOnlyVersionBase = 1 << 20

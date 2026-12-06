@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,12 +51,137 @@ func (f copilotTranscriptFingerprint) encode() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(data), err
 }
 
+type copilotSpawnEntry struct {
+	CallID  string `json:"c"`
+	AgentID string `json:"a"`
+}
+
+func encodeCopilotSpawns(spawns map[string]string) (string, error) {
+	if len(spawns) == 0 {
+		return "", nil
+	}
+	entries := make([]copilotSpawnEntry, 0, len(spawns))
+	for callID, agentID := range spawns {
+		if callID != "" && agentID != "" {
+			entries = append(entries, copilotSpawnEntry{CallID: callID, AgentID: agentID})
+		}
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].CallID < entries[j].CallID
+	})
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(data), nil
+}
+
+func mergeCopilotSpawns(prior, current map[string]string) map[string]string {
+	if len(prior) == 0 && len(current) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(prior)+len(current))
+	for callID, agentID := range prior {
+		if callID != "" && agentID != "" {
+			merged[callID] = agentID
+		}
+	}
+	for callID, agentID := range current {
+		if callID != "" && agentID != "" && merged[callID] == "" {
+			merged[callID] = agentID
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+func restoreCopilotPersistedSpawns(value string) map[string]string {
+	rest, ok := strings.CutPrefix(value, "copilot-session:v5:")
+	if !ok {
+		return nil
+	}
+	parts := strings.SplitN(rest, ":", 3)
+	if len(parts) != 3 || parts[1] == "" {
+		return nil
+	}
+	data, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var entries []copilotSpawnEntry
+	if json.Unmarshal(data, &entries) != nil || len(entries) == 0 {
+		return nil
+	}
+	spawns := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if entry.CallID != "" && entry.AgentID != "" && spawns[entry.CallID] == "" {
+			spawns[entry.CallID] = entry.AgentID
+		}
+	}
+	if len(spawns) == 0 {
+		return nil
+	}
+	return spawns
+}
+
+func mergeCopilotFingerprintSpawns(hash string, storeSpawns map[string]string) string {
+	if hash == "" || len(storeSpawns) == 0 {
+		return hash
+	}
+	var encodedTranscript, storeHash string
+	if rest, ok := strings.CutPrefix(hash, "copilot-session:v4:"); ok {
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) != 2 {
+			return hash
+		}
+		encodedTranscript, storeHash = parts[0], parts[1]
+	} else if rest, ok := strings.CutPrefix(hash, "copilot-session:v5:"); ok {
+		parts := strings.SplitN(rest, ":", 3)
+		if len(parts) != 3 {
+			return hash
+		}
+		encodedTranscript, storeHash = parts[0], parts[2]
+	} else {
+		return hash
+	}
+	priorSpawns := restoreCopilotPersistedSpawns(hash)
+	merged := mergeCopilotSpawns(priorSpawns, storeSpawns)
+	if len(merged) == 0 || maps.Equal(priorSpawns, merged) {
+		return hash
+	}
+	encodedSpawns, err := encodeCopilotSpawns(merged)
+	if err != nil {
+		return hash
+	}
+	return fmt.Sprintf("copilot-session:v5:%s:%s:%s", encodedTranscript, encodedSpawns, storeHash)
+}
+
 func restoreCopilotTranscriptFingerprint(value string, stat uint64) (copilotTranscriptFingerprint, bool) {
-	parts := strings.SplitN(value, ":", 4)
-	if len(parts) != 4 || parts[0] != "copilot-session" || parts[1] != "v4" || stat == 0 {
+	if stat == 0 {
 		return copilotTranscriptFingerprint{}, false
 	}
-	data, err := base64.RawURLEncoding.DecodeString(parts[2])
+	var encoded string
+	if rest, ok := strings.CutPrefix(value, "copilot-session:v4:"); ok {
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) != 2 {
+			return copilotTranscriptFingerprint{}, false
+		}
+		encoded = parts[0]
+	} else if rest, ok := strings.CutPrefix(value, "copilot-session:v5:"); ok {
+		parts := strings.SplitN(rest, ":", 3)
+		if len(parts) != 3 {
+			return copilotTranscriptFingerprint{}, false
+		}
+		encoded = parts[0]
+	} else {
+		return copilotTranscriptFingerprint{}, false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		return copilotTranscriptFingerprint{}, false
 	}
@@ -68,6 +195,7 @@ func restoreCopilotTranscriptFingerprint(value string, stat uint64) (copilotTran
 type copilotStoreMember struct {
 	lastID int64
 	hash   string
+	spawns map[string]string
 }
 
 type copilotStoreFingerprint struct {
@@ -161,35 +289,36 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	return result, nil
 }
 
-func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID string) (string, error) {
+func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID string) (string, map[string]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state, valid := StatSQLiteContainerState(path)
 	if !valid {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			delete(c.stores, path)
-			return "", nil
+			return "", nil, nil
 		}
 	}
 	prior, exists := c.stores[path]
 	full := !exists ||
 		state.DBInode != prior.state.DBInode || state.DBDevice != prior.state.DBDevice
 	if valid && exists && state == prior.state && !full {
-		return prior.members[sessionID].hash, nil
+		member := prior.members[sessionID]
+		return member.hash, maps.Clone(member.spawns), nil
 	}
 	store, err := openSQLiteReadOnly(path, sqliteReadOptions{busyTimeoutMS: 3000})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer store.Close()
 	tx, err := store.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	hasUsage, err := copilotStoreHasUsageSchema(ctx, tx.QueryRowContext)
 	if err != nil {
-		return "", fmt.Errorf("checking copilot usage schema: %w", err)
+		return "", nil, fmt.Errorf("checking copilot usage schema: %w", err)
 	}
 	// Missing or incomplete usage schemas are valid empty results. Cache them
 	// with this SQLite state and check again only after the store changes.
@@ -236,16 +365,17 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("fingerprinting copilot usage: %w", err)
+		return "", nil, fmt.Errorf("fingerprinting copilot usage: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// A failed or unreadable state is never trusted for an idle skip.
 	if valid {
 		c.stores[path] = copilotStoreFingerprint{state, members}
 	}
-	return members[sessionID].hash, nil
+	member := members[sessionID]
+	return member.hash, maps.Clone(member.spawns), nil
 }
 
 func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, where string, args []any) (map[string]copilotStoreMember, error) {
@@ -265,9 +395,10 @@ func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, wh
 	var current string
 	var h hash.Hash
 	var lastID int64
+	var spawns map[string]string
 	finish := func() {
 		if h != nil {
-			result[current] = copilotStoreMember{lastID, hex.EncodeToString(h.Sum(nil))}
+			result[current] = copilotStoreMember{lastID, hex.EncodeToString(h.Sum(nil)), spawns}
 		}
 	}
 	for rows.Next() {
@@ -283,8 +414,17 @@ func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, wh
 			finish()
 			current = sessionID
 			h = sha256.New()
+			spawns = nil
 		}
 		lastID = id
+		if agentID != "" && parentToolCallID != "" {
+			if spawns == nil {
+				spawns = make(map[string]string)
+			}
+			if spawns[parentToolCallID] == "" {
+				spawns[parentToolCallID] = agentID
+			}
+		}
 		fmt.Fprintf(h, "%d:%q:%d:%d:%d:%d:%d:%q\n", id, model, input, output, read, write, reasoning, timestamp)
 		fmt.Fprintf(h, "%q:%q\n", agentID, parentToolCallID)
 	}

@@ -150,6 +150,7 @@ type copilotConversation struct {
 	order                 []string
 	spawns                map[string]string
 	unresolvedParentTools map[string]struct{}
+	unidentifiedModels    map[string]string
 	conversationReceipts  int
 }
 
@@ -159,6 +160,7 @@ func newCopilotConversation() *copilotConversation {
 		agents:                make(map[string]*copilotSubagent),
 		spawns:                make(map[string]string),
 		unresolvedParentTools: make(map[string]struct{}),
+		unidentifiedModels:    make(map[string]string),
 	}
 }
 
@@ -247,8 +249,28 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 		}
 	}
 	if id == "" {
+		if typ == "subagent.started" || typ == "subagent.configured" {
+			if callID := data.Get("toolCallId").Str; callID != "" {
+				if model := normalizeCopilotModel(data.Get("model").Str); model != "" {
+					c.unidentifiedModels[callID] = model
+				}
+			}
+		}
+		beforeMsgs := len(c.main.messages)
 		beforeShutdowns := len(c.main.shutdowns)
 		c.main.processLine(ctx, line)
+		if len(c.main.messages) > beforeMsgs && parentCallID != "" {
+			if c.main.subagentMessageIdx == nil {
+				c.main.subagentMessageIdx = make(map[int]bool)
+			}
+			idx := len(c.main.messages) - 1
+			c.main.subagentMessageIdx[idx] = true
+			if data.Get("model").Str == "" {
+				if model := c.unidentifiedModels[parentCallID]; model != "" {
+					c.main.messages[idx].Model = model
+				}
+			}
+		}
 		if len(c.main.shutdowns) > beforeShutdowns {
 			c.main.shutdowns[len(c.main.shutdowns)-1].conversationReceipts = c.conversationReceipts
 		}

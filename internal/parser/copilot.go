@@ -53,6 +53,7 @@ type copilotSessionBuilder struct {
 	ordinal                  int
 	currentModel             string
 	shutdownCoveredMessages  int
+	subagentMessageIdx       map[int]bool
 	postReceiptShutdownStart int
 	postReceiptShutdownEnd   int
 	fallbackOutput           int
@@ -497,10 +498,12 @@ func (b *copilotSessionBuilder) retainStoreOutputRemainder() {
 	}
 }
 
-func (b *copilotSessionBuilder) applyMessageUsageFallback() {
+func (b *copilotSessionBuilder) applyMessageUsageFallback(splitRoot bool) {
 	for i := range b.messages {
 		message := &b.messages[i]
-		if i < b.shutdownCoveredMessages || message.Role != RoleAssistant ||
+		covered := i < b.shutdownCoveredMessages &&
+			(!splitRoot || !b.subagentMessageIdx[i])
+		if covered || message.Role != RoleAssistant ||
 			!message.HasOutputTokens {
 			continue
 		}
@@ -657,17 +660,24 @@ func readCopilotWorkspaceName(eventsPath string) string {
 func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 	path, machine, storePath string,
 ) ([]ParseResult, error) {
+	results, _, err := p.parseSessionsWithStoreAndSpawns(ctx, path, machine, storePath, nil)
+	return results, err
+}
+
+func (p *copilotProvider) parseSessionsWithStoreAndSpawns(ctx context.Context,
+	path, machine, storePath string, persistedSpawns map[string]string,
+) ([]ParseResult, map[string]string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("stat %s: %w", path, err)
+		return nil, nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 
@@ -690,10 +700,10 @@ func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 		return lr.SkippedLines(), nil
 	}
 
-	conversation := newCopilotConversation()
+	conversation := newCopilotConversationWithSpawns(persistedSpawns)
 	malformed, err := scanLines(conversation)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	rawSessionID := conversation.main.sessionID
@@ -704,20 +714,31 @@ func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 	if !conversation.main.startedAt.Before(copilotUsageBasedPricingStartedAt) {
 		storeUsage, err = loadCopilotStoreUsage(ctx, storePath, rawSessionID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+	}
+	var storeSpawns map[string]string
+	for _, event := range storeUsage {
+		if event.AgentID != "" && event.ParentToolCallID != "" {
+			if storeSpawns == nil {
+				storeSpawns = make(map[string]string)
+			}
+			if storeSpawns[event.ParentToolCallID] == "" {
+				storeSpawns[event.ParentToolCallID] = event.AgentID
+			}
 		}
 	}
 	if spawns, reprocess := conversation.resolvedSpawns(storeUsage); reprocess {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return nil, fmt.Errorf("rewinding copilot %s: %w", path, err)
+			return nil, nil, fmt.Errorf("rewinding copilot %s: %w", path, err)
 		}
 		conversation = newCopilotConversationWithSpawns(spawns)
 		malformed, err = scanLines(conversation)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), nil
+	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), storeSpawns, nil
 }
 
 func (b *copilotSessionBuilder) result(
@@ -757,7 +778,7 @@ func (b *copilotSessionBuilder) result(
 	if usesRequestUsage {
 		b.retainStoreOutputRemainder()
 	} else {
-		b.applyMessageUsageFallback()
+		b.applyMessageUsageFallback(splitRoot)
 	}
 
 	// The workspace.yaml name is the session name. It stands in for the

@@ -93,7 +93,8 @@ func (p *copilotProvider) Parse(
 		return ParseOutcome{}, errors.New("copilot source path unavailable")
 	}
 	machine := firstNonEmptyJSONLString(req.Machine, p.Config.Machine)
-	results, err := p.parseSessionsWithStore(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"))
+	persistedSpawns := restoreCopilotPersistedSpawns(req.Fingerprint.Hash)
+	results, storeSpawns, err := p.parseSessionsWithStoreAndSpawns(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"), persistedSpawns)
 	if err != nil {
 		return ParseOutcome{}, err
 	}
@@ -103,10 +104,11 @@ func (p *copilotProvider) Parse(
 			SkipReason:        SkipNoSession,
 		}, nil
 	}
+	fileHash := mergeCopilotFingerprintSpawns(req.Fingerprint.Hash, storeSpawns)
 	outcome := ParseOutcome{ResultSetComplete: true}
 	for _, result := range results {
-		if req.Fingerprint.Hash != "" {
-			result.Session.File.Hash = req.Fingerprint.Hash
+		if fileHash != "" {
+			result.Session.File.Hash = fileHash
 		}
 		if req.Fingerprint.Size > 0 {
 			result.Session.File.Size = req.Fingerprint.Size
@@ -363,7 +365,14 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 	if err != nil {
 		return SourceFingerprint{}, err
 	}
+	var priorSpawns map[string]string
+	if load != nil {
+		if value, ok := load(path); ok {
+			priorSpawns = restoreCopilotPersistedSpawns(value)
+		}
+	}
 	storeHash := ""
+	var storeSpawns map[string]string
 	if transcript.UsesStore {
 		storePath := filepath.Join(copilotRootForEventsPath(path), "session-store.db")
 		if _, captured := StatSQLiteContainerState(storePath); !captured {
@@ -371,7 +380,7 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 				return SourceFingerprint{}, fmt.Errorf("cannot capture copilot session store state %s", storePath)
 			}
 		}
-		storeHash, err = s.cache.usageHash(ctx, storePath, transcript.SessionID)
+		storeHash, storeSpawns, err = s.cache.usageHash(ctx, storePath, transcript.SessionID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return SourceFingerprint{}, ctx.Err()
@@ -387,10 +396,18 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 	if err != nil {
 		return SourceFingerprint{}, err
 	}
+	hash := fmt.Sprintf("copilot-session:v4:%s:%s", encoded, storeHash)
+	if mergedSpawns := mergeCopilotSpawns(priorSpawns, storeSpawns); len(mergedSpawns) > 0 {
+		encodedSpawns, err := encodeCopilotSpawns(mergedSpawns)
+		if err != nil {
+			return SourceFingerprint{}, err
+		}
+		hash = fmt.Sprintf("copilot-session:v5:%s:%s:%s", encoded, encodedSpawns, storeHash)
+	}
 	fingerprint := SourceFingerprint{
 		Key:  firstNonEmptyJSONLString(source.FingerprintKey, source.Key, path),
 		Size: transcript.Size, MTimeNS: transcript.Mtime,
-		Hash: fmt.Sprintf("copilot-session:v4:%s:%s", encoded, storeHash),
+		Hash: hash,
 	}
 	return fingerprint, nil
 }

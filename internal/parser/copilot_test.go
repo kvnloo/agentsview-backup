@@ -1279,3 +1279,53 @@ func TestParseCopilotSession_UsageRecordReportedCost(t *testing.T) {
 		})
 	}
 }
+
+func TestCopilotSubagentMixedOwnershipPreservesUnidentifiedOutput(t *testing.T) {
+	path := writeCopilotJSONL(t,
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"mixed"}}`,
+		`{"type":"session.model_change","timestamp":"2026-11-01T10:00:00Z","data":{"newModel":"gpt-5.4"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","outputTokens":40,"toolRequests":[{"name":"task","toolCallId":"call-a"},{"name":"task","toolCallId":"call-u"}]}}`,
+		`{"type":"subagent.started","timestamp":"2026-11-01T10:00:02Z","agentId":"child-a","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","agentId":"child-a","data":{"parentToolCallId":"call-a","content":"Identified child","outputTokens":50}}`,
+		`{"type":"subagent.started","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"call-u","agentName":"helper","model":"claude-haiku-4.5"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"parentToolCallId":"call-u","content":"Unidentified child","outputTokens":30}}`,
+		`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:06Z","data":{"totalNanoAiu":15000000,"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":200,"outputTokens":40}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":50}},"claude-haiku-4.5":{"usage":{"inputTokens":150,"outputTokens":30}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":200,"outputTokens":40}}}}}}}`,
+	)
+
+	results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+
+	parent := results[0]
+	child := results[1]
+	assert.Equal(t, "copilot:mixed", parent.Session.ID)
+	assert.Equal(t, "copilot:mixed:agent:child-a", child.Session.ID)
+
+	// Parent shutdown accounting uses parent-only agentMetrics.main, excluding child-a.
+	require.Len(t, parent.UsageEvents, 1)
+	assert.Equal(t, "shutdown", parent.UsageEvents[0].Source)
+	assert.Equal(t, "gpt-5.4", parent.UsageEvents[0].Model)
+	assert.Equal(t, 200, parent.UsageEvents[0].InputTokens)
+	assert.Equal(t, 40, parent.UsageEvents[0].OutputTokens)
+
+	// Parent's own message is covered by agentMetrics.main; the flattened
+	// unidentified child message retains its fallback TokenUsage and model.
+	require.Len(t, parent.Messages, 2)
+	assert.Empty(t, string(parent.Messages[0].TokenUsage))
+	assert.Equal(t, "claude-haiku-4-5", parent.Messages[1].Model)
+	assert.JSONEq(t, `{"output_tokens":30}`, string(parent.Messages[1].TokenUsage))
+	assert.Equal(t, 70, parent.Session.TotalOutputTokens)
+
+	// Inclusive conversation totals stay non-additive reconciliation metadata.
+	require.NotNil(t, parent.Session.SessionTotal)
+	assert.Equal(t, SubagentScopeIncluded, parent.Session.SessionTotal.SubagentScope)
+	require.NotNil(t, parent.Session.SessionTotal.Cost)
+	assert.Equal(t, copilotCost(15000000), *parent.Session.SessionTotal.Cost)
+	assert.Len(t, parent.Session.SessionTotal.Models, 3)
+
+	// Identified child keeps its own message fallback output.
+	require.Len(t, child.Messages, 1)
+	assert.Equal(t, "claude-sonnet-4-6", child.Messages[0].Model)
+	assert.JSONEq(t, `{"output_tokens":50}`, string(child.Messages[0].TokenUsage))
+	assert.Equal(t, 50, child.Session.TotalOutputTokens)
+}

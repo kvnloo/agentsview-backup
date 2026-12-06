@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -556,4 +557,220 @@ INSERT INTO sessions VALUES ('late');`)
 			assert.Equal(t, tc.wantChildOutput, childUsage.TotalOutputTokens)
 		})
 	}
+}
+
+func TestCopilotSubagentMixedOwnershipUsageAnalytics(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "session-state", "mixed", "events.jsonl")
+	transcript := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"mixed"}}`,
+		`{"type":"session.model_change","timestamp":"2026-11-01T10:00:00Z","data":{"newModel":"gpt-5.4"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","outputTokens":40,"toolRequests":[{"name":"task","toolCallId":"call-a"},{"name":"task","toolCallId":"call-u"}]}}`,
+		`{"type":"subagent.started","timestamp":"2026-11-01T10:00:02Z","agentId":"child-a","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","agentId":"child-a","data":{"parentToolCallId":"call-a","content":"Identified child","outputTokens":50}}`,
+		`{"type":"subagent.started","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"call-u","agentName":"helper","model":"claude-haiku-4.5"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"parentToolCallId":"call-u","content":"Unidentified child","outputTokens":30}}`,
+		`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:06Z","data":{"totalNanoAiu":15000000,"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":200,"outputTokens":40}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":50}},"claude-haiku-4.5":{"usage":{"inputTokens":150,"outputTokens":30}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":200,"outputTokens":40}}}}}}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(transcript))
+
+	archive := dbtest.OpenTestDB(t)
+	engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+		Machine:   "local",
+	})
+	t.Cleanup(engine.Close)
+
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 200, daily.Totals.InputTokens)
+	assert.Equal(t, 120, daily.Totals.OutputTokens, "daily analytics must include parent, identified child, and unidentified child output")
+
+	require.Len(t, daily.Daily, 1)
+	byModel := make(map[string]int, len(daily.Daily[0].ModelBreakdowns))
+	for _, b := range daily.Daily[0].ModelBreakdowns {
+		byModel[b.ModelName] = b.OutputTokens
+	}
+	assert.Equal(t, map[string]int{
+		"gpt-5.4":           40,
+		"claude-haiku-4-5":  30,
+		"claude-sonnet-4-6": 50,
+	}, byModel)
+
+	parentUsage, err := archive.GetSessionUsage(t.Context(), "copilot:mixed", true)
+	require.NoError(t, err)
+	require.NotNil(t, parentUsage)
+	assert.Equal(t, 70, parentUsage.TotalOutputTokens)
+
+	childUsage, err := archive.GetSessionUsage(t.Context(), "copilot:mixed:agent:child-a", true)
+	require.NoError(t, err)
+	require.NotNil(t, childUsage)
+	assert.Equal(t, 50, childUsage.TotalOutputTokens)
+
+	total, err := archive.GetSessionUsageTotal(t.Context(), "copilot:mixed")
+	require.NoError(t, err)
+	require.NotNil(t, total)
+	assert.Equal(t, parser.SubagentScopeIncluded, total.SubagentScope)
+	assert.Len(t, total.Models, 3)
+}
+
+func TestCopilotSubagentPersistsStoreOwnershipAcrossStoreLoss(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, "session-store.db")
+	createStore := func(rowsSQL string) {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			err := os.Remove(storePath + suffix)
+			if err != nil && !os.IsNotExist(err) {
+				require.NoError(t, err)
+			}
+		}
+		store, err := sql.Open("sqlite3", storePath)
+		require.NoError(t, err)
+		_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('storeloss');`)
+		require.NoError(t, err)
+		if rowsSQL != "" {
+			_, err = store.ExecContext(t.Context(),
+				`INSERT INTO assistant_usage_events VALUES `+rowsSQL)
+			require.NoError(t, err)
+		}
+		require.NoError(t, store.Close())
+	}
+
+	createStore(
+		`(1,'storeloss',NULL,NULL,'gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z'),` +
+			`(2,'storeloss','child-a','call-a','gpt-5.4',150,30,0,0,0,'2026-11-01T10:00:03Z')`,
+	)
+
+	path := filepath.Join(root, "session-state", "storeloss", "events.jsonl")
+	initial := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"storeloss"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"},{"name":"task","toolCallId":"call-u"}]}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Store-owned child","model":"gpt-5.4","outputTokens":30}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:04Z","data":{"parentToolCallId":"call-u","content":"Never-observed child","model":"gpt-5.4","outputTokens":15}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(initial))
+
+	archive := dbtest.OpenTestDB(t)
+	newEngine := func() *agentsync.Engine {
+		eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(eng.Close)
+		return eng
+	}
+	engine := newEngine()
+
+	const (
+		parentID = "copilot:storeloss"
+		childID  = "copilot:storeloss:agent:child-a"
+	)
+
+	// Sync 1: store identifies child-a for call-a; call-u stays flattened on parent.
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+	children, err := archive.GetChildSessions(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, children, 1)
+	assert.Equal(t, childID, children[0].ID)
+
+	childName := "Store-owned investigator"
+	require.NoError(t, archive.RenameSession(t.Context(), childID, &childName))
+	_, err = archive.StarSession(t.Context(), childID)
+	require.NoError(t, err)
+
+	// Sync 2: delete session-store.db completely and resync.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := os.Remove(storePath + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			require.NoError(t, err)
+		}
+	}
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+	children, err = archive.GetChildSessions(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, children, 1, "store deletion must not drop confirmed child or split call-u")
+	assert.Equal(t, childID, children[0].ID)
+
+	parentMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 2, "parent must keep only its own message plus never-observed call-u")
+	assert.Equal(t, "Main turn", parentMsgs[0].Content)
+	assert.Equal(t, "Never-observed child", parentMsgs[1].Content)
+	require.Len(t, parentMsgs[0].ToolCalls, 2)
+	assert.Equal(t, childID, parentMsgs[0].ToolCalls[0].SubagentSessionID)
+	assert.Empty(t, parentMsgs[0].ToolCalls[1].SubagentSessionID)
+
+	childMsgs, err := archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	require.Len(t, childMsgs, 1)
+	assert.Equal(t, "Store-owned child", childMsgs[0].Content)
+
+	parentUsage, err := archive.GetSessionUsage(t.Context(), parentID, true)
+	require.NoError(t, err)
+	require.NotNil(t, parentUsage)
+	assert.Equal(t, 35, parentUsage.TotalOutputTokens, "parent must not duplicate child-a output")
+
+	childUsage, err := archive.GetSessionUsage(t.Context(), childID, true)
+	require.NoError(t, err)
+	require.NotNil(t, childUsage)
+	assert.Equal(t, 30, childUsage.TotalOutputTokens)
+
+	// Sync 3: replace session-store.db without child-a, append to transcript, and
+	// run a cold Engine to confirm ownership persists across restarts.
+	createStore(`(1,'storeloss',NULL,NULL,'gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z')`)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"parentToolCallId":"call-a","content":"Follow-up after store replacement","model":"gpt-5.4","outputTokens":10}}` + "\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	coldEngine := newEngine()
+	require.Zero(t, coldEngine.SyncAll(t.Context(), nil).Failed)
+
+	children, err = archive.GetChildSessions(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, children, 1)
+	assert.Equal(t, childID, children[0].ID)
+
+	child, err := archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	assert.Equal(t, &childName, child.DisplayName, "child rename must survive store replacement and restart")
+
+	starred, err := archive.ListStarredSessionIDs(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{childID}, starred, "child star must survive store replacement and restart")
+
+	parentMsgs, err = archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 2)
+
+	childMsgs, err = archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	require.Len(t, childMsgs, 2)
+	assert.Equal(t, "Follow-up after store replacement", childMsgs[1].Content)
+
+	parentUsage, err = archive.GetSessionUsage(t.Context(), parentID, true)
+	require.NoError(t, err)
+	require.NotNil(t, parentUsage)
+	assert.Equal(t, 35, parentUsage.TotalOutputTokens)
+
+	childUsage, err = archive.GetSessionUsage(t.Context(), childID, true)
+	require.NoError(t, err)
+	require.NotNil(t, childUsage)
+	assert.Equal(t, 40, childUsage.TotalOutputTokens)
 }

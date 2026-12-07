@@ -2241,6 +2241,8 @@
   "system_boundary_peer_message": "来自其他会话的消息",
   "system_boundary_title": "系统边界：{subtype}",
   "system_boundary_show_content": "显示内容",
+  "system_boundary_hide_content": "隐藏内容",
+  "system_boundary_peer_sender": "来自 {sender}",
   "trash_loading": "正在加载回收站...",
   "trash_empty": "回收站为空",
   "trash_empty_desc": "已删除的会话会显示在这里。",

@@ -2341,6 +2341,8 @@
   "system_boundary_peer_message": "Message from another session",
   "system_boundary_title": "System boundary: {subtype}",
   "system_boundary_show_content": "Show content",
+  "system_boundary_hide_content": "Hide content",
+  "system_boundary_peer_sender": "From {sender}",
   "trash_loading": "Loading trash...",
   "trash_empty": "Trash is empty",
   "trash_empty_desc": "Deleted sessions will appear here.",

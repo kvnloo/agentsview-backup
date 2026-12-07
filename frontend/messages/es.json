@@ -2345,6 +2345,8 @@
   "system_boundary_peer_message": "Mensaje de otra sesión",
   "system_boundary_title": "Límite del sistema: {subtype}",
   "system_boundary_show_content": "Mostrar contenido",
+  "system_boundary_hide_content": "Ocultar contenido",
+  "system_boundary_peer_sender": "De {sender}",
   "trash_loading": "Cargando papelera...",
   "trash_empty": "La papelera está vacía",
   "trash_empty_desc": "Las sesiones eliminadas aparecerán aquí.",

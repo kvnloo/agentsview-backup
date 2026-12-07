@@ -2342,6 +2342,8 @@
   "system_boundary_peer_message": "Message d'une autre session",
   "system_boundary_title": "Limite système\u202f: {subtype}",
   "system_boundary_show_content": "Afficher le contenu",
+  "system_boundary_hide_content": "Masquer le contenu",
+  "system_boundary_peer_sender": "De {sender}",
   "trash_loading": "Chargement de la corbeille...",
   "trash_empty": "La corbeille est vide",
   "trash_empty_desc": "Les sessions supprimées apparaîtront ici.",

@@ -24,9 +24,21 @@
     hook_additional_context: m.system_boundary_hook_success(),
   });
 
+  // Antigravity stores a subagent delegation as one line:
+  // "[Message] timestamp=… sender=… priority=… content=<request>".
+  // Show the request and its sender instead of the raw envelope.
+  const ENVELOPE = /^\[Message\] .*?\bsender=(\S+) .*?\bcontent=([\s\S]*)$/;
+  let envelope = $derived.by(() => {
+    if (subtype !== "peer_message") return null;
+    const match = ENVELOPE.exec((content ?? "").trim());
+    return match ? { sender: match[1]!, text: match[2]! } : null;
+  });
+  let body = $derived(envelope?.text ?? content ?? "");
+  let open = $state(false);
+
   let label = $derived(LABELS[subtype] ?? subtype);
   let preview = $derived.by(() => {
-    const text = (content ?? "").trim();
+    const text = body.trim();
     if (!text) return "";
     const firstLine = text.split("\n")[0] ?? "";
     return firstLine.length > 140
@@ -39,18 +51,29 @@
   class="system-boundary"
   title={m.system_boundary_title({ subtype })}
 >
-  <span class="label">{label}</span>
-  {#if timestamp}
-    <span class="timestamp">
-      &middot; {formatTimestamp(timestamp, ui.alwaysShowYear)}
-    </span>
-  {/if}
+  <div class="header">
+    <span class="label">{label}</span>
+    {#if envelope}
+      <span class="sender">
+        {m.system_boundary_peer_sender({ sender: envelope.sender })}
+      </span>
+    {/if}
+    {#if timestamp}
+      <span class="timestamp">
+        {formatTimestamp(timestamp, ui.alwaysShowYear)}
+      </span>
+    {/if}
+  </div>
   {#if preview}
-    <Disclosure variant="plain">
+    <Disclosure variant="plain" bind:open>
       {#snippet summary()}
-        <span class="show-content">{m.system_boundary_show_content()}</span>
+        <span class="show-content">
+          {open
+            ? m.system_boundary_hide_content()
+            : m.system_boundary_show_content()}
+        </span>
       {/snippet}
-      <pre {@attach overlayScrollbars({ axis: "x" })}>{content}</pre>
+      <pre {@attach overlayScrollbars({ axis: "x" })}>{body}</pre>
     </Disclosure>
   {/if}
 </div>
@@ -72,12 +95,29 @@
     flex-direction: column;
     gap: 4px;
   }
+  .header {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
   .label {
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     font-size: 11px;
   }
+  .timestamp {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  .sender {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sender,
   .timestamp,
   .show-content {
     font-size: 11px;
@@ -90,6 +130,7 @@
     padding: 8px 10px;
     font-size: 12px;
     background: var(--bg-inset);
+    border: 1px solid var(--border-muted);
     border-radius: var(--radius-sm, 4px);
     overflow-x: auto;
   }

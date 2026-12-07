@@ -2241,6 +2241,8 @@
   "system_boundary_peer_message": "來自其他工作階段的訊息",
   "system_boundary_title": "系統邊界：{subtype}",
   "system_boundary_show_content": "顯示內容",
+  "system_boundary_hide_content": "隱藏內容",
+  "system_boundary_peer_sender": "來自 {sender}",
   "trash_loading": "正在載入垃圾桶...",
   "trash_empty": "垃圾桶為空",
   "trash_empty_desc": "已刪除的對話會顯示在這裡。",

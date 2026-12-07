@@ -5795,7 +5795,9 @@ schemas keep their existing ordering behavior.
 
 - **Format:** Newer per-session SQLite databases or older encrypted protobuf
   files, with trajectory/history/brain sidecars when present.
+
 - **Evidence:** `no-public-source`.
+
 - **Upstream:** Google's Antigravity product documentation and public
   repositories were searched 2026-07-19; no CLI persistence source, encryption
   specification, or authoritative protobuf schema was found. The independent
@@ -5810,6 +5812,7 @@ schemas keep their existing ordering behavior.
   `third_party/jetski/codeium_common_pb/codeium_common.proto`. These compiled
   descriptors name the fields consumed below, but the persistence writer
   remains closed source, so the evidence class remains `no-public-source`.
+
 - **Usage and cost:** SQLite `gen_metadata` and trajectory sidecars can carry
   input, output, thinking-output, cache-read, and model fields; output already
   includes thinking. In CLI 1.1.5 SQLite,
@@ -5834,6 +5837,7 @@ schemas keep their existing ordering behavior.
   (such as `gemini-2.0-flash-exp`). Data version 186 reparses existing
   `antigravity` and `antigravity-cli` sources in place. Agentsview avoids
   double counting and catalog-prices usage. No provider USD cost is consumed.
+
 - **Prompt envelope (checked 2026-11-01):** The brain transcript reported in
   [agentsview#2548](https://github.com/kenn-io/agentsview/issues/2548) wraps
   CLI prompts in `<USER_REQUEST>` alongside injected `<ADDITIONAL_METADATA>`
@@ -5846,21 +5850,25 @@ schemas keep their existing ordering behavior.
   rows, literal tags, incomplete envelopes, and empty requests retain their
   text. Evidence remains `no-public-source`. Ordinary sync repairs existing
   CLI messages and titles in place, even when source files are unchanged.
-- **Subagent messages:** [agentsview#3682](https://github.com/kenn-io/agentsview/issues/3682)
-  reports that an `invoke_subagent` delegation is stored in the session SQLite
+
+- **Subagent messages:**
+  [agentsview#3682](https://github.com/kenn-io/agentsview/issues/3682) reports
+  that an `invoke_subagent` delegation is stored in the session SQLite
   database as a `CORTEX_STEP_TYPE_SYSTEM_MESSAGE` with source
   `CORTEX_STEP_SOURCE_SYSTEM`. Its message has this form:
 
-  ```text
-  [Message] timestamp=2026-12-02T20:40:34Z sender=<parent-session-id> priority=MESSAGE_PRIORITY_HIGH content=<task prompt...>
-  ```
+    ```text
+    [Message] timestamp=2026-12-02T20:40:34Z sender=<parent-session-id> priority=MESSAGE_PRIORITY_HIGH content=<task prompt...>
+    ```
 
-  Agentsview maps system messages whose trimmed text starts with `[Message] `
-  and contains ` sender=` and ` content=` to user-role system rows with
-  `source_subtype: "peer_message"`. It keeps the envelope as message content.
-  Other system messages do not receive that subtype. The same detection applies
-  to decoded SQLite steps, trajectory sidecars, and brain transcript system
-  messages. The UI shows `peer_message` system rows.
+    The report covers only Antigravity CLI subagents. Agentsview maps system
+    messages whose trimmed text starts with `[Message] ` and contains ` sender=`
+    and ` content=` to user-role system rows with
+    `source_subtype: "peer_message"`, keeping the envelope as stored content.
+    Other system messages get no subtype. The Antigravity IDE reader shares the
+    SQLite step decoder, so a matching IDE system message gets the same subtype.
+    The UI shows the request text and sender instead of the raw envelope.
+
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
   `internal/parser/antigravity_crypto.go`,
   `internal/parser/antigravity_brain_transcript.go`, and
@@ -5889,6 +5897,7 @@ schemas keep their existing ordering behavior.
   when the value is missing or relative. The exact absolute workspace remains
   the CWD. The project label is derived from the path text without probing the
   recorded folder when filesystem discovery is disabled.
+
 - **Brain transcript tool outputs (checked 2026-12-01):** Antigravity CLI 1.5.15
   brain transcripts written under T3 Code ACP profiles and
   `~/.gemini/antigravity-cli/` log each tool call's output as its own
@@ -5909,6 +5918,7 @@ schemas keep their existing ordering behavior.
   steps, such as quota errors, and names no call IDs, so with a database it
   supplies only the content of cleared steps, as described under the
   `antigravity` entry.
+
 - **Change detection (checked 2026-10-20):** SQLite's
   [WAL-index format](https://sqlite.org/walformat.html#the_wal_index_or_shm_file)
   describes `-shm` as a transient index rather than database content.
@@ -5917,6 +5927,7 @@ schemas keep their existing ordering behavior.
   Main-database and WAL changes still resolve to their conversation. These are
   import-routing rules; the closed producer format and its evidence
   classification are unchanged.
+
 - **Meta-harness ACP isolation (checked 2026-11-23):** Verified on Linux and
   macOS against T3 Code 0.1.11 launching `agy acp` (`cli-1.5.13`) with
   `--gemini-dir <stateDir>/providers/antigravity/<sha256(instanceId)>` and

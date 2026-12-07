@@ -2330,6 +2330,8 @@
   "system_boundary_peer_message": "Başqa sessiyadan mesaj",
   "system_boundary_title": "Sistem sərhədi: {subtype}",
   "system_boundary_show_content": "Məzmunu göstər",
+  "system_boundary_hide_content": "Məzmunu gizlət",
+  "system_boundary_peer_sender": "Göndərən: {sender}",
   "trash_loading": "Zibil qutusu yüklənir...",
   "trash_empty": "Zibil qutusu boşdur",
   "trash_empty_desc": "Silinmiş sessiyalar burada görünəcək.",

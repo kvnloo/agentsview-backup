@@ -2312,6 +2312,8 @@
   "system_boundary_peer_message": "別のセッションからのメッセージ",
   "system_boundary_title": "システム境界: {subtype}",
   "system_boundary_show_content": "コンテンツを表示",
+  "system_boundary_hide_content": "コンテンツを非表示",
+  "system_boundary_peer_sender": "送信元: {sender}",
   "trash_loading": "ゴミ箱を読み込み中...",
   "trash_empty": "ゴミ箱が空です",
   "trash_empty_desc": "削除されたセッションがここに表示されます。",

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 // @ts-ignore
 import SystemBoundaryCard from "./SystemBoundaryCard.svelte";
 
@@ -32,6 +32,38 @@ describe("SystemBoundaryCard", () => {
       },
     });
     expect(document.body.textContent).toMatch(/Message from another session/);
+    unmount(c);
+  });
+
+  it("shows only the request and sender of an Antigravity delegation", () => {
+    const c = mount(SystemBoundaryCard, {
+      target: document.body,
+      props: {
+        subtype: "peer_message",
+        content:
+          "[Message] timestamp=2026-12-02T20:40:34Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=Inspect the parser.",
+        timestamp: "2026-12-02T20:40:34Z",
+      },
+    });
+    expect(document.body.querySelector(".sender")?.textContent?.trim()).toBe("From parent");
+    expect(document.body.querySelector("pre")?.textContent).toBe("Inspect the parser.");
+    expect(document.body.textContent).not.toMatch(/MESSAGE_PRIORITY_HIGH|·/);
+    unmount(c);
+  });
+
+  it("names the toggle after the next action", () => {
+    const c = mount(SystemBoundaryCard, {
+      target: document.body,
+      props: { subtype: "stop_hook", content: "details", timestamp: "" },
+    });
+    const summary = document.body.querySelector("summary");
+    expect(summary?.textContent?.trim()).toBe("Show content");
+    // jsdom does not toggle <details> on click, so open it the way a browser does.
+    const details = document.body.querySelector("details")!;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    flushSync();
+    expect(summary?.textContent?.trim()).toBe("Hide content");
     unmount(c);
   });
 

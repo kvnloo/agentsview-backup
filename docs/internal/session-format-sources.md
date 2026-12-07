@@ -2075,7 +2075,7 @@ fixtures retain this field; missing identities remain source-local.
     the parent's own usage. Child request tokens use catalog estimates;
     agent-type costs are not prorated between children. Without parent-only
     shutdown metrics, owned requests and message output remain the additive
-    usage sources. Data version 209 reparses available Copilot sources in place
+    usage sources. Data version 210 reparses available Copilot sources in place
     and retains existing parent/source identities and source-missing history.
 
 - **Receipt schema:** Reverified 2026-10-31 against the published

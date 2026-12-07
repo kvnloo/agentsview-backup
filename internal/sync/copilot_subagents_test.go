@@ -32,7 +32,7 @@ func TestCopilotSubagentUpgradePreservesArchive(t *testing.T) {
 	require.NoError(t, err)
 	archive := dbtest.OpenTestDB(t)
 	const parentID = "copilot:subagents"
-	const previous = 208
+	const previous = 209
 	// The previous parser stored child messages in the parent, with this
 	// same source fingerprint. No source edit should be needed to split it.
 	require.NoError(t, archive.UpsertSessionWithMessages(t.Context(), db.Session{
@@ -286,7 +286,7 @@ func TestCopilotSubagentInterruptedUpgradeRecoversUnchangedSource(t *testing.T) 
 		parentID = "copilot:subagents"
 		childAID = "copilot:subagents:agent:child-a"
 		childBID = "copilot:subagents:agent:child-b"
-		previous = 208
+		previous = 209
 	)
 	require.NoError(t, archive.UpsertSessionWithMessages(t.Context(), db.Session{
 		ID: parentID, Agent: "copilot", Project: "unknown", Machine: "local",
@@ -336,7 +336,7 @@ func TestCopilotSubagentInterruptedUpgradeRecoversUnchangedSource(t *testing.T) 
 	assert.Equal(t, 2, failed.Synced)
 	assert.Equal(t, 1, failed.Failed)
 	assert.Less(t, archive.GetSessionDataVersion(t.Context(), parentID), db.CurrentDataVersion(),
-		"interrupted 209 upgrade must leave parent below current data version")
+		"interrupted 210 upgrade must leave parent below current data version")
 	childB, err := archive.GetSession(t.Context(), childBID)
 	require.NoError(t, err)
 	assert.Nil(t, childB)
@@ -1066,7 +1066,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 		return path
 	}
 
-	t.Run("trashed pre-209 root does not resurrect children until restored", func(t *testing.T) {
+	t.Run("trashed pre-210 root does not resurrect children until restored", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "trashed-conv"
@@ -1085,7 +1085,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 			FileSize:  new(int64(1)),
 			FileMtime: new(int64(1)),
 		}))
-		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 208))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 209))
 		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
 
 		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
@@ -1104,7 +1104,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 
 		child, err := archive.GetSessionFull(t.Context(), childID)
 		require.NoError(t, err)
-		assert.Nil(t, child, "trashed pre-209 Copilot root must not resurrect subagent children")
+		assert.Nil(t, child, "trashed pre-210 Copilot root must not resurrect subagent children")
 
 		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
 			From:     "2026-11-01",
@@ -1132,7 +1132,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 		assert.Nil(t, child.DeletedAt)
 	})
 
-	t.Run("permanently deleted pre-209 root keeps children excluded", func(t *testing.T) {
+	t.Run("permanently deleted pre-210 root keeps children excluded", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "deleted-conv"
@@ -1151,7 +1151,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 			FileSize:  new(int64(1)),
 			FileMtime: new(int64(1)),
 		}))
-		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 208))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 209))
 		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
 		require.NoError(t, archive.DeleteSession(t.Context(), parentID))
 
@@ -1169,7 +1169,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 
 		child, err := archive.GetSessionFull(t.Context(), childID)
 		require.NoError(t, err)
-		assert.Nil(t, child, "permanently deleted pre-209 Copilot root must not resurrect subagent children")
+		assert.Nil(t, child, "permanently deleted pre-210 Copilot root must not resurrect subagent children")
 
 		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
 			From:     "2026-11-01",

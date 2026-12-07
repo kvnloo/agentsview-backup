@@ -1238,14 +1238,23 @@ INSERT INTO assistant_usage_events VALUES
 		return eng
 	}
 
-	first := newEngine().SyncAll(t.Context(), nil)
+	engine := newEngine()
+	first := engine.SyncAll(t.Context(), nil)
 	require.Zero(t, first.Failed)
 	assert.Equal(t, 2, first.Synced)
 
-	second := newEngine().SyncAll(t.Context(), nil)
+	// Reusing the warm engine recomputes the fingerprint from cached KnownCallIDs
+	// instead of short-circuiting through cold restore, so any mismatch between
+	// Fingerprint and Parse fails the test.
+	second := engine.SyncAll(t.Context(), nil)
 	require.Zero(t, second.Failed)
 	assert.Zero(t, second.Synced, "transcript-resolved child must not cause fingerprint mismatch or reparse loop")
 	assert.Equal(t, 1, second.Skipped)
+
+	third := newEngine().SyncAll(t.Context(), nil)
+	require.Zero(t, third.Failed)
+	assert.Zero(t, third.Synced, "cold engine must also skip unchanged transcript-resolved session")
+	assert.Equal(t, 1, third.Skipped)
 }
 
 func TestCopilotSubagentManyUnresolvedSpawnsSurviveStoreDeletion(t *testing.T) {

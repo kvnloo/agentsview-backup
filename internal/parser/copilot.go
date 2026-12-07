@@ -39,25 +39,26 @@ var copilotUsageBasedPricingStartedAt = time.Date(
 // copilotSessionBuilder accumulates state while scanning a
 // Copilot JSONL session file line by line.
 type copilotSessionBuilder struct {
-	messages                 []ParsedMessage
-	usageEvents              []ParsedUsageEvent
-	usageRecords             []ParsedUsageEvent
-	shutdowns                []copilotShutdown
-	uncoveredShutdownUsage   []ParsedUsageEvent
-	receiptAfterReportedCost bool
-	firstMessage             string
-	startedAt                time.Time
-	endedAt                  time.Time
-	sessionID                string
-	project                  string
-	ordinal                  int
-	currentModel             string
-	shutdownCoveredMessages  int
-	subagentMessageIdx       map[int]bool
-	postReceiptShutdownStart int
-	postReceiptShutdownEnd   int
-	fallbackOutput           int
-	hasFallbackOutput        bool
+	messages                  []ParsedMessage
+	usageEvents               []ParsedUsageEvent
+	usageRecords              []ParsedUsageEvent
+	shutdowns                 []copilotShutdown
+	uncoveredShutdownUsage    []ParsedUsageEvent
+	uncoveredPostReceiptStart int
+	receiptAfterReportedCost  bool
+	firstMessage              string
+	startedAt                 time.Time
+	endedAt                   time.Time
+	sessionID                 string
+	project                   string
+	ordinal                   int
+	currentModel              string
+	shutdownCoveredMessages   int
+	subagentMessageIdx        map[int]bool
+	postReceiptShutdownStart  int
+	postReceiptShutdownEnd    int
+	fallbackOutput            int
+	hasFallbackOutput         bool
 }
 
 func newCopilotSessionBuilder() *copilotSessionBuilder {
@@ -385,11 +386,18 @@ func (b *copilotSessionBuilder) handleShutdown(
 		return events[i].Model < events[j].Model
 	})
 	// Sum shutdown tokens before the first usable receipt, as in receipt-free sessions.
-	// After any receipt appears in the conversation, shutdowns are cumulative snapshots.
+	// After any receipt appears in the conversation, shutdowns are cumulative snapshots:
+	// before this session's first usable receipt, replace only the overlapping
+	// post-receipt snapshot while preserving earlier additive shutdowns.
 	// See the Copilot CLI 1.0.105 schema evidence in docs/internal/session-format-sources.md.
 	isPostReceipt := conversationReceipts > 0
-	if receipts == 0 && !isPostReceipt {
-		b.uncoveredShutdownUsage = append(b.uncoveredShutdownUsage, events...)
+	if receipts == 0 && hasTokenEvents {
+		if !isPostReceipt {
+			b.uncoveredShutdownUsage = append(b.uncoveredShutdownUsage, events...)
+			b.uncoveredPostReceiptStart = len(b.uncoveredShutdownUsage)
+		} else {
+			b.uncoveredShutdownUsage = append(b.uncoveredShutdownUsage[:b.uncoveredPostReceiptStart], events...)
+		}
 	}
 
 	var preservedCost *ParsedUsageEvent

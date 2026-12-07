@@ -1329,3 +1329,75 @@ func TestCopilotSubagentMixedOwnershipPreservesUnidentifiedOutput(t *testing.T) 
 	assert.JSONEq(t, `{"output_tokens":50}`, string(child.Messages[0].TokenUsage))
 	assert.Equal(t, 50, child.Session.TotalOutputTokens)
 }
+
+func TestCopilotSubagentChildReceiptBeforeParentShutdownAndFirstParentReceipt(t *testing.T) {
+	t.Run("preserves parent shutdown tokens after child receipt and before first parent receipt", func(t *testing.T) {
+		path := writeCopilotJSONL(t,
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"child-then-parent"}}`,
+			`{"type":"user.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Start"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:02Z","data":{"content":"Delegated","toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","timestamp":"2026-11-01T10:00:03Z","agentId":"child-a","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"session.usage_record","timestamp":"2026-11-01T10:00:04Z","agentId":"child-a","data":{"usage":{"model":"claude-sonnet-4.6","inputTokens":300,"outputTokens":40}}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:05Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":1500,"cacheReadTokens":300,"cacheWriteTokens":200,"reasoningTokens":60,"outputTokens":50}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":40}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":1500,"cacheReadTokens":300,"cacheWriteTokens":200,"reasoningTokens":60,"outputTokens":50}}}}}}}`,
+			`{"type":"session.resume","timestamp":"2026-11-01T10:05:00Z"}`,
+			`{"type":"session.usage_record","timestamp":"2026-11-01T10:05:01Z","data":{"usage":{"model":"gpt-5.4","inputTokens":200,"outputTokens":15}}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:05:02Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":1700,"cacheReadTokens":300,"cacheWriteTokens":200,"reasoningTokens":60,"outputTokens":65}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":40}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":1700,"cacheReadTokens":300,"cacheWriteTokens":200,"reasoningTokens":60,"outputTokens":65}}}}}}}`,
+		)
+
+		results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+		require.NoError(t, err)
+		require.Len(t, results, 2)
+
+		parent := results[0]
+		child := results[1]
+		assert.Equal(t, "copilot:child-then-parent", parent.Session.ID)
+		assert.Equal(t, "copilot:child-then-parent:agent:child-a", child.Session.ID)
+
+		require.Len(t, parent.UsageEvents, 2)
+		assert.Equal(t, "usage-record", parent.UsageEvents[0].Source)
+		assert.Equal(t, 200, parent.UsageEvents[0].InputTokens)
+		assert.Equal(t, 15, parent.UsageEvents[0].OutputTokens)
+
+		assert.Equal(t, "shutdown", parent.UsageEvents[1].Source)
+		assert.Equal(t, 1000, parent.UsageEvents[1].InputTokens)
+		assert.Equal(t, 300, parent.UsageEvents[1].CacheReadInputTokens)
+		assert.Equal(t, 200, parent.UsageEvents[1].CacheCreationInputTokens)
+		assert.Equal(t, 60, parent.UsageEvents[1].ReasoningTokens)
+		assert.Equal(t, 50, parent.UsageEvents[1].OutputTokens)
+		assert.Equal(t, 65, parent.Session.TotalOutputTokens)
+
+		require.Len(t, child.UsageEvents, 1)
+		assert.Equal(t, 40, child.Session.TotalOutputTokens)
+	})
+
+	t.Run("retains only latest overlapping cumulative parent shutdown before first parent receipt", func(t *testing.T) {
+		path := writeCopilotJSONL(t,
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"cumul-parent"}}`,
+			`{"type":"user.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Start"}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:02Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":100,"outputTokens":10}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":100,"outputTokens":10}}}}}}}`,
+			`{"type":"subagent.started","timestamp":"2026-11-01T10:00:03Z","agentId":"child-a","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"session.usage_record","timestamp":"2026-11-01T10:00:04Z","agentId":"child-a","data":{"usage":{"model":"claude-sonnet-4.6","inputTokens":300,"outputTokens":40}}}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:00:05Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":500,"outputTokens":25}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":40}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":500,"outputTokens":25}}}}}}}`,
+			`{"type":"session.resume","timestamp":"2026-11-01T10:02:00Z"}`,
+			`{"type":"session.shutdown","timestamp":"2026-11-01T10:02:05Z","data":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":900,"outputTokens":45}},"claude-sonnet-4.6":{"usage":{"inputTokens":300,"outputTokens":40}}},"agentMetrics":{"main":{"modelMetrics":{"gpt-5.4":{"usage":{"inputTokens":900,"outputTokens":45}}}}}}}`,
+			`{"type":"session.resume","timestamp":"2026-11-01T10:05:00Z"}`,
+			`{"type":"session.usage_record","timestamp":"2026-11-01T10:05:01Z","data":{"usage":{"model":"gpt-5.4","inputTokens":200,"outputTokens":15}}}`,
+		)
+
+		results, err := newCopilotTestProvider(t).parseSessionsWithStore(t.Context(), path, "local", "")
+		require.NoError(t, err)
+		require.Len(t, results, 2)
+
+		parent := results[0]
+		require.Len(t, parent.UsageEvents, 3, "expected parent receipt + pre-receipt additive shutdown + latest post-receipt cumulative shutdown")
+		assert.Equal(t, "usage-record", parent.UsageEvents[0].Source)
+		assert.Equal(t, 15, parent.UsageEvents[0].OutputTokens)
+		assert.Equal(t, "shutdown", parent.UsageEvents[1].Source)
+		assert.Equal(t, 100, parent.UsageEvents[1].InputTokens)
+		assert.Equal(t, 10, parent.UsageEvents[1].OutputTokens)
+		assert.Equal(t, "shutdown", parent.UsageEvents[2].Source)
+		assert.Equal(t, 900, parent.UsageEvents[2].InputTokens)
+		assert.Equal(t, 45, parent.UsageEvents[2].OutputTokens)
+		assert.Equal(t, 70, parent.Session.TotalOutputTokens)
+	})
+}

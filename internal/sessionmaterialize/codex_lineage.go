@@ -168,7 +168,7 @@ func codexLineage(ctx context.Context, thread string, names, ancestors []string,
 		if invalidRequested {
 			return nil, errors.New("invalid Codex rollout date")
 		}
-		return nil, errors.New("native Codex transcript is unavailable")
+		return nil, errSourceUnavailable
 	}
 	seen := make(map[string]bool)
 	var pages []codexPage
@@ -229,7 +229,7 @@ func codexChoose(ctx context.Context, rollout string, pages []codexPage, roots, 
 		return codexChoice{}, fmt.Errorf("ambiguous Codex rollout %s", rollout)
 	}
 	if selected.name == "" {
-		return codexChoice{}, fmt.Errorf("missing Codex ancestor %s", rollout)
+		return codexChoice{}, fmt.Errorf("missing Codex ancestor %s: %w", rollout, errSourceUnavailable)
 	}
 	if selected.invalidDate {
 		return codexChoice{}, errors.New("invalid Codex rollout date")

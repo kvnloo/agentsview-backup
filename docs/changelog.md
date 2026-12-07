@@ -46,6 +46,11 @@ The latest release is
   original rollout files, including its earlier history pages, from configured
   local, mirror, S3, or snapshot sources and prints a `codex resume` command.
   See [CLI Reference](/docs/commands/#agentsview-session).
+- `agentsview session materialize` also recovers a Claude or Codex session
+  whose original transcript survives only in the local retained archive or a
+  configured directory attachment, installing its exact bytes and native
+  companions without replacing existing files. See
+  [CLI Reference](/docs/commands/#agentsview-session).
 - A new installation's empty Sessions page lists the coding agents whose
   session folders exist on this computer, or says none were found, with
   **Choose folders** and **Sync now**. It also offers a prompt to copy into a

@@ -32,30 +32,54 @@ func materializeCodex(ctx context.Context, cfg config.Config, database *db.DB, s
 	if !ok || !capture.ValidUUID(thread) {
 		return Result{}, errors.New("invalid native Codex session identity")
 	}
+	var owners []db.ArchiveSessionProvenance
+	var err error
 	if database != nil {
-		owners, err := database.ArchiveSessionOwners(ctx, session.ID)
+		owners, err = database.ArchiveSessionOwners(ctx, session.ID)
 		if err != nil {
 			return Result{}, err
 		}
-		if len(owners) > 0 {
+	}
+	retained := useRetained(cfg, session, owners)
+	var configuredErr error
+archiveSource:
+	if retained || len(owners) > 0 {
+		var pages []codexPage
+		use := func(root string, names, ancestors []string, read func(context.Context, string, int64) ([]byte, error), resolve archivesource.CodexAncestry) error {
+			archived := make(map[string]bool)
+			for _, name := range names {
+				archived[name] = codexArchived(root, name)
+			}
+			var err error
+			pages, err = codexLineage(ctx, thread, names, ancestors, archived, read, resolve)
+			return err
+		}
+		var source string
+		stored, _ := storedSource(session, "")
+		if retained {
+			_, _, source, err = archivesource.Retained(ctx, cfg, database, session.ID, session.Machine, raw, "codex", stored, owners, maxSourceBytes, use)
+		} else if len(owners) > 0 {
 			if owners[0].NativeSessionID != raw || owners[0].Source.DeviceID != session.Machine {
 				return Result{}, errors.New("archive session identity differs")
 			}
-			var pages []codexPage
-			snapshot, err := archivesource.ReadCodexSnapshot(ctx, cfg.ArchiveSources, owners, maxSourceBytes, func(root string, names, ancestors []string, read func(context.Context, string, int64) ([]byte, error), resolve archivesource.CodexAncestry) error {
-				var err error
-				archived := make(map[string]bool)
-				for _, name := range names {
-					archived[name] = codexArchived(root, name)
+			var snapshot string
+			snapshot, err = archivesource.ReadCodexSnapshot(ctx, cfg.ArchiveSources, owners, maxSourceBytes, use)
+			source = "snapshot:" + snapshot
+			if errors.Is(err, archivesource.ErrSnapshotUnavailable) && hasDirectoryOwner(owners) {
+				snapshotErr := err
+				_, _, source, err = archivesource.Retained(ctx, cfg, database, session.ID, session.Machine, raw, "codex", stored, owners, maxSourceBytes, use)
+				if err != nil {
+					err = errors.Join(snapshotErr, err)
 				}
-				pages, err = codexLineage(ctx, thread, names, ancestors, archived, read, resolve)
-				return err
-			})
-			if err != nil {
-				return Result{}, fmt.Errorf("reading native Codex transcript: %w", err)
 			}
-			return installCodex(ctx, cwd, "snapshot:"+snapshot, session.ID, thread, pages)
 		}
+		if err != nil {
+			if configuredErr != nil {
+				err = errors.Join(configuredErr, err)
+			}
+			return Result{}, fmt.Errorf("reading native Codex transcript: %w", err)
+		}
+		return installCodex(ctx, cwd, source, session.ID, thread, pages)
 	}
 	source, err := storedSource(session, host)
 	if err != nil {
@@ -165,26 +189,54 @@ func materializeCodex(ctx context.Context, cfg config.Config, database *db.DB, s
 				return Result{}, err
 			}
 		} else {
-			if source == "" {
-				return Result{}, errors.New("native Codex resume requires an original transcript")
-			}
-			anchor, err = pathutil.ResolveAbsolute(source)
-			if err != nil {
-				return Result{}, err
-			}
 			candidates := ownedLocalRoots(cfg, session, parser.AgentCodex)
 			var anchorRel string
-			for _, candidate := range candidates {
-				resolved, err := pathutil.ResolveAbsolute(candidate)
+			if source != "" {
+				anchor, err = pathutil.ResolveAbsolute(source)
 				if err != nil {
 					return Result{}, err
 				}
-				rel, err := filepath.Rel(resolved, anchor)
-				if err == nil && filepath.IsLocal(rel) && (root == "" || len(candidate) < len(root)) {
-					root, anchorRel = candidate, rel
+				for _, candidate := range candidates {
+					resolved, err := pathutil.ResolveAbsolute(candidate)
+					if err != nil {
+						return Result{}, err
+					}
+					rel, err := filepath.Rel(resolved, anchor)
+					if err == nil && filepath.IsLocal(rel) && (root == "" || len(candidate) < len(root)) {
+						root, anchorRel = candidate, rel
+					}
 				}
 			}
 			if root == "" {
+				// A recorded path inside a configured root that resolves outside it
+				// is an escape, not an unavailable configured source.
+				if original, absErr := filepath.Abs(source); absErr == nil && source != "" {
+					for _, candidate := range candidates {
+						configured, err := filepath.Abs(candidate)
+						if err != nil {
+							return Result{}, err
+						}
+						rel, err := filepath.Rel(configured, original)
+						if err == nil && filepath.IsLocal(rel) {
+							if _, err := os.Lstat(original); err == nil && !within(configured, original) {
+								return Result{}, errors.New("native Codex source outside configured root")
+							} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+								return Result{}, err
+							}
+						}
+					}
+				}
+				found, lookupErr := archivesource.HasRetainedSession(ctx, cfg, database, session, "codex", raw)
+				if lookupErr != nil {
+					return Result{}, lookupErr
+				}
+				if found {
+					retained = true
+					goto archiveSource
+				}
+				if source == "" {
+					return Result{}, fmt.Errorf("native Codex resume requires an original transcript: %w", errSourceUnavailable)
+				}
 				return Result{}, errors.New("native Codex source outside configured roots")
 			}
 			// Look the transcript up under the root as configured, as discovery
@@ -270,6 +322,17 @@ func materializeCodex(ctx context.Context, cfg config.Config, database *db.DB, s
 	if closeSource != nil {
 		err = errors.Join(err, closeSource())
 		closeSource = nil
+	}
+	if errors.Is(err, errSourceUnavailable) && host == "" {
+		found, lookupErr := archivesource.HasRetainedSession(ctx, cfg, database, session, "codex", raw)
+		if lookupErr != nil {
+			return Result{}, lookupErr
+		}
+		if found {
+			configuredErr = err
+			retained = true
+			goto archiveSource
+		}
 	}
 	if err != nil {
 		return Result{}, fmt.Errorf("reading native Codex transcript: %w", err)

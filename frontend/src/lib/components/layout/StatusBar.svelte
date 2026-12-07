@@ -13,8 +13,10 @@
   import { ui } from "../../stores/ui.svelte.js";
   import { router } from "../../stores/router.svelte.js";
   import { codexCloudStatus } from "../../stores/codexCloud.svelte.js";
+  import { rawSyncStatus } from "../../stores/rawSync.svelte.js";
   import { SERVER_URL_CHANGE_EVENT } from "../../api/runtime.js";
   import { codexCloudStatusLine } from "../../utils/codexCloudStatus.js";
+  import { rawSyncStatusLine } from "../../utils/rawSyncStatus.js";
   import { ActivityIcon } from "../../icons.js";
   import {
     formatCount,
@@ -24,6 +26,7 @@
 
   const RELATIVE_TIME_REFRESH_MS = 10_000;
   const CODEX_CLOUD_STATUS_REFRESH_MS = 10_000;
+  const RAW_SYNC_STATUS_REFRESH_MS = 10_000;
   const isMac = navigator.platform.toUpperCase().includes("MAC");
   const mod = isMac ? "⌘" : "Ctrl";
   let relativeTimeTick = $state(0);
@@ -76,6 +79,7 @@
   );
 
   let codexCloudLine = $derived(codexCloudStatusLine(codexCloudStatus.rows));
+  let rawSyncLine = $derived(rawSyncStatusLine(rawSyncStatus.status));
 
   // Read-only and archive-only backends cannot rebuild the archive.
   let canRebuildArchive = $derived(!sync.syncing && !sync.readOnly && !sync.archiveOnly);
@@ -147,18 +151,29 @@
     const loadCodexCloudStatus = () => {
       if (!document.hidden) void codexCloudStatus.load();
     };
+    const loadRawSyncStatus = () => {
+      if (!document.hidden) void rawSyncStatus.load();
+    };
     loadCodexCloudStatus();
+    loadRawSyncStatus();
     const codexCloudInterval = window.setInterval(
       loadCodexCloudStatus,
       CODEX_CLOUD_STATUS_REFRESH_MS,
     );
+    const rawSyncInterval = window.setInterval(
+      loadRawSyncStatus,
+      RAW_SYNC_STATUS_REFRESH_MS,
+    );
     // Some server switches skip the page reload; load at once so the
     // previous server's rows do not linger until the next poll.
     window.addEventListener(SERVER_URL_CHANGE_EVENT, loadCodexCloudStatus);
+    window.addEventListener(SERVER_URL_CHANGE_EVENT, loadRawSyncStatus);
     return () => {
       window.clearInterval(interval);
       window.clearInterval(codexCloudInterval);
+      window.clearInterval(rawSyncInterval);
       window.removeEventListener(SERVER_URL_CHANGE_EVENT, loadCodexCloudStatus);
+      window.removeEventListener(SERVER_URL_CHANGE_EVENT, loadRawSyncStatus);
     };
   });
 </script>
@@ -239,6 +254,21 @@
           class:codex-cloud-status--warn={codexCloudLine.warn}
         >
           {codexCloudLine.summary}
+        </span>
+      </Tooltip>
+      <span class="sep">&middot;</span>
+    {/if}
+    {#if rawSyncLine}
+      {@const detail = rawSyncLine.detail}
+      <Tooltip focusable align="end" class="tooltip">
+        {#snippet content()}
+          <span class="raw-sync-detail">{detail}</span>
+        {/snippet}
+        <span
+          class="raw-sync-status"
+          class:raw-sync-status--warn={rawSyncLine.warn}
+        >
+          {rawSyncLine.summary}
         </span>
       </Tooltip>
       <span class="sep">&middot;</span>
@@ -473,20 +503,23 @@
     color: color-mix(in srgb, var(--accent-green) 65%, var(--text-primary));
   }
 
-  .codex-cloud-status {
+  .codex-cloud-status,
+  .raw-sync-status {
     font-size: 10px;
     white-space: nowrap;
     cursor: default;
   }
 
-  .codex-cloud-status--warn {
+  .codex-cloud-status--warn,
+  .raw-sync-status--warn {
     color: var(--accent-red);
     font-weight: 500;
   }
 
   /* The detail is one line per fact; long home paths break anywhere to
    * stay inside the bubble. */
-  .codex-cloud-detail {
+  .codex-cloud-detail,
+  .raw-sync-detail {
     white-space: pre-line;
     overflow-wrap: anywhere;
   }

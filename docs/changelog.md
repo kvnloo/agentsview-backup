@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-05
+last_edited: 2026-12-06
 title: Changelog
 description: Release history for AgentsView
 ---
@@ -11,6 +11,16 @@ The latest release is
 
 **New features**
 
+- The writable `agentsview` daemon can now run hosted raw capture and upload
+  when `[raw_sync] upload = true`, `server`, `device_id`, and a `0600`
+  `credential_file` are configured in `config.toml`, removing the need for a
+  separate background job or credentials in service files. When local sync is
+  also active, raw capture shares the daemon's single file watcher. Uploader
+  health (last capture, last accepted upload, outbox use, last error reason,
+  and a 6-hour stall warning) appears in `agentsview daemon status`,
+  `agentsview serve status`, and the web UI status bar, and upload retry logs
+  now include the HTTP status or safe error code. See
+  [Laptop raw watch daemon](/docs/hosted-raw-sync/#laptop-raw-watch-daemon).
 - Hermes sessions can now reach hosted archives through native raw sync. Set
   `hermes_sessions_dirs` to existing homes or profiles roots, then run
   `agentsview source raw backfill --provider hermes` and

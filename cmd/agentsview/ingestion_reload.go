@@ -57,6 +57,11 @@ type daemonIngestion struct {
 	// scheduled runs the periodic reconciliation pass. A pause that skipped
 	// one runs it when the pause ends.
 	scheduled func(context.Context)
+	// onObservedBatch mirrors watcher events to daemon raw capture so dual
+	// mode shares one OS watcher without pausing raw upload on archive idle.
+	onObservedBatch func(agentsync.WatchBatch)
+	// onProviderReload notifies daemon raw capture when provider settings change.
+	onProviderReload func(config.Config)
 
 	// applyMu serializes applications of saved settings.
 	applyMu sync.Mutex
@@ -157,6 +162,19 @@ func newDaemonIngestionDeferred(
 	}
 	d.cfg.Store(&cfg)
 	return d
+}
+
+// SetRawSyncObserver attaches daemon raw capture to this ingestion's single
+// file watcher and provider-reload notifications. Must be called before
+// StartWatchers.
+func (d *daemonIngestion) SetRawSyncObserver(
+	onBatch func(agentsync.WatchBatch),
+	onReload func(config.Config),
+) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onObservedBatch = onBatch
+	d.onProviderReload = onReload
 }
 
 // StartWatchers registers filesystem watchers and unwatched-root polling in the
@@ -805,6 +823,14 @@ func (d *daemonIngestion) applySaved() {
 
 	log.Printf("applied session provider settings: disabled=%v",
 		next.DisabledAgents)
+	if sourcesChanged {
+		d.mu.Lock()
+		onReload := d.onProviderReload
+		d.mu.Unlock()
+		if onReload != nil {
+			onReload(next)
+		}
+	}
 }
 
 // addedSourceRoots lists the roots of enabled providers that next scans and
@@ -845,6 +871,9 @@ func (d *daemonIngestion) installWatchersLocked(watchers *ingestionWatchers, liv
 }
 
 func (d *daemonIngestion) startWatchers(cfg config.Config) *ingestionWatchers {
+	d.mu.Lock()
+	onObserved := d.onObservedBatch
+	d.mu.Unlock()
 	poller := newUnwatchedPollCoordinator(d.ctx, d.engine, d.idleTracker, d.collectionGap)
 	watcher := startFileWatcher(
 		cfg, cfg.BackgroundSyncFloor(), d.engine, d.syncWatchBatch,
@@ -853,7 +882,8 @@ func (d *daemonIngestion) startWatchers(cfg config.Config) *ingestionWatchers {
 			// A client that is watching gets sync_interval from the settings
 			// this generation was built with. A sync_interval of zero means
 			// no minimum, which a positive pace of 1 ms stands in for.
-			LiveInterval: max(cfg.SyncInterval, time.Millisecond),
+			LiveInterval:    max(cfg.SyncInterval, time.Millisecond),
+			OnObservedBatch: onObserved,
 			OnCoverageDegraded: func(degradedRoots []string) error {
 				scopes := make([]pollingScope, 0, len(degradedRoots))
 				for _, r := range degradedRoots {

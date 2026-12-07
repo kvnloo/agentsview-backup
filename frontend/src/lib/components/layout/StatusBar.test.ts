@@ -7,18 +7,30 @@ import { sync } from "../../stores/sync.svelte.js";
 import { formatTimestamp } from "../../utils/format.js";
 import { ApiError, setServerUrl } from "../../api/runtime.js";
 
-const { getCodexCloudStatus } = vi.hoisted(() => ({
+const { getCodexCloudStatus, getDaemonRawSync } = vi.hoisted(() => ({
   getCodexCloudStatus: vi.fn(),
+  getDaemonRawSync: vi.fn(),
 }));
 
 vi.mock("../../api/generated/index", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/generated/index")>()),
   CodexCloudService: { getApiV1CodexCloudStatus: getCodexCloudStatus },
+  DaemonService: { getApiV1DaemonRawSync: getDaemonRawSync },
 }));
 
 describe("StatusBar", () => {
   beforeEach(() => {
     getCodexCloudStatus.mockReset().mockResolvedValue([]);
+    getDaemonRawSync.mockReset().mockResolvedValue({
+      enabled: false,
+      state: "disabled",
+      pending_generations: 0,
+      pending_objects: 0,
+      pending_object_bytes: 0,
+      outbox: { used_bytes: 0, reserved_bytes: 0, limit_bytes: 0 },
+      permanent_failures: 0,
+      stalled: false,
+    });
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-08T05:00:00Z"));
     sync.remoteHosts = [];
@@ -447,6 +459,64 @@ describe("StatusBar", () => {
 
       expect(getCodexCloudStatus.mock.calls.length).toBe(calls);
       expect(document.querySelector(".codex-cloud-status")).toBeNull();
+      void unmount(component);
+    });
+  });
+
+  describe("raw-sync status", () => {
+    async function mountStatus(): Promise<ReturnType<typeof mount>> {
+      const component = mount(StatusBar, { target: document.body });
+      await vi.advanceTimersByTimeAsync(0);
+      await tick();
+      return component;
+    }
+
+    async function focusTooltip(line: Element | null): Promise<string | undefined> {
+      const trigger = line?.closest<HTMLElement>(".kit-tooltip-trigger");
+      expect(trigger?.tabIndex).toBe(0);
+      trigger!.focus();
+      await tick();
+      return document.querySelector('[role="tooltip"]')?.textContent?.trim();
+    }
+
+    it("hides the raw-sync indicator when upload is disabled", async () => {
+      const component = await mountStatus();
+      expect(document.querySelector(".raw-sync-status")).toBeNull();
+      void unmount(component);
+    });
+
+    it("shows stalled warning, timestamps, outbox use, and last error", async () => {
+      getDaemonRawSync.mockResolvedValue({
+        enabled: true,
+        state: "stalled",
+        device_id: "laptop-1",
+        last_capture_at: "2026-04-08T04:50:00Z",
+        last_accepted_at: "2026-04-07T12:00:00Z",
+        pending_generations: 14,
+        pending_objects: 20,
+        pending_object_bytes: 512 * 1024 * 1024,
+        outbox: {
+          used_bytes: 512 * 1024 * 1024,
+          reserved_bytes: 0,
+          limit_bytes: 1024 * 1024 * 1024,
+        },
+        permanent_failures: 0,
+        last_error: "HTTP 503 (internal_error)",
+        stalled: true,
+        stalled_hours: 16,
+      });
+
+      const component = await mountStatus();
+      const line = document.querySelector(".raw-sync-status");
+      expect(line?.textContent?.trim()).toBe("Raw sync: stalled (16h)");
+      expect(line?.classList.contains("raw-sync-status--warn")).toBe(true);
+
+      const detail = await focusTooltip(line);
+      expect(detail).toContain("No successful upload in 16 hours");
+      expect(detail).toContain(`Last capture: ${formatTimestamp("2026-04-08T04:50:00Z")}`);
+      expect(detail).toContain(`Last accepted upload: ${formatTimestamp("2026-04-07T12:00:00Z")}`);
+      expect(detail).toContain("Outbox: 512 MB / 1 GB (14 pending)");
+      expect(detail).toContain("Last error: HTTP 503 (internal_error)");
       void unmount(component);
     });
   });

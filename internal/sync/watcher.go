@@ -140,6 +140,12 @@ type WatcherOptions struct {
 	// whose minimum interval is long because nobody is waiting sets it, so the
 	// pace a client gets comes from this watcher's settings.
 	LiveInterval time.Duration
+	// OnObservedBatch, when set, receives a copy of every filesystem change
+	// batch observed by the watcher's backend — even while primary dispatch is
+	// paused — so a secondary consumer (such as daemon-managed raw capture) can
+	// share the watcher without creating a second OS watcher. Callbacks run on
+	// the watcher's event loop and must not block.
+	OnObservedBatch func(WatchBatch)
 }
 
 // WatchRetryError carries the authoritative reconciliation scope selected by a
@@ -559,6 +565,7 @@ func (p *pendingWatchBatch) takeLifecycleTokens() []backendLifecycleToken {
 type watchEventSink struct {
 	mu      sync.Mutex
 	pending *pendingWatchBatch
+	mirror  *pendingWatchBatch
 	// retry holds failed work apart from pending so fresh events neither wait
 	// for nor reset the failed work's backoff.
 	retry     *pendingWatchBatch
@@ -672,6 +679,9 @@ func (s *watchEventSink) Add(event backendEvent) {
 	s.mu.Lock()
 	s.absorbHandoff()
 	s.pending.AddBackendEvent(event)
+	if s.mirror != nil {
+		s.mirror.AddBackendEvent(event)
+	}
 	s.mu.Unlock()
 }
 
@@ -679,6 +689,9 @@ func (s *watchEventSink) AddCreatedSubtreePath(path, root string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.absorbHandoff()
+	if s.mirror != nil {
+		s.mirror.AddCreatedSubtreePath(path, root)
+	}
 	return s.pending.AddCreatedSubtreePath(path, root)
 }
 
@@ -939,7 +952,27 @@ func (s *watchEventSink) absorbHandoff() bool {
 		return false
 	}
 	s.pending.merge(batch)
+	if s.mirror != nil {
+		s.mirror.merge(batch)
+		clear(s.mirror.lifecycle)
+	}
 	return true
+}
+
+// TakeMirror drains events observed since the last call for secondary
+// consumers without disturbing pending or retry batches or backend lifecycle
+// tokens.
+func (s *watchEventSink) TakeMirror(
+	agentsForRoot func(string) []string,
+) (WatchBatch, bool) {
+	if s.mirror == nil {
+		return WatchBatch{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.absorbHandoff()
+	clear(s.mirror.lifecycle)
+	return s.mirror.TakeWithRootAgents(agentsForRoot)
 }
 
 func (s *watchEventSink) signal() {
@@ -960,6 +993,7 @@ func (s *watchEventSink) immediatePending() bool {
 // batching and a dispatch floor.
 type Watcher struct {
 	onChange           WatchCallback
+	onObservedBatch    func(WatchBatch)
 	livePathHandoffs   bool
 	onCoverageDegraded func([]string) error
 	onPollingRequired  func(PollingObligation) error
@@ -1105,15 +1139,20 @@ func newWatcherWithBackendOptions(
 	}
 
 	callbackCtx, callbackCancel := context.WithCancel(context.Background())
+	eventSink := newWatchEventSink(maxEntries, maxPathBytes)
+	if options.OnObservedBatch != nil {
+		eventSink.mirror = newPendingWatchBatch(maxEntries, maxPathBytes)
+	}
 	w := &Watcher{
 		onChange:           onChange,
+		onObservedBatch:    options.OnObservedBatch,
 		livePathHandoffs:   options.LivePathHandoffs,
 		onCoverageDegraded: options.OnCoverageDegraded,
 		onPollingRequired:  options.OnPollingRequired,
 		callbackCtx:        callbackCtx,
 		callbackCancel:     callbackCancel,
 		backend:            backend,
-		eventSink:          newWatchEventSink(maxEntries, maxPathBytes),
+		eventSink:          eventSink,
 		batchDelay:         batchDelay,
 		minInterval:        minInterval,
 		intervalOverride:   options.MinIntervalOverride,
@@ -1723,6 +1762,7 @@ func (w *Watcher) loop() {
 					break drainReady
 				}
 			}
+			w.notifyObservedBatch()
 			take := w.eventSink.TakePending
 			flushRetry = request.includeRetry && !w.eventSink.RetryEmpty()
 			if flushRetry {
@@ -1763,9 +1803,11 @@ func (w *Watcher) loop() {
 				stopTimer()
 			}
 			w.accumulateBackendEvent(event)
+			w.notifyObservedBatch()
 			schedule()
 
 		case <-w.eventSink.wake:
+			w.notifyObservedBatch()
 			immediatePending = immediatePending || w.eventSink.immediatePending()
 			if w.eventSink.PendingEmpty() {
 				continue
@@ -1941,6 +1983,15 @@ func (w *Watcher) loop() {
 			}
 			schedule()
 		}
+	}
+}
+
+func (w *Watcher) notifyObservedBatch() {
+	if w.onObservedBatch == nil {
+		return
+	}
+	if batch, ok := w.eventSink.TakeMirror(w.agentsForRoot); ok {
+		w.onObservedBatch(batch)
 	}
 }
 

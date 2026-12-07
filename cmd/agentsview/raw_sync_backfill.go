@@ -53,18 +53,29 @@ func newRawSyncBackfillCommand() *cobra.Command {
 		Use:   "backfill",
 		Short: "Upload a finite snapshot of configured raw session sources",
 		Long: "Upload a finite snapshot of configured raw session sources.\n\n" +
-			"The device credential is read only from AGENTSVIEW_RAW_SYNC_CREDENTIAL; " +
-			"it cannot be passed as an argument.",
+			"The device credential is read from AGENTSVIEW_RAW_SYNC_CREDENTIAL or " +
+			"[raw_sync] credential_file; it cannot be passed as an argument.",
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.Format = outputFormat(cmd)
-			cfg.Server = firstNonempty(cfg.Server, os.Getenv("AGENTSVIEW_RAW_SYNC_URL"))
-			cfg.DeviceID = firstNonempty(
-				cfg.DeviceID, os.Getenv("AGENTSVIEW_RAW_SYNC_DEVICE_ID"),
+			appCfg, err := config.LoadReadOnlyFor(config.ScopeLocal)
+			if errors.Is(err, config.ErrRawSyncHostedEnv) || errors.Is(err, config.ErrRawSyncConfig) {
+				return fmt.Errorf("raw-sync backfill: %w", err)
+			}
+			if err != nil {
+				return errors.New("raw-sync backfill: configuration could not be loaded")
+			}
+			conn, err := resolveRawSyncConnection(
+				appCfg, cfg.Server, cfg.DeviceID, cfg.AllowInsecureHTTP,
 			)
-			credential := os.Getenv("AGENTSVIEW_RAW_SYNC_CREDENTIAL")
-			normalized, err := normalizeRawSyncBackfillConfig(cfg, credential)
+			if err != nil {
+				return fmt.Errorf("raw-sync backfill: %w", err)
+			}
+			cfg.Server = conn.Server
+			cfg.DeviceID = conn.DeviceID
+			cfg.AllowInsecureHTTP = conn.AllowInsecureHTTP
+			normalized, err := normalizeRawSyncBackfillConfig(cfg, conn.Credential)
 			if err != nil {
 				return fmt.Errorf("raw-sync backfill: %w", err)
 			}
@@ -73,7 +84,7 @@ func newRawSyncBackfillCommand() *cobra.Command {
 			)
 			defer stop()
 			return runRawSyncBackfill(
-				ctx, cmd.OutOrStdout(), normalized, credential,
+				ctx, cmd.OutOrStdout(), normalized, conn.Credential,
 			)
 		},
 	}
@@ -241,6 +252,9 @@ func runRawSyncBackfill(
 	}
 	store, err := rawcheckpoint.Open(ctx, rawSyncCheckpointPath(appCfg.DataDir))
 	if err != nil {
+		if errors.Is(err, rawcheckpoint.ErrStoreLocked) {
+			return fmt.Errorf("raw-sync backfill: %w", rawSyncStoreLockedError())
+		}
 		return errors.New("raw-sync backfill: checkpoint could not be opened")
 	}
 	defer store.Close()

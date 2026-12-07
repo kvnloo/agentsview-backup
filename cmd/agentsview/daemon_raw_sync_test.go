@@ -286,9 +286,11 @@ func TestDaemonRawSyncCredentialFileErrorNeverLeaksPathAndReloadWakesBackoff(t *
 		assert.NotContains(t, snap.LastError, "avdc_secret_value")
 		assert.Zero(t, opened.Load())
 
-		// Fixing permissions and reloading wakes backoff immediately (without
-		// waiting for the 1-hour backoff timer).
-		require.NoError(t, os.Chmod(badCred, 0o600))
+		// Recreating the file with owner-only permissions (including Windows
+		// NTFS ACLs via CreatePrivateFile) and reloading wakes backoff
+		// immediately without waiting for the 1-hour backoff timer.
+		require.NoError(t, os.Remove(badCred))
+		writePrivateRawSyncCredential(t, filepath.Dir(badCred), "avdc_secret_value")
 		runner.Reload(cfg)
 		synctest.Wait()
 

@@ -1982,6 +1982,7 @@ func parseAntigravityCLITrajectory(
 			msgs = append(msgs, ParsedMessage{
 				Role:          RoleUser,
 				IsSystem:      true,
+				SourceSubtype: antigravitySystemSubtype(step.SystemMessage.Message),
 				Content:       step.SystemMessage.Message,
 				ContentLength: len(step.SystemMessage.Message),
 				Timestamp:     stepTime,

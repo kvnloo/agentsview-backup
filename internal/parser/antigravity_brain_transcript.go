@@ -353,6 +353,12 @@ func renderAntigravityBrainTranscriptSteps(
 			continue
 		}
 		role, isSystem := roleForAntigravityBrainSource(entry.source)
+		subtype := entry.status
+		if isSystem && entry.stepType == "SYSTEM_MESSAGE" {
+			if peer := antigravitySystemSubtype(entry.content); peer != "" {
+				subtype = peer
+			}
+		}
 		content := entry.content
 		var dialogue *string
 		if !isSystem {
@@ -403,7 +409,7 @@ func renderAntigravityBrainTranscriptSteps(
 				HasToolUse:    len(toolCalls) > 0,
 				Timestamp:     entry.createdAt,
 				SourceType:    entry.stepType,
-				SourceSubtype: entry.status,
+				SourceSubtype: subtype,
 			},
 		})
 	}
@@ -532,6 +538,9 @@ func fillAntigravityDBStepsFromBrain(
 		case !step.decoded && entry.source == "SYSTEM" && entry.content != "":
 			msg.Role = RoleUser
 			msg.IsSystem = true
+			if entry.stepType == "SYSTEM_MESSAGE" {
+				msg.SourceSubtype = antigravitySystemSubtype(entry.content)
+			}
 			msg.Content = entry.content
 			msg.ContentLength = len(entry.content)
 			msg.Timestamp = step.createdAt

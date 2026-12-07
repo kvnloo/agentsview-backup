@@ -763,7 +763,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 209
+	dataVersion                         = 210
 )
 
 const archiveOnlyVersionBase = 1 << 20

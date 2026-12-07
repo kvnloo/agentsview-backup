@@ -1444,11 +1444,12 @@ func decodeAntigravityParsedStep(
 			}},
 		}, true
 	}
-	var text string
+	var text, subtype string
 	if errMsg, ok := agProtoFind(fields, agStepErrorMessageField); ok {
 		text = antigravityErrorMessageText(errMsg)
 	} else if system, ok := agProtoFind(fields, agStepSystemMessageField); ok {
 		text = agProtoNestedString(system, agSystemMessageTextField)
+		subtype = antigravitySystemSubtype(text)
 	} else if checkpoint, ok := agProtoFind(fields, agStepCheckpointField); ok {
 		text = antigravityCheckpointText(checkpoint)
 	}
@@ -1459,10 +1460,18 @@ func decodeAntigravityParsedStep(
 	return ParsedMessage{
 		Role:          RoleUser,
 		IsSystem:      true,
+		SourceSubtype: subtype,
 		Content:       text,
 		ContentLength: len(text),
 		Timestamp:     step.timestamp,
 	}, true
+}
+
+func antigravitySystemSubtype(text string) string {
+	if strings.HasPrefix(strings.TrimSpace(text), "[Message] ") && strings.Contains(text, " sender=") && strings.Contains(text, " content=") {
+		return "peer_message"
+	}
+	return ""
 }
 
 // decodeAntigravityPlannerResponse renders a model turn. A turn that only

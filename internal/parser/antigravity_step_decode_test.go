@@ -105,6 +105,18 @@ func TestDecodeAntigravityStepBodies(t *testing.T) {
 			want:    ParsedMessage{Role: RoleUser, IsSystem: true, Content: "task finished�"},
 		},
 		{
+			name:    "delegation is a visible peer message",
+			kind:    101,
+			payload: agTestSystemStep(1779000000, "[Message] timestamp=2026-12-02T20:40:34Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=Inspect the code"),
+			want:    ParsedMessage{Role: RoleUser, IsSystem: true, SourceSubtype: "peer_message", Content: "[Message] timestamp=2026-12-02T20:40:34Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=Inspect the code"},
+		},
+		{
+			name:    "unrelated message remains hidden",
+			kind:    101,
+			payload: agTestSystemStep(1779000000, "[Message] server started"),
+			want:    ParsedMessage{Role: RoleUser, IsSystem: true, Content: "[Message] server started"},
+		},
+		{
 			name: "compaction checkpoint is a system row with its summary",
 			kind: 23,
 			payload: agTestStep(23, 1779000000, nil, pbField{num: 30, wire: pbWireBytes, bytes: encodePB([]pbField{
@@ -610,4 +622,28 @@ func TestAntigravityDialogueTextAcrossPaths(t *testing.T) {
 		assert.Equal(t, new("[task.md]\n# Tasks\n- Verify export"), msgs[0].DialogueText)
 		assert.Equal(t, new("legacy prompt"), msgs[1].DialogueText)
 	})
+}
+
+func TestAntigravityPeerMessageSources(t *testing.T) {
+	const id = "12345678-1234-1234-1234-123456789abc"
+	const message = "[Message] timestamp=2026-12-02T20:40:34Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=Inspect the code"
+	for _, tc := range []struct {
+		name    string
+		fixture antigravityCLIBrainFixture
+	}{
+		{"sqlite", antigravityCLIBrainFixture{setupDB: agTestInsertSteps(agTestSystemStep(1779000000, message))}},
+		{"cleared sqlite", antigravityCLIBrainFixture{setupDB: agTestInsertSteps(agTestStep(101, 1779000000, nil)), transcript: agTestBrainLine(t, map[string]any{"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": message})}},
+		{"trajectory", antigravityCLIBrainFixture{pb: true, sidecar: `{"steps":[{"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","systemMessage":{"message":"` + message + `"}}]}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.fixture.write(t, id)
+			session, messages, err := parseAntigravityCLITestSession(t, path, "", "m")
+			require.NoError(t, err)
+			assert.Equal(t, "antigravity-cli:"+id, session.ID)
+			require.Len(t, messages, 1)
+			assert.True(t, messages[0].IsSystem)
+			assert.Equal(t, "peer_message", messages[0].SourceSubtype)
+			assert.Equal(t, message, messages[0].Content)
+		})
+	}
 }

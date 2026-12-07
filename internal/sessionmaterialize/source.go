@@ -270,26 +270,31 @@ func ownsRoot(cfg config.Config, session *db.Session, agent parser.AgentType, ro
 	return machine == session.Machine || (machine == cfg.LocalSessionMachine() && isLocalSessionMachine(cfg, session.Machine))
 }
 
+// ownsLocalFile reports whether the session's machine owns a local file.
+// Like ingestion, it attributes the file to the most specific configured
+// local root that contains it (symlinks resolved), so a nested root labeled
+// for another machine keeps its files from this machine's sessions even under
+// a root this machine owns. Files under no configured root are left to the
+// caller's own confinement.
+func ownsLocalFile(cfg config.Config, session *db.Session, agent parser.AgentType, name string) bool {
+	best, bestLen := "", -1
+	for _, root := range cfg.ResolveDirs(agent) {
+		if strings.HasPrefix(root, "s3://") || !within(root, name) {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(root); err == nil && len(resolved) > bestLen {
+			best, bestLen = root, len(resolved)
+		}
+	}
+	return best == "" || ownsRoot(cfg, session, agent, best)
+}
+
 // findLocalSource selects the session's transcript under the local roots its
 // machine owns, using the same ownership rules as ingestion, and returns the
 // directory reads must stay within.
 func findLocalSource(ctx context.Context, cfg config.Config, session *db.Session, agent parser.AgentType, stored string, match func(string) (bool, error)) (name, boundary string, err error) {
 	roots := ownedLocalRoots(cfg, session, agent)
-	// Ingestion attributes a file to the most specific configured root that
-	// contains it, so a nested root labeled for another machine keeps its
-	// files out of this session even under a root this machine owns.
-	owned := func(name string) bool {
-		best, bestLen := "", -1
-		for _, root := range cfg.ResolveDirs(agent) {
-			if strings.HasPrefix(root, "s3://") || !within(root, name) {
-				continue
-			}
-			if resolved, err := filepath.EvalSymlinks(root); err == nil && len(resolved) > bestLen {
-				best, bestLen = root, len(resolved)
-			}
-		}
-		return best == "" || ownsRoot(cfg, session, agent, best)
-	}
+	owned := func(name string) bool { return ownsLocalFile(cfg, session, agent, name) }
 	provider, ok := parser.NewProvider(agent, parser.ProviderConfig{Roots: roots, Machine: cfg.LocalSessionMachine(), SourceMachines: cfg.SourceMachines[agent]})
 	if !ok {
 		return "", "", errors.New("native source provider unavailable")

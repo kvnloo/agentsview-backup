@@ -41,6 +41,11 @@ The latest release is
   [Keep repository identities](/docs/filesystem-sync/#keep-repository-identities).
 - Resume a Claude session in a local checkout by installing its original files
   from configured sources with `agentsview session materialize`.
+- Resume a Codex thread on a machine that never recorded it:
+  `agentsview session materialize <id> --cwd <checkout>` installs the thread's
+  original rollout files, including its earlier history pages, from configured
+  local, mirror, S3, or snapshot sources and prints a `codex resume` command.
+  See [CLI Reference](/docs/commands/#agentsview-session).
 - A new installation's empty Sessions page lists the coding agents whose
   session folders exist on this computer, or says none were found, with
   **Choose folders** and **Sync now**. It also offers a prompt to copy into a

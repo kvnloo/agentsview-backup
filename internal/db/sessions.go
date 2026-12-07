@@ -1413,6 +1413,9 @@ func (db *DB) GetSessionName(
 // even for page files absent during the upgrade. New deletions remain exact IDs.
 // A page <thread>_<rollout> is also excluded by its retired bare <rollout> ID,
 // which may have been recorded without a file name to derive the new ID from.
+// A Copilot subagent <prefix>copilot:<conv>:agent:<id> is excluded whenever its
+// owning <prefix>copilot:<conv> conversation is excluded so deleting a
+// conversation before subagent splitting cannot resurrect its children.
 const sessionExcludedQuery = `SELECT EXISTS (
 	SELECT 1 FROM excluded_sessions
 	WHERE id = ?1 OR (
@@ -1421,6 +1424,16 @@ const sessionExcludedQuery = `SELECT EXISTS (
 	) OR (
 		include_codex_pages = 1 AND substr(?1, -37, 1) = '_'
 		AND id = substr(?1, 1, length(?1) - 37)
+	) OR (
+		instr(?1, ':agent:') > 9
+		AND (
+			substr(?1, 1, 8) = 'copilot:'
+			OR (
+				instr(substr(?1, 1, instr(?1, ':agent:') - 1), '~copilot:') > 0
+				AND instr(?1, ':agent:') - 1 > instr(substr(?1, 1, instr(?1, ':agent:') - 1), '~copilot:') + 8
+			)
+		)
+		AND id = substr(?1, 1, instr(?1, ':agent:') - 1)
 	)
 )`
 
@@ -1440,17 +1453,42 @@ const sessionTrashedQuery = `SELECT EXISTS (
 		id = ?1 OR (
 			trash_includes_codex_pages = 1 AND substr(?1, -37, 1) = '_'
 			AND id = substr(?1, 1, length(?1) - 37)
+		) OR (
+			instr(?1, ':agent:') > 9
+			AND (
+				substr(?1, 1, 8) = 'copilot:'
+				OR (
+					instr(substr(?1, 1, instr(?1, ':agent:') - 1), '~copilot:') > 0
+					AND instr(?1, ':agent:') - 1 > instr(substr(?1, 1, instr(?1, ':agent:') - 1), '~copilot:') + 8
+				)
+			)
+			AND id = substr(?1, 1, instr(?1, ':agent:') - 1)
 		)
 	)
 )`
 
-// IsSessionTrashed includes pages covered by a legacy whole-thread trash action.
+// IsSessionTrashed includes pages covered by a legacy whole-thread trash action
+// and Copilot subagent sessions whose owning conversation is trashed.
 func (db *DB) IsSessionTrashed(ctx context.Context, id string) bool {
 	var n int
 	_ = db.getReader().QueryRow(ctx,
 		sessionTrashedQuery, id,
 	).Scan(&n)
 	return n == 1
+}
+
+func isCopilotSubagentSessionID(id string) bool {
+	prefix, _, ok := strings.Cut(id, ":agent:")
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(prefix, "copilot:") {
+		return len(prefix) > len("copilot:")
+	}
+	if idx := strings.Index(prefix, "~copilot:"); idx >= 0 {
+		return len(prefix) > idx+len("~copilot:")
+	}
+	return false
 }
 
 const hasTrashedSessionByFilePathQuery = "SELECT 1 FROM sessions" +
@@ -1496,6 +1534,16 @@ func purgeExcludedSessionsTx(ctx context.Context, tx *sql.Tx, permanentDelete bo
 		) OR (
 			excluded.include_codex_pages = 1 AND substr(sessions.id, -37, 1) = '_'
 			AND excluded.id = substr(sessions.id, 1, length(sessions.id) - 37)
+		) OR (
+			instr(sessions.id, ':agent:') > 9
+			AND (
+				substr(sessions.id, 1, 8) = 'copilot:'
+				OR (
+					instr(substr(sessions.id, 1, instr(sessions.id, ':agent:') - 1), '~copilot:') > 0
+					AND instr(sessions.id, ':agent:') - 1 > instr(substr(sessions.id, 1, instr(sessions.id, ':agent:') - 1), '~copilot:') + 8
+				)
+			)
+			AND excluded.id = substr(sessions.id, 1, instr(sessions.id, ':agent:') - 1)
 		)
 	)`
 	ids, err := sessionIDsTx(ctx, tx, excluded)
@@ -1994,9 +2042,10 @@ func upsertSessionExec(
 	if deletedAt.Valid {
 		return sessionUpsertResult{}, ErrSessionTrashed
 	}
-	// Only page-shaped IDs can inherit a thread's trash. Ordinary writes
-	// retain the exact-row check above without another database query.
-	if len(s.ID) > 37 && s.ID[len(s.ID)-37] == '_' {
+	// Only Codex page-shaped IDs and Copilot subagent IDs can inherit a parent
+	// conversation's trash. Ordinary writes retain the exact-row check above
+	// without another database query.
+	if (len(s.ID) > 37 && s.ID[len(s.ID)-37] == '_') || isCopilotSubagentSessionID(s.ID) {
 		var trashed bool
 		if err := queryRow(ctx, sessionTrashedQuery, s.ID).Scan(&trashed); err != nil {
 			return sessionUpsertResult{}, fmt.Errorf("checking trash for %s: %w", s.ID, err)

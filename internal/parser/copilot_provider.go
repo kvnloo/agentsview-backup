@@ -397,7 +397,11 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 		return SourceFingerprint{}, err
 	}
 	hash := fmt.Sprintf("copilot-session:v4:%s:%s", encoded, storeHash)
-	if merged := mergeCopilotOwnership(priorOwnership, storeOwnership); !merged.empty() {
+	merged := mergeCopilotOwnership(priorOwnership, storeOwnership)
+	if !transcript.UnresolvedTools {
+		merged.Spawns = nil
+	}
+	if !merged.empty() {
 		encodedOwnership, err := encodeCopilotOwnership(merged)
 		if err != nil {
 			return SourceFingerprint{}, err

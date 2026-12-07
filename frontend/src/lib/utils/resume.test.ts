@@ -182,7 +182,7 @@ describe("buildResumeCommand", () => {
     expect(buildResumeCommand("copilot", `copilot:${conv}:agent:child-a`)).toBe(
       `copilot --resume=${conv}`,
     );
-    expect(buildResumeCommand("copilot", `copilot:${conv}:agent:tool-spawn-1`)).toBe(
+    expect(buildResumeCommand("copilot", `copilot:${conv}:agent:nested-child-1`)).toBe(
       `copilot --resume=${conv}`,
     );
     expect(buildResumeCommand("copilot", `devbox1~copilot:${conv}:agent:child-a`)).toBe(

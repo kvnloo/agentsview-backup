@@ -44,6 +44,7 @@ type copilotTranscriptFingerprint struct {
 	Size, Mtime     int64
 	Hash, SessionID string
 	UsesStore       bool
+	UnresolvedTools bool `json:"UnresolvedTools,omitempty"`
 }
 
 func (f copilotTranscriptFingerprint) encode() (string, error) {
@@ -81,6 +82,13 @@ type copilotEncodedOwnership struct {
 	HasStoreChild bool                `json:"h,omitempty"`
 }
 
+// maxPersistedCopilotSpawns bounds the number of store-only (parentToolCallId
+// -> agentId) mappings embedded in a Copilot v5 file_hash so a pathological
+// transcript without agentIds cannot cause quadratic file_hash growth across
+// child rows. Real Copilot CLI 1.0.118+ transcripts carry agentId on every
+// subagent event and persist only the fixed-size HasStoreChild marker.
+const maxPersistedCopilotSpawns = 64
+
 func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error) {
 	if ownership.empty() {
 		return "", nil
@@ -98,6 +106,9 @@ func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error)
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].CallID < entries[j].CallID
 	})
+	if len(entries) > maxPersistedCopilotSpawns {
+		entries = entries[:maxPersistedCopilotSpawns]
+	}
 	data, err := json.Marshal(copilotEncodedOwnership{
 		Spawns:        entries,
 		HasStoreChild: hasChild,
@@ -281,6 +292,7 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	h := sha256.New()
 	var started time.Time
 	sessionID := ""
+	var knownCallIDs, referencedCallIDs map[string]bool
 	lr := newLineReaderContext(ctx, io.TeeReader(counted, h), maxLineSize)
 	defer releaseLineReader(lr)
 	for {
@@ -295,16 +307,57 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 			continue
 		}
 		if started.IsZero() {
-			started = parseTimestamp(gjson.Get(line, "timestamp").Str)
+			ts := parseTimestamp(gjson.Get(line, "timestamp").Str)
+			if occurred := parseTimestamp(gjson.Get(line, "occurredAt").Str); !occurred.IsZero() {
+				ts = occurred
+			}
+			started = ts
 		}
-		if gjson.Get(line, "type").Str == copilotEventSessionStart {
+		typ := gjson.Get(line, "type").Str
+		if typ == copilotEventSessionStart {
 			if id := gjson.Get(line, "data.sessionId").Str; id != "" {
 				sessionID = id
+			}
+		}
+		agentID := gjson.Get(line, "agentId").Str
+		if strings.HasPrefix(typ, "subagent.") {
+			if callID := gjson.Get(line, "data.toolCallId").Str; callID != "" {
+				if agentID != "" {
+					if knownCallIDs == nil {
+						knownCallIDs = make(map[string]bool)
+					}
+					knownCallIDs[callID] = true
+				} else {
+					if referencedCallIDs == nil {
+						referencedCallIDs = make(map[string]bool)
+					}
+					referencedCallIDs[callID] = true
+				}
+			}
+		}
+		if parentCallID := gjson.Get(line, "data.parentToolCallId").Str; parentCallID != "" {
+			if agentID != "" {
+				if knownCallIDs == nil {
+					knownCallIDs = make(map[string]bool)
+				}
+				knownCallIDs[parentCallID] = true
+			} else {
+				if referencedCallIDs == nil {
+					referencedCallIDs = make(map[string]bool)
+				}
+				referencedCallIDs[parentCallID] = true
 			}
 		}
 	}
 	if err := lr.Err(); err != nil {
 		return copilotTranscriptFingerprint{}, err
+	}
+	unresolvedTools := false
+	for callID := range referencedCallIDs {
+		if !knownCallIDs[callID] {
+			unresolvedTools = true
+			break
+		}
 	}
 	if sessionID == "" {
 		sessionID = sessionIDFromPath(path)
@@ -321,7 +374,8 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	result := copilotTranscriptFingerprint{
 		Stat: stat, Size: size, Mtime: mtime,
 		Hash: hex.EncodeToString(h.Sum(nil)), SessionID: sessionID,
-		UsesStore: !started.Before(copilotUsageBasedPricingStartedAt),
+		UsesStore:       !started.Before(copilotUsageBasedPricingStartedAt),
+		UnresolvedTools: unresolvedTools,
 	}
 	c.transcripts[path] = result
 	return result, nil
@@ -361,9 +415,13 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 	// Missing or incomplete usage schemas are valid empty results. Cache them
 	// with this SQLite state and check again only after the store changes.
 	members := make(map[string]copilotStoreMember)
-	if hasUsage && (full || !valid) {
-		members, err = c.readUsageHashes(ctx, tx, "", nil)
-	} else if hasUsage {
+	var ownershipCols string
+	if hasUsage {
+		ownershipCols, _, err = copilotStoreOwnershipColumns(ctx, tx.QueryRowContext)
+	}
+	if err == nil && hasUsage && (full || !valid) {
+		members, err = c.readUsageHashes(ctx, tx, ownershipCols, "", nil)
+	} else if err == nil && hasUsage {
 		// sessions is small metadata. The producer's (session_id, id) index makes
 		// each MAX lookup bounded; do not aggregate every usage row on a WAL event.
 		var rows *sql.Rows
@@ -394,7 +452,7 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 					continue
 				}
 				var changed map[string]copilotStoreMember
-				changed, err = c.readUsageHashes(ctx, tx, "WHERE session_id = ?", []any{id})
+				changed, err = c.readUsageHashes(ctx, tx, ownershipCols, "WHERE session_id = ?", []any{id})
 				if err != nil {
 					break
 				}
@@ -416,11 +474,7 @@ func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID stri
 	return member.hash, member.ownership.clone(), nil
 }
 
-func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, where string, args []any) (map[string]copilotStoreMember, error) {
-	ownership, _, err := copilotStoreOwnershipColumns(ctx, tx.QueryRowContext)
-	if err != nil {
-		return nil, err
-	}
+func (c *copilotSourceCache) readUsageHashes(ctx context.Context, tx *sql.Tx, ownership, where string, args []any) (map[string]copilotStoreMember, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT session_id, id, model,
   COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read_tokens,0),
   COALESCE(cache_write_tokens,0), COALESCE(reasoning_tokens,0), created_at, `+ownership+`

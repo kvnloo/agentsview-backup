@@ -76,3 +76,85 @@ func TestCopilotStoreFingerprintWorkScalesWithChangedUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestCopilotFingerprintOwnershipSizeBounds(t *testing.T) {
+	t.Run("transcript with agentId omits spawn map and keeps fixed marker", func(t *testing.T) {
+		root := t.TempDir()
+		store := createCopilotUsageStore(t, root)
+		_, err := store.ExecContext(t.Context(), `ALTER TABLE assistant_usage_events ADD COLUMN agent_id TEXT;
+ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
+		require.NoError(t, err)
+		tx, err := store.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO sessions VALUES ('fleet')`)
+		require.NoError(t, err)
+		var lines strings.Builder
+		lines.WriteString(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"fleet"}}` + "\n")
+		for i := range 100 {
+			callID := fmt.Sprintf("call-%03d", i)
+			agentID := fmt.Sprintf("agent-%03d", i)
+			fmt.Fprintf(&lines, `{"type":"assistant.message","agentId":%q,"timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":%q,"content":"ok","outputTokens":1}}`+"\n", agentID, callID)
+			_, err = tx.ExecContext(t.Context(),
+				`INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at) VALUES ('fleet', ?, ?, 'gpt-5.4', 10, 1, '2026-11-01T10:00:01Z')`,
+				agentID, callID,
+			)
+			require.NoError(t, err)
+		}
+		require.NoError(t, tx.Commit())
+
+		path := filepath.Join(root, copilotStateDir, "fleet", "events.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(lines.String()), 0o644))
+
+		provider := newCopilotTestProvider(t, root)
+		sources, err := provider.Discover(t.Context())
+		require.NoError(t, err)
+		require.Len(t, sources, 1)
+
+		fp, err := provider.Fingerprint(t.Context(), sources[0])
+		require.NoError(t, err)
+		ownership := restoreCopilotPersistedOwnership(fp.Hash)
+		assert.True(t, ownership.HasStoreChild)
+		assert.Empty(t, ownership.Spawns, "real transcripts with agentId must not embed spawn pairs in file_hash")
+	})
+
+	t.Run("transcript with unresolved parentToolCallIds caps persisted spawns", func(t *testing.T) {
+		root := t.TempDir()
+		store := createCopilotUsageStore(t, root)
+		_, err := store.ExecContext(t.Context(), `ALTER TABLE assistant_usage_events ADD COLUMN agent_id TEXT;
+ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
+		require.NoError(t, err)
+		tx, err := store.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO sessions VALUES ('unresolved')`)
+		require.NoError(t, err)
+		var lines strings.Builder
+		lines.WriteString(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"unresolved"}}` + "\n")
+		for i := range maxPersistedCopilotSpawns + 16 {
+			callID := fmt.Sprintf("call-%03d", i)
+			agentID := fmt.Sprintf("agent-%03d", i)
+			fmt.Fprintf(&lines, `{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":%q,"content":"ok","outputTokens":1}}`+"\n", callID)
+			_, err = tx.ExecContext(t.Context(),
+				`INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at) VALUES ('unresolved', ?, ?, 'gpt-5.4', 10, 1, '2026-11-01T10:00:01Z')`,
+				agentID, callID,
+			)
+			require.NoError(t, err)
+		}
+		require.NoError(t, tx.Commit())
+
+		path := filepath.Join(root, copilotStateDir, "unresolved", "events.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(lines.String()), 0o644))
+
+		provider := newCopilotTestProvider(t, root)
+		sources, err := provider.Discover(t.Context())
+		require.NoError(t, err)
+		require.Len(t, sources, 1)
+
+		fp, err := provider.Fingerprint(t.Context(), sources[0])
+		require.NoError(t, err)
+		ownership := restoreCopilotPersistedOwnership(fp.Hash)
+		assert.True(t, ownership.HasStoreChild)
+		assert.Len(t, ownership.Spawns, maxPersistedCopilotSpawns)
+	})
+}

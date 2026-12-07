@@ -1051,3 +1051,151 @@ INSERT INTO assistant_usage_events VALUES
 	require.NoError(t, err)
 	assert.Equal(t, 50, daily.Totals.OutputTokens, "restored transcript must not double-count child output")
 }
+
+func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
+	writeSubagentConversation := func(t *testing.T, root, convID string) string {
+		t.Helper()
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			fmt.Sprintf(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":%q}}`, convID),
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Child turn","outputTokens":50}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+		return path
+	}
+
+	t.Run("trashed pre-209 root does not resurrect children until restored", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "trashed-conv"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := writeSubagentConversation(t, root, convID)
+
+		archive := dbtest.OpenTestDB(t)
+		require.NoError(t, archive.UpsertSession(t.Context(), db.Session{
+			ID:        parentID,
+			Project:   "proj",
+			Machine:   "local",
+			Agent:     "copilot",
+			FilePath:  &path,
+			FileSize:  new(int64(1)),
+			FileMtime: new(int64(1)),
+		}))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 208))
+		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+
+		// Upgrade sync must keep the trashed root trashed and must not create child-a.
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parent, err := archive.GetSessionFull(t.Context(), parentID)
+		require.NoError(t, err)
+		require.NotNil(t, parent)
+		assert.NotNil(t, parent.DeletedAt)
+
+		child, err := archive.GetSessionFull(t.Context(), childID)
+		require.NoError(t, err)
+		assert.Nil(t, child, "trashed pre-209 Copilot root must not resurrect subagent children")
+
+		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+			From:     "2026-11-01",
+			To:       "2026-11-01",
+			Timezone: "UTC",
+		})
+		require.NoError(t, err)
+		assert.Zero(t, daily.Totals.OutputTokens)
+
+		// Restoring the root from trash lets both root and child import on the next sync.
+		restored, err := archive.RestoreSession(t.Context(), parentID)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), restored)
+
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parent, err = archive.GetSessionFull(t.Context(), parentID)
+		require.NoError(t, err)
+		require.NotNil(t, parent)
+		assert.Nil(t, parent.DeletedAt)
+
+		child, err = archive.GetSessionFull(t.Context(), childID)
+		require.NoError(t, err)
+		require.NotNil(t, child, "restoring trashed root must allow children to import")
+		assert.Nil(t, child.DeletedAt)
+	})
+
+	t.Run("permanently deleted pre-209 root keeps children excluded", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "deleted-conv"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := writeSubagentConversation(t, root, convID)
+
+		archive := dbtest.OpenTestDB(t)
+		require.NoError(t, archive.UpsertSession(t.Context(), db.Session{
+			ID:        parentID,
+			Project:   "proj",
+			Machine:   "local",
+			Agent:     "copilot",
+			FilePath:  &path,
+			FileSize:  new(int64(1)),
+			FileMtime: new(int64(1)),
+		}))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 208))
+		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
+		require.NoError(t, archive.DeleteSession(t.Context(), parentID))
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parent, err := archive.GetSessionFull(t.Context(), parentID)
+		require.NoError(t, err)
+		assert.Nil(t, parent)
+
+		child, err := archive.GetSessionFull(t.Context(), childID)
+		require.NoError(t, err)
+		assert.Nil(t, child, "permanently deleted pre-209 Copilot root must not resurrect subagent children")
+
+		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+			From:     "2026-11-01",
+			To:       "2026-11-01",
+			Timezone: "UTC",
+		})
+		require.NoError(t, err)
+		assert.Zero(t, daily.Totals.OutputTokens)
+
+		// Verify remote-prefixed Copilot exclusions also cover children without
+		// matching unrelated conversations or non-Copilot agents.
+		const remoteParent = "devbox~copilot:remote-conv"
+		require.NoError(t, archive.UpsertSession(t.Context(), db.Session{
+			ID:      remoteParent,
+			Project: "proj",
+			Machine: "devbox",
+			Agent:   "copilot",
+		}))
+		require.NoError(t, archive.SoftDeleteSession(t.Context(), remoteParent))
+		assert.True(t, archive.IsSessionTrashed(t.Context(), remoteParent+":agent:child-a"))
+		assert.False(t, archive.IsSessionTrashed(t.Context(), "devbox~copilot:other:agent:child-a"))
+		assert.False(t, archive.IsSessionTrashed(t.Context(), "claude:remote-conv:agent:child-a"))
+
+		require.NoError(t, archive.DeleteSession(t.Context(), remoteParent))
+		assert.True(t, archive.IsSessionExcluded(t.Context(), remoteParent+":agent:child-a"))
+		assert.False(t, archive.IsSessionExcluded(t.Context(), "devbox~copilot:other:agent:child-a"))
+		assert.False(t, archive.IsSessionExcluded(t.Context(), "claude:remote-conv:agent:child-a"))
+	})
+}

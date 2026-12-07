@@ -718,12 +718,13 @@ func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context
 		}
 	}
 	var storeOwnership copilotPersistedOwnership
+	keepStoreSpawns := len(conversation.unresolvedParentTools) > 0
 	for _, event := range storeUsage {
 		if event.AgentID == "" {
 			continue
 		}
 		storeOwnership.HasStoreChild = true
-		if event.ParentToolCallID != "" {
+		if keepStoreSpawns && event.ParentToolCallID != "" {
 			if storeOwnership.Spawns == nil {
 				storeOwnership.Spawns = make(map[string]string)
 			}

@@ -124,7 +124,7 @@ func TestResumeCommandCopilotSubagent(t *testing.T) {
 	}{
 		{"copilot parent conversation", "copilot", conv, "copilot --resume=" + conv},
 		{"copilot subagent resumes owning conversation", "copilot", conv + ":agent:child-a", "copilot --resume=" + conv},
-		{"copilot tool-fallback subagent resumes owning conversation", "copilot", conv + ":agent:tool-spawn-1", "copilot --resume=" + conv},
+		{"copilot nested subagent resumes owning conversation", "copilot", conv + ":agent:nested-child-1", "copilot --resume=" + conv},
 		{"other agent keeps :agent: suffix", "claude", conv + ":agent:child-a", "claude --resume '" + conv + ":agent:child-a'"},
 	}
 	for _, tt := range tests {

@@ -834,6 +834,37 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Codex (`codex`)
 
+- **Imported Claude Code sessions (rechecked 2026-12-05 at
+  `c0d47262f33fdb866e2012baad52cf6584e37c03`):** Codex imports sessions from
+  other agents as native rollouts. For a Claude Code transcript, the pinned
+  [record reader](https://github.com/openai/codex/blob/c0d47262f33fdb866e2012baad52cf6584e37c03/codex-rs/external-agent-migration/src/sessions/records_cla.rs)
+  keeps each `user` and `assistant` record that is not `isMeta` or
+  `isSidechain`. The
+  [exporter](https://github.com/openai/codex/blob/c0d47262f33fdb866e2012baad52cf6584e37c03/codex-rs/external-agent-migration/src/sessions/export.rs)
+  writes that record's text unchanged as a `message` response item with one
+  `input_text` or `output_text` block. It also writes a `user_message` or
+  `agent_message` event with the same text, and numbers the turns
+  `external-import-turn-N`. Codex removes leading control wrappers such as
+  `<command-name>`, `<local-command-stdout>`, and `<system-reminder>` only
+  when it derives the thread title
+  ([title.rs](https://github.com/openai/codex/blob/c0d47262f33fdb866e2012baad52cf6584e37c03/codex-rs/external-agent-migration/src/sessions/title.rs));
+  the rollout keeps them. An imported session can therefore open with a
+  Claude Code slash-command envelope and that command's
+  `<local-command-stdout>` record as ordinary Codex user messages. Claude Code
+  has no public producer source; these are the shapes the Claude parser
+  already reads. AgentsView keeps these messages in the transcript as written,
+  and they still count as user messages. AgentsView removes Codex's ten
+  leading
+  [control wrappers](https://github.com/openai/codex/blob/10a8d4ff/codex-rs/external-agent-migration/src/sessions/title.rs)
+  from imported titles, including when a prompt follows in the same message.
+  Imported Claude continuation records are skipped. Native Codex text,
+  including typed slash commands, remains eligible. Cursor version 11 retains
+  the active import context across incremental sync and restart. Data version
+  210 reparses Codex, TraeX, Augure Code, and Open Interpreter sources in
+  place. The corpus uses synthetic text. `TestCodexPreviewText`,
+  `TestParseCodexSession_SlashCommandEnvelopes`, and
+  `TestCodexForkReviewPreviewSkipsSlashCommand` cover this behavior.
+
 - **Launched runs (rechecked 2026-11-30):** The pinned
   [exec event schema](https://github.com/openai/codex/blob/87b7bdbf2efb9cb6fb15d821ef535061012c0138/codex-rs/exec/src/exec_events.rs)
   defines `thread.started` and its `thread_id`, and the
@@ -6558,6 +6589,80 @@ schemas keep their existing ordering behavior.
   for an empty transcript, the message count. Termination status is
   `tool_call_pending` or `clean`. Watch events on `log.jsonl`, `trace.jsonl`,
   and `.tmp` siblings are ignored.
+
+## Freebuff Desktop (`freebuff-desktop`)
+
+- **Format:** One WAL-mode SQLite store per project at
+  `<config-root>/freebuff-desktop/projects/<project-slug>-<project-uuid>/desktop-v2.db`,
+  beside a `project.json` that repeats the project root. Tables read:
+  `threads` (`id`, `project_id`, `project_path`, `title`, `status`, `model`,
+  `branch`, `last_turn_outcome`, `created_at`, `updated_at`, `harness_state`)
+  and `messages` (`seq`, `thread_id`, `role`, `parts_json`,
+  `attachments_json`, `metrics_json`, `ts`). `messages.seq` is
+  `INTEGER PRIMARY KEY AUTOINCREMENT` (v0.0.209), so it is unique within one
+  store and restarts in each project's store. The schema declares every
+  `messages` column NOT NULL, and declares `threads.id`, `project_id`,
+  `project_path`, `title` (default `New thread`), `status`, `created_at`, and
+  `updated_at` NOT NULL. Timestamps are epoch milliseconds from `Date.now()`.
+  Each time the app opens a store, `ensureProject` keeps one `projects` row
+  and rewrites every thread's `project_path` to the project root. The app also
+  rewrites `threads.updated_at` when opening or migrating a store without a
+  new turn. The app creates `desktop-v2.db` before it runs its schema, so a
+  new store can briefly have no tables. `parts_json` kinds are `text`,
+  `reasoning`, `tool`, `changes`, `compaction`, `notice`, and `ad` (dropped).
+  Tool parts always carry `id` (the model's `toolCallId`, or a generated ID)
+  and `toolName`. Compaction parts always carry a `receipt` with a `trigger`.
+  Attachment entries have `kind` `image`, `directory`, or `file`, and `name`
+  set to the path's base name.
+- **Evidence:** `no-public-source`.
+- **Upstream:** Observed from a local install of `com.freebuff.desktop` v0.0.156
+  (`Freebuff.app/Contents/Resources/orchestrator/orchestrator.js`, checked
+  2026-10-04). The public
+  [`CodebuffAI/freebuff`](https://github.com/CodebuffAI/freebuff) repository
+  holds only shared Desktop constants, not the store code. The Linux package
+  `https://github.com/CodebuffAI/codebuff-community/releases/download/freebuff-desktop-v0.0.208/Freebuff-0.0.208-linux-amd64.deb`
+  (linked from `https://freebuff.com/api/desktop/download/linux`, inspected
+  2026-12-02 without running it) ships the same store in
+  `resources/orchestrator/orchestrator.js`. Re-inspect a current build before
+  assuming schema stability.
+- **Thread IDs:** In v0.0.208, `createThread` assigns `crypto.randomUUID()`
+  unless the caller passes an ID. New tabs and forks pass a fresh
+  `crypto.randomUUID()`. Restored draft tabs reuse their saved ID, and the
+  v1-to-v2 import copies IDs from the same project's older store with
+  `ON CONFLICT DO NOTHING`. Cloud chats keep the server's chat ID and are
+  stored under the current project. No code path writes one thread ID into two
+  project stores, so Agentsview treats thread IDs as unique across stores.
+- **Usage and cost:** Assistant `metrics_json.usage` records per-turn
+  `inputTokens` (inclusive of `cachedInputTokens`), `cachedInputTokens`,
+  `cacheCreationInputTokens`, `outputTokens`, and `reasoningOutputTokens`,
+  plus top-level `costUsd` and integer/boolean `usageIncomplete`.
+  `metrics_json.context.usedTokens` is window occupancy, not billed tokens.
+  Incomplete turns emit no token usage.
+- **Tool results:** Agentsview reads results from `threads.harness_state` under
+  `sessionState.mainAgentState.messageHistory` (`role: "tool"` keyed by
+  `toolCallId`), which is a pruned recent window. In v0.0.208 the app also
+  stores `output`, `status`, and `exitCode` on the tool part itself for run
+  tools, `ask_questions`, `generate_image`, `move_to_cloud`,
+  `continue_locally`, and coordinator transcript tools, and some tool parts
+  carry `result`. Agentsview does not read those part fields yet.
+- **Subagents:** v0.0.208 threads have `fork_source_thread_id` and
+  `coordinator_thread_id` columns. Agentsview does not record these
+  relationships yet.
+- **Agentsview:** `internal/parser/freebuff_desktop.go` and
+  `internal/parser/freebuff_desktop_provider.go`. Roots default to the
+  `projects` directory so `state.json` auth material one level up stays out of
+  discovery and raw capture. Per-turn tokens and optional `costUsd` are stored
+  in `ParsedMessage.TokenUsage` (with `recorded_cost_microdollars` via
+  `SetRecordedCost`, so catalog pricing applies to known models and non-zero
+  recorded costs act as fallback) and rolled up with
+  `accumulateMessageTokenUsageContext`. Message source IDs are
+  `<thread-id>:<seq>`, because usage reports dedupe on agent and source ID
+  across sessions. `Cwd` is `threads.project_path`. `EndedAt` uses the newest
+  `messages.ts` (or `created_at` when empty). Model resolution checks
+  `threads.model`, BYOK `harness_state.inference.model`, and
+  `agentTemplates[agentType].model`, skipping `fbm1.*` ciphertext blobs and
+  reporting opaque `m-<hex>` keys verbatim (fallback `agentType`). Deleted
+  threads remain archived (`ExplicitDeletionOnly`).
 
 ## Evener (`evener`)
 

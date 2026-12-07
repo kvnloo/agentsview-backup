@@ -24,7 +24,7 @@ const (
 
 type daemonRawSyncRuntime interface {
 	HandleBatch(context.Context, syncpkg.WatchBatch) error
-	AuditAll(context.Context) error
+	AuditAllStatus(context.Context) (bool, error)
 	Drain(context.Context) error
 	ClientSummary(context.Context) (rawcheckpoint.ClientStatus, error)
 	Roots() []syncpkg.WatchRoot
@@ -35,8 +35,8 @@ func (r *rawSyncRuntime) HandleBatch(ctx context.Context, batch syncpkg.WatchBat
 	return r.worker.HandleBatch(ctx, batch)
 }
 
-func (r *rawSyncRuntime) AuditAll(ctx context.Context) error {
-	return r.worker.AuditAll(ctx)
+func (r *rawSyncRuntime) AuditAllStatus(ctx context.Context) (bool, error) {
+	return r.worker.AuditAllStatus(ctx)
 }
 
 func (r *rawSyncRuntime) Drain(ctx context.Context) error {
@@ -418,21 +418,24 @@ func (d *daemonRawSync) runActive(
 		return errors.Is(err, rawwatch.ErrUpload) || rawclient.AsAPIError(err, &apiErr)
 	}
 
-	clearCaptureErrors := func(kind rawSyncStepKind) {
+	clearCaptureErrors := func(kind rawSyncStepKind, auditComplete bool) {
 		switch kind {
 		case stepAudit:
-			d.board.ClearAuditError()
-			d.board.ClearCaptureError()
+			if auditComplete {
+				d.board.ClearAuditError()
+				d.board.ClearCaptureError()
+			}
 		case stepBatch:
 			d.board.ClearCaptureError()
 		case stepDrain:
 		}
 	}
 
-	runStep := func(op string, kind rawSyncStepKind, fn func(context.Context) error) error {
+	runStep := func(op string, kind rawSyncStepKind, fn func(context.Context) (bool, error)) error {
+		var auditComplete bool
 		var stepErr error
 		d.withWork(func() {
-			stepErr = fn(ctx)
+			auditComplete, stepErr = fn(ctx)
 		})
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -446,15 +449,16 @@ func (d *daemonRawSync) runActive(
 			if kind == stepDrain || isUploadFailure(stepErr) {
 				d.board.RecordError(reason)
 				// Capture itself finished and only the trailing upload drain
-				// failed, so clear the corresponding local capture error.
-				clearCaptureErrors(kind)
+				// failed, so clear the corresponding local capture error when
+				// its discovery pass actually completed.
+				clearCaptureErrors(kind, auditComplete)
 			} else if kind == stepAudit {
 				d.board.RecordAuditError(reason)
 			} else {
 				d.board.RecordCaptureError(reason)
 			}
 		} else {
-			clearCaptureErrors(kind)
+			clearCaptureErrors(kind, auditComplete)
 		}
 		if cs, err := rt.ClientSummary(ctx); err == nil {
 			d.board.UpdateCheckpoint(cs)
@@ -473,7 +477,7 @@ func (d *daemonRawSync) runActive(
 		return stepErr
 	}
 
-	_ = runStep("initial audit", stepAudit, rt.AuditAll)
+	_ = runStep("initial audit", stepAudit, rt.AuditAllStatus)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -521,13 +525,13 @@ func (d *daemonRawSync) runActive(
 			if !ok {
 				continue
 			}
-			if err := runStep("watch batch", stepBatch, func(ctx context.Context) error {
-				return rt.HandleBatch(ctx, batch)
+			if err := runStep("watch batch", stepBatch, func(ctx context.Context) (bool, error) {
+				return true, rt.HandleBatch(ctx, batch)
 			}); err != nil && ctx.Err() == nil {
 				d.retainRetryBatch(batch)
 			}
 		case <-auditTicker.C:
-			_ = runStep("audit", stepAudit, rt.AuditAll)
+			_ = runStep("audit", stepAudit, rt.AuditAllStatus)
 		case <-retryTicker.C:
 			if refreshRoots != nil {
 				if err := refreshRoots(); err != nil && ctx.Err() == nil {
@@ -536,8 +540,8 @@ func (d *daemonRawSync) runActive(
 			}
 			if batch, ok := d.takeObservedBatch(); ok {
 				stopDebounce()
-				err := runStep("watch retry", stepBatch, func(ctx context.Context) error {
-					return rt.HandleBatch(ctx, batch)
+				err := runStep("watch retry", stepBatch, func(ctx context.Context) (bool, error) {
+					return true, rt.HandleBatch(ctx, batch)
 				})
 				if err != nil && ctx.Err() == nil {
 					d.retainRetryBatch(batch)
@@ -545,12 +549,16 @@ func (d *daemonRawSync) runActive(
 					// drain already-queued generations so one unreadable file
 					// cannot starve uploads of other sources.
 					if !isUploadFailure(err) {
-						_ = runStep("upload retry", stepDrain, rt.Drain)
+						_ = runStep("upload retry", stepDrain, func(ctx context.Context) (bool, error) {
+							return true, rt.Drain(ctx)
+						})
 					}
 				}
 				continue
 			}
-			_ = runStep("upload retry", stepDrain, rt.Drain)
+			_ = runStep("upload retry", stepDrain, func(ctx context.Context) (bool, error) {
+				return true, rt.Drain(ctx)
+			})
 		}
 	}
 }

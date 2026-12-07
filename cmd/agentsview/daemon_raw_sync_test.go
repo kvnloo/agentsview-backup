@@ -34,21 +34,22 @@ import (
 )
 
 type fakeDaemonRawSyncRuntime struct {
-	mu           sync.Mutex
-	audits       int
-	drains       int
-	batches      []syncpkg.WatchBatch
-	closed       bool
-	auditErr     error
-	drainErr     error
-	batchErr     error
-	status       rawcheckpoint.ClientStatus
-	onAudit      func()
-	onDrain      func()
-	onBatch      func(syncpkg.WatchBatch)
-	onClose      func()
-	roots        []syncpkg.WatchRoot
-	handleCalled chan syncpkg.WatchBatch
+	mu              sync.Mutex
+	audits          int
+	drains          int
+	batches         []syncpkg.WatchBatch
+	closed          bool
+	auditErr        error
+	auditIncomplete bool
+	drainErr        error
+	batchErr        error
+	status          rawcheckpoint.ClientStatus
+	onAudit         func()
+	onDrain         func()
+	onBatch         func(syncpkg.WatchBatch)
+	onClose         func()
+	roots           []syncpkg.WatchRoot
+	handleCalled    chan syncpkg.WatchBatch
 }
 
 func (f *fakeDaemonRawSyncRuntime) HandleBatch(_ context.Context, batch syncpkg.WatchBatch) error {
@@ -67,16 +68,17 @@ func (f *fakeDaemonRawSyncRuntime) HandleBatch(_ context.Context, batch syncpkg.
 	return err
 }
 
-func (f *fakeDaemonRawSyncRuntime) AuditAll(context.Context) error {
+func (f *fakeDaemonRawSyncRuntime) AuditAllStatus(context.Context) (bool, error) {
 	f.mu.Lock()
 	f.audits++
 	err := f.auditErr
+	complete := err == nil && !f.auditIncomplete
 	onAudit := f.onAudit
 	f.mu.Unlock()
 	if onAudit != nil {
 		onAudit()
 	}
-	return err
+	return complete, err
 }
 
 func (f *fakeDaemonRawSyncRuntime) Drain(context.Context) error {
@@ -925,9 +927,23 @@ func TestDaemonRawSyncCaptureErrorPersistsAcrossEmptyDrainAndDoesNotStarveUpload
 			"unrelated batch success must not clear unresolved audit error")
 		assert.Equal(t, "permission denied", snap.LastError)
 
-		// Once the periodic audit itself succeeds, the audit error clears cleanly.
+		// A restarted bounded audit that stops at its work limit before
+		// finishing discovery must NOT clear the earlier audit error.
 		rt.mu.Lock()
 		rt.auditErr = nil
+		rt.auditIncomplete = true
+		rt.mu.Unlock()
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+
+		snap = board.Snapshot()
+		assert.Equal(t, rawwatch.StateError, snap.State,
+			"incomplete bounded audit pass must not clear unresolved audit error")
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		// Once the discovery pass actually finishes, the audit error clears.
+		rt.mu.Lock()
+		rt.auditIncomplete = false
 		rt.mu.Unlock()
 		time.Sleep(15 * time.Minute)
 		synctest.Wait()

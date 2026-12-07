@@ -376,8 +376,18 @@ var versionTenMigrationStatements = []string{
 }
 
 // Record when each source was last captured and when its head was last
-// acknowledged so status can report capture and acceptance times independently.
+// acknowledged, backfill existing rows, and index both timestamps so frequent
+// daemon status summaries avoid full raw_sources table scans.
 var versionElevenMigrationStatements = []string{
 	`ALTER TABLE raw_sources ADD COLUMN head_acknowledged_at TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE raw_sources ADD COLUMN last_captured_at TEXT NOT NULL DEFAULT ''`,
+	`UPDATE raw_sources SET last_captured_at = updated_at
+		WHERE latest_capture_id != '' AND last_captured_at = ''`,
+	`UPDATE raw_sources SET head_acknowledged_at = updated_at
+		WHERE head_receipt != '' AND head_acknowledged_at = ''
+			AND (latest_capture_id = '' OR latest_capture_id = head_capture_id)`,
+	`CREATE INDEX raw_sources_last_captured_at_idx
+		ON raw_sources(last_captured_at) WHERE last_captured_at != ''`,
+	`CREATE INDEX raw_sources_head_acknowledged_at_idx
+		ON raw_sources(head_acknowledged_at) WHERE head_acknowledged_at != ''`,
 }

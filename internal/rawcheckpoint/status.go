@@ -166,9 +166,8 @@ func clientLastCaptureAt(
 	var raw sql.NullString
 	var err error
 	if schema >= 11 {
-		err = query.QueryRowContext(ctx, `SELECT max(NULLIF(
-			COALESCE(NULLIF(last_captured_at, ''), updated_at), ''))
-			FROM raw_sources WHERE latest_capture_id != ''`).Scan(&raw)
+		err = query.QueryRowContext(ctx, `SELECT max(last_captured_at)
+			FROM raw_sources WHERE last_captured_at != ''`).Scan(&raw)
 	} else {
 		err = query.QueryRowContext(ctx, `SELECT max(updated_at) FROM raw_sources
 			WHERE latest_capture_id != ''`).Scan(&raw)
@@ -188,11 +187,8 @@ func clientLastAcceptedAt(
 	var err error
 	switch {
 	case schema >= 11:
-		err = query.QueryRowContext(ctx, `SELECT max(NULLIF(
-			COALESCE(NULLIF(head_acknowledged_at, ''),
-				CASE WHEN latest_capture_id = '' OR latest_capture_id = head_capture_id
-					THEN updated_at ELSE '' END), ''))
-			FROM raw_sources WHERE head_receipt != ''`).Scan(&raw)
+		err = query.QueryRowContext(ctx, `SELECT max(head_acknowledged_at)
+			FROM raw_sources WHERE head_acknowledged_at != ''`).Scan(&raw)
 	case schema >= 4:
 		err = query.QueryRowContext(ctx, `SELECT max(updated_at) FROM raw_sources
 			WHERE head_receipt != ''

@@ -2365,13 +2365,13 @@ agentsview session parent <id> <parent>  # record the launching session
 `session export` can locate the source through saved rows during a scoped
 parser upgrade. It reads the current source file.
 
-`session materialize <id> --cwd <path>` installs the original Claude Code
-transcript and its native companions for an existing local checkout, then
-prints a resume command. It reads the local archive without starting a daemon
-and finds originals in configured local roots, remote mirrors, or configured
-S3 roots. It does not recover retained or attached captures yet; Pi and Codex
-are not yet supported. Archive-only fork sessions cannot be installed; select a
-session with a native Claude UUID. The transcript and companions together are
+`session materialize <id> --cwd <path>` installs the original Claude Code or Pi
+transcript, and Claude's native companions, for an existing local checkout,
+then prints a resume command. It reads the local archive without starting a
+daemon and finds originals in configured local roots, remote mirrors, or
+configured S3 roots. It does not recover retained or attached captures yet;
+Codex is not yet supported. Archive-only Claude fork sessions cannot be
+installed; select a session with a native Claude UUID. The transcript and companions together are
 limited to 512 MiB. `--server`, `--server-token-file`, and `--pg` are
 unavailable. Use `--json` for the source, installed paths, checkout, command,
 and installed or unchanged status. Claude's native home and supported
@@ -2381,6 +2381,16 @@ transcript is inside it; an externally linked project is confined to that
 project. Remote mirror files must remain inside the mirror root.
 An explicitly set `CLAUDE_CONFIG_DIR` must be an absolute path; the printed
 command preserves its spelling so Claude uses the same credentials.
+
+For Pi, the command rewrites only the header `cwd` and a missing, empty, or
+non-string `id`. It installs into `PI_CODING_AGENT_SESSION_DIR`, then Pi's
+`sessionDir` setting (the checkout's `.pi/settings.json` over the global one),
+then the checkout folder under `PI_CODING_AGENT_DIR`. A transcript with a
+generic name such as a subagent's `session.jsonl` is installed as
+`<id>.jsonl`. A checkout folder name over 255 bytes becomes a hash-named
+folder, which Pi's all-sessions list shows but checkout-filtered `/resume` does
+not. A changed copy of the same session is refused, and the error includes its
+resume command.
 
 Existing identical files are reused; a different or non-regular file causes
 an error. Dependencies are installed before the transcript. If publication

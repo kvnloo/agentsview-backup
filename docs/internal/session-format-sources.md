@@ -5846,6 +5846,21 @@ schemas keep their existing ordering behavior.
   rows, literal tags, incomplete envelopes, and empty requests retain their
   text. Evidence remains `no-public-source`. Ordinary sync repairs existing
   CLI messages and titles in place, even when source files are unchanged.
+- **Subagent messages:** [agentsview#3682](https://github.com/kenn-io/agentsview/issues/3682)
+  reports that an `invoke_subagent` delegation is stored in the session SQLite
+  database as a `CORTEX_STEP_TYPE_SYSTEM_MESSAGE` with source
+  `CORTEX_STEP_SOURCE_SYSTEM`. Its message has this form:
+
+  ```text
+  [Message] timestamp=2026-12-02T20:40:34Z sender=<parent-session-id> priority=MESSAGE_PRIORITY_HIGH content=<task prompt...>
+  ```
+
+  Agentsview maps system messages whose trimmed text starts with `[Message] `
+  and contains ` sender=` and ` content=` to user-role system rows with
+  `source_subtype: "peer_message"`. It keeps the envelope as message content.
+  Other system messages do not receive that subtype. The same detection applies
+  to decoded SQLite steps, trajectory sidecars, and brain transcript system
+  messages. The UI shows `peer_message` system rows.
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
   `internal/parser/antigravity_crypto.go`,
   `internal/parser/antigravity_brain_transcript.go`, and

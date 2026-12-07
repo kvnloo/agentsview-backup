@@ -94,7 +94,7 @@ func (p *copilotProvider) Parse(
 	}
 	machine := firstNonEmptyJSONLString(req.Machine, p.Config.Machine)
 	persistedOwnership := restoreCopilotPersistedOwnership(req.Fingerprint.Hash)
-	results, storeOwnership, unresolvedCalls, err := p.parseSessionsWithStoreAndOwnership(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"), persistedOwnership)
+	results, storeOwnership, knownCalls, err := p.parseSessionsWithStoreAndOwnership(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"), persistedOwnership)
 	if err != nil {
 		return ParseOutcome{}, err
 	}
@@ -104,7 +104,7 @@ func (p *copilotProvider) Parse(
 			SkipReason:        SkipNoSession,
 		}, nil
 	}
-	fileHash := mergeCopilotFingerprintOwnership(req.Fingerprint.Hash, storeOwnership, unresolvedCalls)
+	fileHash := mergeCopilotFingerprintOwnership(req.Fingerprint.Hash, storeOwnership, knownCalls)
 	outcome := ParseOutcome{ResultSetComplete: true}
 	for _, result := range results {
 		if fileHash != "" {
@@ -361,14 +361,19 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 	if info.IsDir() {
 		return SourceFingerprint{}, fmt.Errorf("stat %s: source is a directory", path)
 	}
-	transcript, err := s.cache.transcript(ctx, path, info, load)
+	transcript, restoredFromStored, err := s.cache.transcript(ctx, path, info, load, false)
 	if err != nil {
 		return SourceFingerprint{}, err
 	}
+	var priorHash string
 	var priorOwnership copilotPersistedOwnership
+	var priorStoreHash string
+	var hasPriorStoreHash bool
 	if load != nil {
 		if value, ok := load(path); ok {
+			priorHash = value
 			priorOwnership = restoreCopilotPersistedOwnership(value)
+			priorStoreHash, hasPriorStoreHash = restoreCopilotStoreHash(value)
 		}
 	}
 	storeHash := ""
@@ -392,13 +397,26 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 			storeHash = fmt.Sprintf("unavailable:%v", state)
 		}
 	}
+	if restoredFromStored && hasPriorStoreHash && storeHash == priorStoreHash {
+		return SourceFingerprint{
+			Key:  firstNonEmptyJSONLString(source.FingerprintKey, source.Key, path),
+			Size: transcript.Size, MTimeNS: transcript.Mtime,
+			Hash: priorHash,
+		}, nil
+	}
 	encoded, err := transcript.encode()
 	if err != nil {
 		return SourceFingerprint{}, err
 	}
 	hash := fmt.Sprintf("copilot-session:v4:%s:%s", encoded, storeHash)
 	merged := mergeCopilotOwnership(priorOwnership, storeOwnership)
-	merged.Spawns = filterCopilotSpawns(merged.Spawns, transcript.UnresolvedCallIDs)
+	if len(merged.Spawns) > 0 && transcript.KnownCallIDs == nil {
+		transcript, _, err = s.cache.transcript(ctx, path, info, nil, true)
+		if err != nil {
+			return SourceFingerprint{}, err
+		}
+	}
+	merged.Spawns = dropKnownCopilotSpawns(merged.Spawns, transcript.KnownCallIDs)
 	if !merged.empty() {
 		encodedOwnership, err := encodeCopilotOwnership(merged)
 		if err != nil {

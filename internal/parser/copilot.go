@@ -666,7 +666,7 @@ func (p *copilotProvider) parseSessionsWithStore(ctx context.Context,
 
 func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context,
 	path, machine, storePath string, persisted copilotPersistedOwnership,
-) ([]ParseResult, copilotPersistedOwnership, []string, error) {
+) ([]ParseResult, copilotPersistedOwnership, map[string]bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -717,7 +717,7 @@ func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context
 			return nil, copilotPersistedOwnership{}, nil, err
 		}
 	}
-	unresolvedCalls := conversation.transcriptUnresolvedCalls()
+	knownCalls := conversation.transcriptKnownCalls
 	var storeOwnership copilotPersistedOwnership
 	for _, event := range storeUsage {
 		if event.AgentID == "" {
@@ -733,7 +733,7 @@ func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context
 			}
 		}
 	}
-	storeOwnership.Spawns = filterCopilotSpawns(storeOwnership.Spawns, unresolvedCalls)
+	storeOwnership.Spawns = dropKnownCopilotSpawns(storeOwnership.Spawns, knownCalls)
 	if spawns, reprocess := conversation.resolvedSpawns(storeUsage); reprocess {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return nil, copilotPersistedOwnership{}, nil, fmt.Errorf("rewinding copilot %s: %w", path, err)
@@ -746,8 +746,9 @@ func (p *copilotProvider) parseSessionsWithStoreAndOwnership(ctx context.Context
 		if err != nil {
 			return nil, copilotPersistedOwnership{}, nil, err
 		}
+		knownCalls = conversation.transcriptKnownCalls
 	}
-	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), storeOwnership, unresolvedCalls, nil
+	return conversation.results(path, machine, rawSessionID, info, malformed, storeUsage), storeOwnership, knownCalls, nil
 }
 
 func (b *copilotSessionBuilder) result(

@@ -1324,3 +1324,262 @@ INSERT INTO sessions VALUES ('many-unresolved');`)
 	require.NoError(t, err)
 	assert.Equal(t, 10+childCount*2, daily.Totals.OutputTokens, "daily analytics must attribute parent and all 70 children exactly once")
 }
+
+func TestCopilotSubagentStoreFirstDelayedReplyAndTaskLinkSurviveStoreDeletion(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, "session-store.db")
+	store, err := sql.Open("sqlite3", storePath)
+	require.NoError(t, err)
+	_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('storefirst');
+INSERT INTO assistant_usage_events VALUES
+  (1,'storefirst',NULL,NULL,'gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z'),
+  (2,'storefirst','child-a','call-a','gpt-5.4',150,30,0,0,0,'2026-11-01T10:00:02Z');`)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	// Transcript initially has only the parent task call — no child reply or
+	// subagent.* event has arrived yet.
+	path := filepath.Join(root, "session-state", "storefirst", "events.jsonl")
+	initial := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"storefirst"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(initial))
+
+	archive := dbtest.OpenTestDB(t)
+	newEngine := func() *agentsync.Engine {
+		eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(eng.Close)
+		return eng
+	}
+
+	const (
+		parentID = "copilot:storefirst"
+		childID  = "copilot:storefirst:agent:child-a"
+	)
+
+	// Sync 1: store identifies child-a for call-a before any child reply exists.
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+
+	parentMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 1)
+	require.Len(t, parentMsgs[0].ToolCalls, 1)
+	assert.Equal(t, childID, parentMsgs[0].ToolCalls[0].SubagentSessionID)
+
+	// Delete session-store.db completely before any child reply arrives.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := os.Remove(storePath + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			require.NoError(t, err)
+		}
+	}
+
+	// Sync 2 (cold engine + ResyncAll): task link to child-a must survive even
+	// without any child messages in events.jsonl.
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+	resyncStats := newEngine().ResyncAll(t.Context(), nil)
+	require.Zero(t, resyncStats.Failed)
+	require.False(t, resyncStats.Aborted)
+
+	parentMsgs, err = archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 1)
+	require.Len(t, parentMsgs[0].ToolCalls, 1)
+	assert.Equal(t, childID, parentMsgs[0].ToolCalls[0].SubagentSessionID,
+		"parent task call must retain child link after store deletion and ResyncAll")
+
+	// Append a delayed child reply that carries parentToolCallId without agentId.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"parentToolCallId":"call-a","content":"Delayed child reply","model":"gpt-5.4","outputTokens":40}}` + "\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	// Sync 3 (cold engine, store still deleted): delayed reply must route to
+	// child-a without misattribution or double-counting.
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+
+	parentMsgs, err = archive.GetAllMessages(t.Context(), parentID)
+	require.NoError(t, err)
+	require.Len(t, parentMsgs, 1, "delayed reply must not be attributed to parent")
+	require.Len(t, parentMsgs[0].ToolCalls, 1)
+	assert.Equal(t, childID, parentMsgs[0].ToolCalls[0].SubagentSessionID)
+
+	childMsgs, err := archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	require.Len(t, childMsgs, 1)
+	assert.Equal(t, "Delayed child reply", childMsgs[0].Content)
+
+	parentUsage, err := archive.GetSessionUsage(t.Context(), parentID, true)
+	require.NoError(t, err)
+	require.NotNil(t, parentUsage)
+	assert.Equal(t, 20, parentUsage.TotalOutputTokens)
+
+	childUsage, err := archive.GetSessionUsage(t.Context(), childID, true)
+	require.NoError(t, err)
+	require.NotNil(t, childUsage)
+	assert.Equal(t, 40, childUsage.TotalOutputTokens)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 60, daily.Totals.OutputTokens)
+}
+
+func TestCopilotSubagentParentTrashAndDeleteCascadeToChildren(t *testing.T) {
+	root := t.TempDir()
+	const (
+		convID   = "cascade-conv"
+		parentID = "copilot:" + convID
+		childID  = parentID + ":agent:child-a"
+	)
+	path := filepath.Join(root, "session-state", convID, "events.jsonl")
+	initial := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"cascade-conv"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":20,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+		`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+		`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Child turn 1","outputTokens":50}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(initial))
+
+	archive := dbtest.OpenTestDB(t)
+	engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+		Machine:   "local",
+	})
+	t.Cleanup(engine.Close)
+
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+	// 1. SoftDeleteSession(parent) cascades to already-split child-a.
+	require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
+
+	parent, err := archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	assert.NotNil(t, parent.DeletedAt)
+
+	child, err := archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	assert.NotNil(t, child.DeletedAt, "trashing Copilot parent must also trash stored :agent: children")
+
+	children, err := archive.GetChildSessions(t.Context(), parentID)
+	require.NoError(t, err)
+	assert.Empty(t, children)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Zero(t, daily.Totals.OutputTokens)
+
+	// Appending while trashed must not resurrect or update either row.
+	appendLine := func(line string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		require.NoError(t, err)
+		_, err = f.WriteString(line + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+	appendLine(`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"parentToolCallId":"call-a","content":"Child turn 2","outputTokens":10}}`)
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+	child, err = archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	assert.NotNil(t, child.DeletedAt)
+	childMsgs, err := archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	assert.Len(t, childMsgs, 1, "trashed child must not ingest updates while trashed")
+
+	// 2. RestoreSession(parent) restores both parent and child-a and picks up changes.
+	restored, err := archive.RestoreSession(t.Context(), parentID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), restored)
+
+	child, err = archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	assert.Nil(t, child.DeletedAt, "restoring Copilot parent must restore cascaded :agent: children")
+
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	childMsgs, err = archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	assert.Len(t, childMsgs, 2, "restored child must sync changes appended while trashed")
+
+	// 3. Batch SoftDeleteSessions(parent) also cascades; restoring only child-a
+	// lets child-a continue updating while parent stays trashed.
+	trashedCount, err := archive.SoftDeleteSessions(t.Context(), []string{parentID})
+	require.NoError(t, err)
+	assert.Equal(t, 2, trashedCount)
+
+	_, err = archive.RestoreSession(t.Context(), childID)
+	require.NoError(t, err)
+	assert.False(t, archive.IsSessionTrashed(t.Context(), childID),
+		"explicitly restored child must not stay frozen by trashed parent")
+
+	appendLine(`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:05Z","data":{"parentToolCallId":"call-a","content":"Child turn 3","outputTokens":15}}`)
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	childMsgs, err = archive.GetAllMessages(t.Context(), childID)
+	require.NoError(t, err)
+	assert.Len(t, childMsgs, 3, "explicitly restored child must keep syncing")
+
+	parent, err = archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	assert.NotNil(t, parent.DeletedAt)
+
+	_, err = archive.RestoreSession(t.Context(), parentID)
+	require.NoError(t, err)
+
+	// 4. Trashing only child-a leaves parent active.
+	require.NoError(t, archive.SoftDeleteSession(t.Context(), childID))
+	parent, err = archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	assert.Nil(t, parent.DeletedAt, "trashing a single child must leave parent active")
+	_, err = archive.RestoreSession(t.Context(), childID)
+	require.NoError(t, err)
+
+	// 5. Permanently deleting parent immediately deletes stored child-a too.
+	require.NoError(t, archive.DeleteSession(t.Context(), parentID))
+
+	parent, err = archive.GetSessionFull(t.Context(), parentID)
+	require.NoError(t, err)
+	assert.Nil(t, parent)
+
+	child, err = archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	assert.Nil(t, child, "permanently deleting Copilot parent must delete stored :agent: children immediately")
+
+	daily, err = archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Zero(t, daily.Totals.OutputTokens)
+
+	// Subsequent sync must not resurrect either row.
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	child, err = archive.GetSessionFull(t.Context(), childID)
+	require.NoError(t, err)
+	assert.Nil(t, child)
+}

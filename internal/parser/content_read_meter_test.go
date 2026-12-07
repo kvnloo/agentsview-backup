@@ -44,8 +44,8 @@ func TestCopilotTranscriptMetersBytesRead(t *testing.T) {
 				cancel()
 			}
 			var meter ContentReadMeter
-			_, err := newCopilotSourceCache().transcript(
-				WithContentReadMeter(ctx, &meter), path, staleInfo, nil,
+			_, _, err := newCopilotSourceCache().transcript(
+				WithContentReadMeter(ctx, &meter), path, staleInfo, nil, false,
 			)
 			if tt.cancel {
 				require.ErrorIs(t, err, context.Canceled)

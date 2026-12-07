@@ -13,6 +13,7 @@ import (
 	"log"
 	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1463,6 +1464,7 @@ const sessionTrashedQuery = `SELECT EXISTS (
 				)
 			)
 			AND id = substr(?1, 1, instr(?1, ':agent:') - 1)
+			AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND deleted_at IS NULL)
 		)
 	)
 )`
@@ -1487,6 +1489,19 @@ func isCopilotSubagentSessionID(id string) bool {
 	}
 	if idx := strings.Index(prefix, "~copilot:"); idx >= 0 {
 		return len(prefix) > idx+len("~copilot:")
+	}
+	return false
+}
+
+func isCopilotRootSessionID(id string) bool {
+	if strings.Contains(id, ":agent:") {
+		return false
+	}
+	if strings.HasPrefix(id, "copilot:") {
+		return len(id) > len("copilot:")
+	}
+	if idx := strings.Index(id, "~copilot:"); idx >= 0 {
+		return len(id) > idx+len("~copilot:")
 	}
 	return false
 }
@@ -6215,7 +6230,7 @@ func deleteSessionsTx(ctx context.Context, tx *sql.Tx, where string, args ...any
 	if err != nil {
 		return 0, err
 	}
-	if threadScope {
+	if threadScope || slices.ContainsFunc(ids, isCopilotRootSessionID) {
 		pages, err := purgeExcludedSessionsTx(ctx, tx, true)
 		if err != nil {
 			return 0, err
@@ -6714,10 +6729,22 @@ func (db *DB) FindPruneCandidates(ctx context.Context,
 }
 
 // SoftDeleteSession moves an active session to user trash. Source availability
-// is independent and is left unchanged.
+// is independent and is left unchanged. Trashing a Copilot conversation root
+// also trashes its stored :agent: subagent children so they do not stay visible
+// while blocked from syncing.
 func (db *DB) SoftDeleteSession(ctx context.Context, id string) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	if isCopilotRootSessionID(id) {
+		_, err := db.getWriter().Exec(ctx,
+			`UPDATE sessions
+			 SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			 WHERE (id = ? OR (id > ? AND id < ?)) AND deleted_at IS NULL`,
+			id, id+":agent:", id+":agent;",
+		)
+		return err
+	}
 	_, err := db.getWriter().Exec(ctx,
 		`UPDATE sessions
 		 SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
@@ -6768,6 +6795,24 @@ func (db *DB) SoftDeleteSessions(ctx context.Context, ids []string) (int, error)
 		}
 		n, _ := res.RowsAffected()
 		total += int(n)
+
+		for _, id := range batch {
+			if !isCopilotRootSessionID(id) {
+				continue
+			}
+			childRes, err := tx.ExecContext(ctx,
+				`UPDATE sessions
+				 SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+				     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+				 WHERE id > ? AND id < ? AND deleted_at IS NULL`,
+				id+":agent:", id+":agent;",
+			)
+			if err != nil {
+				return 0, fmt.Errorf("soft-deleting copilot subagents for %s: %w", id, err)
+			}
+			cn, _ := childRes.RowsAffected()
+			total += int(cn)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -6822,6 +6867,24 @@ func (db *DB) RestoreSession(ctx context.Context, id string) (int64, error) {
 			"DELETE FROM local_session_source_baselines WHERE session_id = ?", id,
 		); err != nil {
 			return 0, err
+		}
+		if isCopilotRootSessionID(id) {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sessions
+				 SET deleted_at = NULL,
+				     data_version = ?,
+				     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+				 WHERE id > ? AND id < ? AND deleted_at IS NOT NULL`,
+				max(CurrentDataVersion()-1, 0), id+":agent:", id+":agent;",
+			); err != nil {
+				return 0, err
+			}
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM local_session_source_baselines WHERE session_id > ? AND session_id < ?",
+				id+":agent:", id+":agent;",
+			); err != nil {
+				return 0, err
+			}
 		}
 		// The source may have changed while this member was in trash. Force the
 		// next sync to reparse it instead of trusting a digest persisted while

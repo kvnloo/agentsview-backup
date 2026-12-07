@@ -151,7 +151,6 @@ type copilotConversation struct {
 	spawns                map[string]string
 	unresolvedParentTools map[string]struct{}
 	transcriptKnownCalls  map[string]bool
-	transcriptRefCalls    map[string]bool
 	unidentifiedModels    map[string]string
 	hasPersistedChildren  bool
 	conversationReceipts  int
@@ -164,7 +163,6 @@ func newCopilotConversation() *copilotConversation {
 		spawns:                make(map[string]string),
 		unresolvedParentTools: make(map[string]struct{}),
 		transcriptKnownCalls:  make(map[string]bool),
-		transcriptRefCalls:    make(map[string]bool),
 		unidentifiedModels:    make(map[string]string),
 	}
 }
@@ -222,17 +220,6 @@ func (c *copilotConversation) agent(id string) *copilotSubagent {
 	return agent
 }
 
-func (c *copilotConversation) transcriptUnresolvedCalls() []string {
-	var unresolved []string
-	for callID := range c.transcriptRefCalls {
-		if !c.transcriptKnownCalls[callID] {
-			unresolved = append(unresolved, callID)
-		}
-	}
-	sort.Strings(unresolved)
-	return unresolved
-}
-
 func (c *copilotConversation) processLine(ctx context.Context, line string) {
 	rawAgentID := gjson.Get(line, "agentId").Str
 	id := rawAgentID
@@ -249,8 +236,6 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 		if callID != "" {
 			if rawAgentID != "" {
 				c.transcriptKnownCalls[callID] = true
-			} else {
-				c.transcriptRefCalls[callID] = true
 			}
 			if id != "" {
 				c.recordSpawn(callID, id)
@@ -261,12 +246,8 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 			}
 		}
 	}
-	if parentCallID != "" {
-		if rawAgentID != "" {
-			c.transcriptKnownCalls[parentCallID] = true
-		} else {
-			c.transcriptRefCalls[parentCallID] = true
-		}
+	if parentCallID != "" && rawAgentID != "" {
+		c.transcriptKnownCalls[parentCallID] = true
 	}
 	if id != "" && parentCallID != "" {
 		c.recordSpawn(parentCallID, id)

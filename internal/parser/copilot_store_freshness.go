@@ -42,12 +42,15 @@ type copilotSourceCache struct {
 const copilotTranscriptFingerprintVersion = 2
 
 type copilotTranscriptFingerprint struct {
-	FormatVersion     int `json:"FormatVersion,omitempty"`
-	Stat              uint64
-	Size, Mtime       int64
-	Hash, SessionID   string
-	UsesStore         bool
-	UnresolvedCallIDs []string `json:"UnresolvedCallIDs,omitempty"`
+	FormatVersion   int `json:"FormatVersion,omitempty"`
+	Stat            uint64
+	Size, Mtime     int64
+	Hash, SessionID string
+	UsesStore       bool
+	// KnownCallIDs is populated in memory when scanning the transcript and
+	// omitted from the serialized file_hash so real multi-subagent sessions
+	// keep a fixed-size fingerprint.
+	KnownCallIDs map[string]bool `json:"-"`
 }
 
 func (f copilotTranscriptFingerprint) encode() (string, error) {
@@ -85,20 +88,38 @@ type copilotEncodedOwnership struct {
 	HasStoreChild bool                `json:"h,omitempty"`
 }
 
-func filterCopilotSpawns(spawns map[string]string, allowedCallIDs []string) map[string]string {
-	if len(spawns) == 0 || len(allowedCallIDs) == 0 {
+func dropKnownCopilotSpawns(spawns map[string]string, knownCallIDs map[string]bool) map[string]string {
+	if len(spawns) == 0 {
 		return nil
 	}
-	var filtered map[string]string
-	for _, callID := range allowedCallIDs {
-		if agentID := spawns[callID]; agentID != "" {
-			if filtered == nil {
-				filtered = make(map[string]string)
+	if len(knownCallIDs) == 0 {
+		return spawns
+	}
+	var kept map[string]string
+	for callID, agentID := range spawns {
+		if callID != "" && agentID != "" && !knownCallIDs[callID] {
+			if kept == nil {
+				kept = make(map[string]string)
 			}
-			filtered[callID] = agentID
+			kept[callID] = agentID
 		}
 	}
-	return filtered
+	return kept
+}
+
+func restoreCopilotStoreHash(value string) (string, bool) {
+	if rest, ok := strings.CutPrefix(value, "copilot-session:v4:"); ok {
+		parts := strings.SplitN(rest, ":", 2)
+		if len(parts) == 2 {
+			return parts[1], true
+		}
+	} else if rest, ok := strings.CutPrefix(value, "copilot-session:v5:"); ok {
+		parts := strings.SplitN(rest, ":", 3)
+		if len(parts) == 3 {
+			return parts[2], true
+		}
+	}
+	return "", false
 }
 
 func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error) {
@@ -188,9 +209,9 @@ func restoreCopilotPersistedOwnership(value string) copilotPersistedOwnership {
 }
 
 func mergeCopilotFingerprintOwnership(
-	hash string, storeOwnership copilotPersistedOwnership, unresolvedCallIDs []string,
+	hash string, storeOwnership copilotPersistedOwnership, knownCallIDs map[string]bool,
 ) string {
-	if hash == "" || storeOwnership.empty() {
+	if hash == "" || (storeOwnership.empty() && len(knownCallIDs) == 0) {
 		return hash
 	}
 	var encodedTranscript, storeHash string
@@ -211,7 +232,7 @@ func mergeCopilotFingerprintOwnership(
 	}
 	prior := restoreCopilotPersistedOwnership(hash)
 	merged := mergeCopilotOwnership(prior, storeOwnership)
-	merged.Spawns = filterCopilotSpawns(merged.Spawns, unresolvedCallIDs)
+	merged.Spawns = dropKnownCopilotSpawns(merged.Spawns, knownCallIDs)
 	if merged.empty() || prior.equal(merged) {
 		return hash
 	}
@@ -271,7 +292,7 @@ func newCopilotSourceCache() *copilotSourceCache {
 	}
 }
 
-func (c *copilotSourceCache) transcript(ctx context.Context, path string, info os.FileInfo, load StoredFingerprintLookup) (copilotTranscriptFingerprint, error) {
+func (c *copilotSourceCache) transcript(ctx context.Context, path string, info os.FileInfo, load StoredFingerprintLookup, requireKnown bool) (copilotTranscriptFingerprint, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	workspace := copilotWorkspacePath(path)
@@ -280,21 +301,21 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 		paths = append(paths, workspace)
 	}
 	stat := fileStatTupleDigest(0xC3, paths...)
-	if prior, ok := c.transcripts[path]; ok && stat != 0 && prior.Stat == stat {
-		return prior, nil
+	if prior, ok := c.transcripts[path]; ok && stat != 0 && prior.Stat == stat && (!requireKnown || prior.KnownCallIDs != nil) {
+		return prior, prior.KnownCallIDs == nil, nil
 	}
-	if load != nil && stat != 0 {
+	if !requireKnown && load != nil && stat != 0 {
 		if value, ok := load(path); ok {
 			if prior, valid := restoreCopilotTranscriptFingerprint(value, stat); valid {
 				c.transcripts[path] = prior
-				return prior, nil
+				return prior, true, nil
 			}
 		}
 	}
 	file, err := os.Open(path)
 	if err != nil {
 		delete(c.transcripts, path)
-		return copilotTranscriptFingerprint{}, err
+		return copilotTranscriptFingerprint{}, false, err
 	}
 	defer file.Close()
 	c.transcriptBytes += info.Size()
@@ -304,12 +325,12 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	h := sha256.New()
 	var started time.Time
 	sessionID := ""
-	var knownCallIDs, referencedCallIDs map[string]bool
+	knownCallIDs := make(map[string]bool)
 	lr := newLineReaderContext(ctx, io.TeeReader(counted, h), maxLineSize)
 	defer releaseLineReader(lr)
 	for {
 		if err := ctx.Err(); err != nil {
-			return copilotTranscriptFingerprint{}, err
+			return copilotTranscriptFingerprint{}, false, err
 		}
 		line, ok := lr.next()
 		if !ok {
@@ -332,52 +353,27 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 			}
 		}
 		agentID := gjson.Get(line, "agentId").Str
-		if strings.HasPrefix(typ, "subagent.") {
-			if callID := gjson.Get(line, "data.toolCallId").Str; callID != "" {
-				if agentID != "" {
-					if knownCallIDs == nil {
-						knownCallIDs = make(map[string]bool)
-					}
+		if agentID != "" {
+			if strings.HasPrefix(typ, "subagent.") {
+				if callID := gjson.Get(line, "data.toolCallId").Str; callID != "" {
 					knownCallIDs[callID] = true
-				} else {
-					if referencedCallIDs == nil {
-						referencedCallIDs = make(map[string]bool)
-					}
-					referencedCallIDs[callID] = true
 				}
 			}
-		}
-		if parentCallID := gjson.Get(line, "data.parentToolCallId").Str; parentCallID != "" {
-			if agentID != "" {
-				if knownCallIDs == nil {
-					knownCallIDs = make(map[string]bool)
-				}
+			if parentCallID := gjson.Get(line, "data.parentToolCallId").Str; parentCallID != "" {
 				knownCallIDs[parentCallID] = true
-			} else {
-				if referencedCallIDs == nil {
-					referencedCallIDs = make(map[string]bool)
-				}
-				referencedCallIDs[parentCallID] = true
 			}
 		}
 	}
 	if err := lr.Err(); err != nil {
-		return copilotTranscriptFingerprint{}, err
+		return copilotTranscriptFingerprint{}, false, err
 	}
-	var unresolvedCallIDs []string
-	for callID := range referencedCallIDs {
-		if !knownCallIDs[callID] {
-			unresolvedCallIDs = append(unresolvedCallIDs, callID)
-		}
-	}
-	sort.Strings(unresolvedCallIDs)
 	if sessionID == "" {
 		sessionID = sessionIDFromPath(path)
 	}
 	if workspace != "" {
 		data, err := os.ReadFile(workspace)
 		if err != nil && !os.IsNotExist(err) {
-			return copilotTranscriptFingerprint{}, err
+			return copilotTranscriptFingerprint{}, false, err
 		}
 		fmt.Fprintf(h, "\x00workspace:%d\x00", len(data))
 		h.Write(data)
@@ -387,11 +383,11 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 		FormatVersion: copilotTranscriptFingerprintVersion,
 		Stat:          stat, Size: size, Mtime: mtime,
 		Hash: hex.EncodeToString(h.Sum(nil)), SessionID: sessionID,
-		UsesStore:         !started.Before(copilotUsageBasedPricingStartedAt),
-		UnresolvedCallIDs: unresolvedCallIDs,
+		UsesStore:    !started.Before(copilotUsageBasedPricingStartedAt),
+		KnownCallIDs: knownCallIDs,
 	}
 	c.transcripts[path] = result
-	return result, nil
+	return result, false, nil
 }
 
 func (c *copilotSourceCache) usageHash(ctx context.Context, path, sessionID string) (string, copilotPersistedOwnership, error) {

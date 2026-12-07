@@ -188,19 +188,34 @@ VALUES ('legacy-fp', 'child-a', 'call-a', 'gpt-5.4', 10, 5, '2026-11-01T10:00:01
 				`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":"call-a","content":"ok","outputTokens":5}}`+"\n",
 		), 0o644))
 
-		// Build a pre-210 v4 fingerprint (FormatVersion == 0, matching current stat).
+		// Build a pre-210 v4 fingerprint (FormatVersion == 0) using the exact
+		// same composite stat tuple (events.jsonl + workspace.yaml) that the
+		// cache checks, so only the FormatVersion guard forces a rescan.
 		info, err := os.Stat(path)
 		require.NoError(t, err)
-		legacyEncoded, err := (copilotTranscriptFingerprint{
-			Stat:      fileStatTupleDigest(0xC3, path),
+		stat := fileStatTupleDigest(0xC3, path, copilotWorkspacePath(path))
+		baseFP := copilotTranscriptFingerprint{
+			Stat:      stat,
 			Size:      info.Size(),
 			Mtime:     info.ModTime().UnixNano(),
 			Hash:      "legacy-digest",
 			SessionID: "legacy-fp",
 			UsesStore: true,
-		}).encode()
+		}
+		legacyEncoded, err := baseFP.encode()
 		require.NoError(t, err)
 		legacyHash := "copilot-session:v4:" + legacyEncoded + ":old-store-hash"
+
+		currentFP := baseFP
+		currentFP.FormatVersion = copilotTranscriptFingerprintVersion
+		currentEncoded, err := currentFP.encode()
+		require.NoError(t, err)
+		currentHash := "copilot-session:v4:" + currentEncoded + ":old-store-hash"
+
+		_, legacyRestored := restoreCopilotTranscriptFingerprint(legacyHash, stat)
+		assert.False(t, legacyRestored, "pre-210 v4 fingerprint (FormatVersion 0) must not restore")
+		_, currentRestored := restoreCopilotTranscriptFingerprint(currentHash, stat)
+		assert.True(t, currentRestored, "matching stat with current FormatVersion must restore without rescan")
 
 		provider := newCopilotTestProvider(t, root)
 		sources, err := provider.Discover(t.Context())
@@ -211,7 +226,7 @@ VALUES ('legacy-fp', 'child-a', 'call-a', 'gpt-5.4', 10, 5, '2026-11-01T10:00:01
 			return legacyHash, true
 		})
 		require.NoError(t, err)
-		assert.Positive(t, provider.sources.cache.transcriptBytes, "legacy v4 fingerprint must rescan transcript to compute UnresolvedCallIDs")
+		assert.Positive(t, provider.sources.cache.transcriptBytes, "legacy v4 fingerprint must rescan transcript to populate ownership metadata")
 		ownership := restoreCopilotPersistedOwnership(fp.Hash)
 		assert.True(t, ownership.HasStoreChild)
 		assert.Equal(t, map[string]string{"call-a": "child-a"}, ownership.Spawns)

@@ -24,6 +24,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/rawcapture"
 	"go.kenn.io/agentsview/internal/rawcheckpoint"
 	"go.kenn.io/agentsview/internal/rawclient"
 	"go.kenn.io/agentsview/internal/rawsync"
@@ -911,17 +912,109 @@ func TestDaemonRawSyncCaptureErrorPersistsAcrossEmptyDrainAndDoesNotStarveUpload
 		assert.Equal(t, drainsAfterFirstTick+1, drainsAfterFailedBatchRetry,
 			"failed capture batch retry must still drain queued uploads")
 
-		// Once capture succeeds on retry, the capture error clears cleanly.
+		// An unrelated succeeding watch batch clears only the batch error, NOT
+		// the unresolved initial audit error.
 		rt.mu.Lock()
 		rt.batchErr = nil
-		rt.auditErr = nil
 		rt.mu.Unlock()
 		time.Sleep(time.Minute)
 		synctest.Wait()
 
 		snap = board.Snapshot()
+		assert.Equal(t, rawwatch.StateError, snap.State,
+			"unrelated batch success must not clear unresolved audit error")
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		// Once the periodic audit itself succeeds, the audit error clears cleanly.
+		rt.mu.Lock()
+		rt.auditErr = nil
+		rt.mu.Unlock()
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+
+		snap = board.Snapshot()
 		assert.Equal(t, rawwatch.StateRunning, snap.State)
 		assert.Empty(t, snap.LastError)
+		runner.Stop()
+	})
+}
+
+func TestDaemonRawSyncOutboxCapacityDegradationReportsErrorNotUpToDate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv("AGENTSVIEW_RAW_SYNC_URL", "")
+		t.Setenv("AGENTSVIEW_RAW_SYNC_DEVICE_ID", "")
+		t.Setenv("AGENTSVIEW_RAW_SYNC_CREDENTIAL", "")
+
+		dataDir := t.TempDir()
+		credPath := writePrivateRawSyncCredential(t, dataDir, "avdc_cap_limit")
+		claudeDir := filepath.Join(t.TempDir(), "claude-projects")
+		projDir := filepath.Join(claudeDir, "-tmp-big")
+		require.NoError(t, os.MkdirAll(projDir, 0o700))
+		// Write a transcript larger than the isolated 1 KiB outbox limit so the
+		// initial audit hits ErrOutboxFull and marks root coverage degraded.
+		bigLine := fmt.Sprintf(`{"type":"user","uuid":"u1","sessionId":"big-1","timestamp":"2026-12-06T10:00:00Z","message":{"role":"user","content":"%s"}}`+"\n",
+			bytes.Repeat([]byte("x"), 2048))
+		require.NoError(t, os.WriteFile(filepath.Join(projDir, "big-1.jsonl"), []byte(bigLine), 0o600))
+
+		cfg := config.Config{
+			DataDir: dataDir,
+			AgentDirs: map[parser.AgentType][]string{
+				parser.AgentClaude: {claudeDir},
+			},
+			RawSync: config.RawSyncConfig{
+				Upload:         true,
+				Server:         "https://hub.example.test",
+				DeviceID:       "dev-cap-limit",
+				CredentialFile: credPath,
+			},
+		}
+
+		board := rawwatch.NewStatusBoard(true)
+		runner := newDaemonRawSync(cfg, board, daemonRawSyncOptions{
+			SharedWatcher: true,
+			Debounce:      2 * time.Second,
+			AuditInterval: 15 * time.Minute,
+			RetryInterval: time.Minute,
+			OpenRuntime: func(ctx context.Context, appCfg config.Config, conn rawSyncConnection, auditLimit int) (daemonRawSyncRuntime, error) {
+				providers, roots, err := rawSyncProvidersAndRoots(ctx, appCfg)
+				if err != nil {
+					return nil, err
+				}
+				store, err := rawcheckpoint.OpenWithOptions(ctx, rawSyncCheckpointPath(appCfg.DataDir), rawcheckpoint.Options{
+					MaxOutboxBytes: 1024,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if err := store.EnsureDevice(ctx, conn.DeviceID); err != nil {
+					_ = store.Close()
+					return nil, err
+				}
+				if err := store.EnsureDestination(ctx, conn.Server); err != nil {
+					_ = store.Close()
+					return nil, err
+				}
+				capturer := rawcapture.New(store)
+				auditor := rawwatch.NewAuditor(store, capturer, auditLimit)
+				worker := rawwatch.NewWorker(providers, capturer, auditor, nil)
+				return &rawSyncRuntime{
+					store:   store,
+					auditor: auditor,
+					worker:  worker,
+					roots:   roots,
+				}, nil
+			},
+		})
+
+		runner.Start(t.Context())
+		synctest.Wait()
+
+		snap := board.Snapshot()
+		assert.Zero(t, snap.PendingGenerations)
+		assert.Equal(t, rawwatch.StateError, snap.State,
+			"outbox capacity degradation must report error, not up to date")
+		assert.Equal(t, "local outbox is full", snap.LastError)
+
 		runner.Stop()
 	})
 }

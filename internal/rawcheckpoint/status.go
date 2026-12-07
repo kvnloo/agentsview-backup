@@ -146,6 +146,11 @@ func (s *Store) readClientStatus(ctx context.Context, includeDetails bool) (Clie
 		if err != nil {
 			return ClientStatus{}, err
 		}
+	} else {
+		status.Coverage, err = clientDegradedCoverageStatuses(ctx, tx)
+		if err != nil {
+			return ClientStatus{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return ClientStatus{}, fmt.Errorf("rawcheckpoint: commit status snapshot: %w", err)
@@ -322,9 +327,27 @@ func clientCoverageStatuses(
 	ctx context.Context,
 	query checkpointQueryer,
 ) ([]CoverageState, error) {
-	rows, err := query.QueryContext(ctx, `SELECT provider, configured_root_id,
+	return queryCoverageStatuses(ctx, query, `SELECT provider, configured_root_id,
 		state, reason, degraded_at, recovered_at, updated_at FROM raw_coverage
 		ORDER BY provider, configured_root_id`)
+}
+
+func clientDegradedCoverageStatuses(
+	ctx context.Context,
+	query checkpointQueryer,
+) ([]CoverageState, error) {
+	return queryCoverageStatuses(ctx, query, `SELECT provider, configured_root_id,
+		state, reason, degraded_at, recovered_at, updated_at FROM raw_coverage
+		WHERE state = 'degraded'
+		ORDER BY provider, configured_root_id`)
+}
+
+func queryCoverageStatuses(
+	ctx context.Context,
+	query checkpointQueryer,
+	stmt string,
+) ([]CoverageState, error) {
+	rows, err := query.QueryContext(ctx, stmt)
 	if err != nil {
 		return nil, fmt.Errorf("rawcheckpoint: read coverage status: %w", err)
 	}

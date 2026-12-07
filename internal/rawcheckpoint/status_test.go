@@ -329,7 +329,8 @@ func TestClientStatusTracksLastAcceptedDistinctFromNewerCapturesAndOldestPending
 	assert.Equal(t, capture2Time, *status.OldestPendingCapturedAt)
 	assert.Equal(t, 2, status.PendingGenerations)
 
-	// ClientSummary returns the same aggregate fields without per-source scans.
+	// ClientSummary returns the same aggregate fields without per-source scans,
+	// omitting healthy coverage rows.
 	summary, err := store.ClientSummary(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, summary.Sources)
@@ -338,4 +339,14 @@ func TestClientStatusTracksLastAcceptedDistinctFromNewerCapturesAndOldestPending
 	expectedSummary.Sources = nil
 	expectedSummary.Coverage = nil
 	assert.Equal(t, expectedSummary, summary)
+
+	// When a capture exceeds the outbox capacity, ClientSummary surfaces the
+	// degraded coverage row so daemon health cannot report "up to date".
+	_, err = store.ReserveCapture(t.Context(), root.ID, (1<<20)+1)
+	require.ErrorIs(t, err, ErrOutboxFull)
+	degradedSummary, err := store.ClientSummary(t.Context())
+	require.NoError(t, err)
+	require.Len(t, degradedSummary.Coverage, 1)
+	assert.Equal(t, CoverageDegraded, degradedSummary.Coverage[0].State)
+	assert.Equal(t, "outbox_full", degradedSummary.Coverage[0].Reason)
 }

@@ -200,6 +200,47 @@ func TestStatusBoardStallDetection(t *testing.T) {
 		assert.Empty(t, snap.LastError)
 	})
 
+	t.Run("audit error is not cleared by single-batch capture clear", func(t *testing.T) {
+		freshBoard := NewStatusBoardWithClock(true, func() time.Time { return now })
+		freshBoard.SetState(StateRunning, "")
+		freshBoard.RecordAuditError("permission denied")
+		freshBoard.ClearCaptureError()
+
+		snap := freshBoard.Snapshot()
+		assert.Equal(t, StateError, snap.State)
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		freshBoard.ClearAuditError()
+		snap = freshBoard.Snapshot()
+		assert.Equal(t, StateRunning, snap.State)
+		assert.Empty(t, snap.LastError)
+	})
+
+	t.Run("degraded outbox_full coverage surfaces error until coverage recovers", func(t *testing.T) {
+		freshBoard := NewStatusBoardWithClock(true, func() time.Time { return now })
+		freshBoard.SetState(StateRunning, "")
+		degradedAt := base.Add(-time.Minute)
+		freshBoard.UpdateCheckpoint(rawcheckpoint.ClientStatus{
+			DeviceID: "dev-1",
+			Coverage: []rawcheckpoint.CoverageState{{
+				Provider:         "claude",
+				ConfiguredRootID: "root-1",
+				State:            rawcheckpoint.CoverageDegraded,
+				Reason:           "outbox_full",
+				DegradedAt:       &degradedAt,
+			}},
+		})
+
+		snap := freshBoard.Snapshot()
+		assert.Equal(t, StateError, snap.State)
+		assert.Equal(t, "local outbox is full", snap.LastError)
+
+		freshBoard.UpdateCheckpoint(rawcheckpoint.ClientStatus{DeviceID: "dev-1"})
+		snap = freshBoard.Snapshot()
+		assert.Equal(t, StateRunning, snap.State)
+		assert.Empty(t, snap.LastError)
+	})
+
 	t.Run("disabled board produces no status lines", func(t *testing.T) {
 		disabled := NewStatusBoard(false)
 		assert.Nil(t, StatusLines(disabled.Snapshot()))

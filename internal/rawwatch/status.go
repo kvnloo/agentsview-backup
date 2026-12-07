@@ -80,6 +80,10 @@ type StatusBoard struct {
 	lastErrorAt             *time.Time
 	captureError            string
 	captureErrorAt          *time.Time
+	auditError              string
+	auditErrorAt            *time.Time
+	degradedReason          string
+	degradedAt              *time.Time
 }
 
 // NewStatusBoard constructs a status board for daemon raw capture.
@@ -138,9 +142,8 @@ func (b *StatusBoard) ClearError() {
 	b.lastErrorAt = nil
 }
 
-// RecordCaptureError saves a classified, path-free local capture or audit
-// failure separately from upload failures so empty upload drains cannot mask
-// uncaptured sources.
+// RecordCaptureError saves a classified, path-free local change-batch capture
+// failure separately from upload and audit failures.
 func (b *StatusBoard) RecordCaptureError(reason string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -152,8 +155,8 @@ func (b *StatusBoard) RecordCaptureError(reason string) {
 	b.captureErrorAt = &now
 }
 
-// ClearCaptureError clears the last local capture or audit failure after a
-// capture or audit pass succeeds.
+// ClearCaptureError clears the last local change-batch capture failure after a
+// batch or audit pass completes its capture phase.
 func (b *StatusBoard) ClearCaptureError() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -161,8 +164,30 @@ func (b *StatusBoard) ClearCaptureError() {
 	b.captureErrorAt = nil
 }
 
-// UpdateCheckpoint refreshes durable outbox and timestamp metrics from the
-// local checkpoint snapshot.
+// RecordAuditError saves a classified, path-free periodic/initial audit
+// failure so an unrelated single-source change batch cannot clear it.
+func (b *StatusBoard) RecordAuditError(reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if strings.TrimSpace(reason) == "" {
+		reason = "audit failed"
+	}
+	now := b.now().UTC()
+	b.auditError = reason
+	b.auditErrorAt = &now
+}
+
+// ClearAuditError clears the last audit failure after a full/periodic audit
+// completes its capture phase.
+func (b *StatusBoard) ClearAuditError() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.auditError = ""
+	b.auditErrorAt = nil
+}
+
+// UpdateCheckpoint refreshes durable outbox, timestamp, and degraded-coverage
+// metrics from the local checkpoint snapshot.
 func (b *StatusBoard) UpdateCheckpoint(status rawcheckpoint.ClientStatus) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -178,6 +203,37 @@ func (b *StatusBoard) UpdateCheckpoint(status rawcheckpoint.ClientStatus) {
 	b.outbox = status.Outbox
 	b.retryAt = cloneTimePtr(status.RetryAt)
 	b.permanentFailures = status.PermanentFailures
+	b.degradedReason = ""
+	b.degradedAt = nil
+	for _, cov := range status.Coverage {
+		if cov.State != rawcheckpoint.CoverageDegraded {
+			continue
+		}
+		reason := classifyCoverageReason(cov.Reason)
+		at := cov.DegradedAt
+		if at == nil && !cov.UpdatedAt.IsZero() {
+			t := cov.UpdatedAt.UTC()
+			at = &t
+		}
+		if b.degradedReason == "" || (at != nil && (b.degradedAt == nil || at.After(*b.degradedAt))) {
+			b.degradedReason = reason
+			b.degradedAt = cloneTimePtr(at)
+		}
+	}
+}
+
+func classifyCoverageReason(reason string) string {
+	switch strings.TrimSpace(reason) {
+	case "outbox_full":
+		return "local outbox is full"
+	case "capture_interrupted":
+		return "previous capture was interrupted"
+	default:
+		if code := sanitizeErrorCode(reason); code != "" {
+			return "capture degraded (" + code + ")"
+		}
+		return "capture degraded"
+	}
 }
 
 // Snapshot returns a consistent status snapshot with stall detection evaluated
@@ -228,16 +284,23 @@ func (b *StatusBoard) Snapshot() UploadStatus {
 			(b.retryAt != nil || b.lastError != "") {
 			out.State = StateRetrying
 		}
-		if b.captureError != "" {
+		applyLocalError := func(reason string, at *time.Time) {
+			if reason == "" {
+				return
+			}
 			if out.LastError == "" ||
-				(b.captureErrorAt != nil && (out.LastErrorAt == nil || b.captureErrorAt.After(*out.LastErrorAt))) {
-				out.LastError = b.captureError
-				out.LastErrorAt = cloneTimePtr(b.captureErrorAt)
+				(at != nil && (out.LastErrorAt == nil || at.After(*out.LastErrorAt))) {
+				out.LastError = reason
+				out.LastErrorAt = cloneTimePtr(at)
 			}
 			if out.State == StateRunning {
 				out.State = StateError
 			}
-		} else if out.State == StateRunning && out.LastError != "" && retryablePending == 0 {
+		}
+		applyLocalError(b.captureError, b.captureErrorAt)
+		applyLocalError(b.auditError, b.auditErrorAt)
+		applyLocalError(b.degradedReason, b.degradedAt)
+		if out.State == StateRunning && out.LastError != "" && retryablePending == 0 {
 			out.State = StateError
 		}
 	}

@@ -55,15 +55,8 @@ function summaryFor(status: RawwatchUploadStatus): { text: string; warn: boolean
       return { text: m.status_bar_raw_sync_off(), warn: false };
     case "starting":
       return { text: m.status_bar_raw_sync_starting(), warn: false };
-    case "running":
-      if (status.pending_generations > 0) {
-        return {
-          text: m.status_bar_raw_sync_uploading({
-            pending: formatCount(status.pending_generations),
-          }),
-          warn: false,
-        };
-      }
+    case "running": {
+      const retryablePending = Math.max(status.pending_generations - status.permanent_failures, 0);
       if (status.permanent_failures > 0) {
         return {
           text: m.status_bar_raw_sync_rejected({
@@ -72,7 +65,19 @@ function summaryFor(status: RawwatchUploadStatus): { text: string; warn: boolean
           warn: true,
         };
       }
+      if (retryablePending > 0) {
+        return {
+          text: m.status_bar_raw_sync_uploading({
+            pending: formatCount(retryablePending),
+          }),
+          warn: false,
+        };
+      }
+      if (status.last_error) {
+        return { text: m.status_bar_raw_sync_error(), warn: true };
+      }
       return { text: m.status_bar_raw_sync_up_to_date(), warn: false };
+    }
     default:
       return { text: m.status_bar_raw_sync_error(), warn: true };
   }

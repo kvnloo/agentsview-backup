@@ -19,6 +19,10 @@ import (
 // backpressure prevents the current pass from reconciling every source.
 var ErrFullSyncIncomplete = errors.New("rawwatch: full audit incomplete")
 
+// ErrUpload wraps failures returned while uploading already-captured
+// generations, distinguishing them from local capture or audit errors.
+var ErrUpload = errors.New("upload generation")
+
 type generationUploader interface {
 	UploadNext(context.Context) (rawupload.Result, bool, error)
 }
@@ -211,7 +215,7 @@ func (w *Worker) drainLocked(ctx context.Context) error {
 			if errors.Is(err, rawupload.ErrPermanentFailure) {
 				continue
 			}
-			return fmt.Errorf("rawwatch: upload generation: %w", err)
+			return fmt.Errorf("rawwatch: %w: %w", ErrUpload, err)
 		}
 		if !found {
 			return nil

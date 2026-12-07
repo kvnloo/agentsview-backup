@@ -733,8 +733,9 @@ func TestDaemonRawSyncNoSyncAndDualMode(t *testing.T) {
 		projDir := filepath.Join(claudeDir, "-tmp-dual")
 		require.NoError(t, os.MkdirAll(projDir, 0o700))
 		require.NoError(t, os.WriteFile(
-			filepath.Join(projDir, "dual-1.jsonl"),
-			[]byte(`{"type":"user","uuid":"u1","timestamp":"2026-12-06T10:00:00Z","message":{"role":"user","content":"hello dual mode"}}`+"\n"),
+			filepath.Join(projDir, "11111111-1111-1111-1111-111111111111.jsonl"),
+			[]byte(`{"type":"user","uuid":"u1","sessionId":"11111111-1111-1111-1111-111111111111","timestamp":"2026-12-06T10:00:00Z","message":{"role":"user","content":"hello dual mode"},"cwd":"/work/dual"}`+"\n"+
+				`{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"11111111-1111-1111-1111-111111111111","timestamp":"2026-12-06T10:00:01Z","message":{"role":"assistant","content":"reply dual one"}}`+"\n"),
 			0o600,
 		))
 
@@ -775,8 +776,9 @@ func TestDaemonRawSyncNoSyncAndDualMode(t *testing.T) {
 		// Writing a second session file after startup must be picked up through
 		// the shared daemon watcher (well before the 15-minute audit interval).
 		require.NoError(t, os.WriteFile(
-			filepath.Join(projDir, "dual-2.jsonl"),
-			[]byte(`{"type":"user","uuid":"u2","timestamp":"2026-12-06T10:05:00Z","message":{"role":"user","content":"second dual session"}}`+"\n"),
+			filepath.Join(projDir, "22222222-2222-2222-2222-222222222222.jsonl"),
+			[]byte(`{"type":"user","uuid":"u2","sessionId":"22222222-2222-2222-2222-222222222222","timestamp":"2026-12-06T10:05:00Z","message":{"role":"user","content":"second dual session"},"cwd":"/work/dual"}`+"\n"+
+				`{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"22222222-2222-2222-2222-222222222222","timestamp":"2026-12-06T10:05:01Z","message":{"role":"assistant","content":"reply dual two"}}`+"\n"),
 			0o600,
 		))
 		select {
@@ -788,8 +790,40 @@ func TestDaemonRawSyncNoSyncAndDualMode(t *testing.T) {
 				"status=%s\ndebug.log=%s", restartGet(t, base+"/api/v1/daemon/raw-sync"), string(debugLog))
 		}
 
-		// Local archive was also created and synced in dual mode.
+		// Local archive was also created and synced both startup and post-startup
+		// sessions (with their message contents) through the shared watcher.
 		require.FileExists(t, cfg.DBPath)
+		type sessionListResp struct {
+			Sessions []struct {
+				ID           string `json:"id"`
+				FirstMessage string `json:"first_message"`
+			} `json:"sessions"`
+		}
+		var lastSessionsBody string
+		var firstID, secondID string
+		if !assert.Eventually(t, func() bool {
+			lastSessionsBody = restartGet(t, base+"/api/v1/sessions?include_one_shot=true")
+			var resp sessionListResp
+			if err := json.Unmarshal([]byte(lastSessionsBody), &resp); err != nil {
+				return false
+			}
+			firstID, secondID = "", ""
+			for _, s := range resp.Sessions {
+				switch s.FirstMessage {
+				case "hello dual mode":
+					firstID = s.ID
+				case "second dual session":
+					secondID = s.ID
+				}
+			}
+			return firstID != "" && secondID != ""
+		}, 15*time.Second, 50*time.Millisecond) {
+			debugLog, _ := os.ReadFile(filepath.Join(dataDir, "debug.log"))
+			require.FailNowf(t, "both fixture sessions must be synced into local SQLite archive",
+				"sessions=%s\ndebug.log=%s", lastSessionsBody, string(debugLog))
+		}
+		assert.Contains(t, restartGet(t, base+"/api/v1/sessions/"+firstID+"/messages"), "reply dual one")
+		assert.Contains(t, restartGet(t, base+"/api/v1/sessions/"+secondID+"/messages"), "reply dual two")
 
 		cancel()
 		select {
@@ -798,5 +832,94 @@ func TestDaemonRawSyncNoSyncAndDualMode(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			require.FailNow(t, "dual-mode daemon did not shut down cleanly")
 		}
+	})
+}
+
+func TestDaemonRawSyncCaptureErrorPersistsAcrossEmptyDrainAndDoesNotStarveUploads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv("AGENTSVIEW_RAW_SYNC_URL", "")
+		t.Setenv("AGENTSVIEW_RAW_SYNC_DEVICE_ID", "")
+		t.Setenv("AGENTSVIEW_RAW_SYNC_CREDENTIAL", "")
+
+		dir := t.TempDir()
+		credPath := writePrivateRawSyncCredential(t, dir, "avdc_capture_err")
+		cfg := config.Config{
+			DataDir: dir,
+			RawSync: config.RawSyncConfig{
+				Upload:         true,
+				Server:         "https://hub.example.test",
+				DeviceID:       "dev-cap",
+				CredentialFile: credPath,
+			},
+		}
+
+		board := rawwatch.NewStatusBoard(true)
+		rt := &fakeDaemonRawSyncRuntime{
+			status:   rawcheckpoint.ClientStatus{DeviceID: "dev-cap"},
+			auditErr: &os.PathError{Op: "open", Path: "/private/unreadable.jsonl", Err: os.ErrPermission},
+		}
+		runner := newDaemonRawSync(cfg, board, daemonRawSyncOptions{
+			SharedWatcher: true,
+			Debounce:      2 * time.Second,
+			AuditInterval: 15 * time.Minute,
+			RetryInterval: time.Minute,
+			OpenRuntime: func(context.Context, config.Config, rawSyncConnection, int) (daemonRawSyncRuntime, error) {
+				return rt, nil
+			},
+		})
+
+		runner.Start(t.Context())
+		synctest.Wait()
+
+		// Initial audit failed with permission denied and zero pending uploads ->
+		// state must be StateError (not "up to date").
+		snap := board.Snapshot()
+		assert.Equal(t, rawwatch.StateError, snap.State)
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		// One minute later, an empty Drain tick succeeds. That must NOT clear
+		// the unresolved capture error.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		rt.mu.Lock()
+		drainsAfterFirstTick := rt.drains
+		rt.mu.Unlock()
+		assert.Equal(t, 1, drainsAfterFirstTick)
+		snap = board.Snapshot()
+		assert.Equal(t, rawwatch.StateError, snap.State)
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		// Now queue a watch batch whose capture fails persistently. Each retry
+		// tick must retain the batch AND still call Drain so queued generations
+		// from other sources are not starved.
+		rt.mu.Lock()
+		rt.batchErr = &os.PathError{Op: "open", Path: "/private/broken.jsonl", Err: os.ErrPermission}
+		rt.mu.Unlock()
+		runner.ObserveBatch(syncpkg.WatchBatch{Paths: []string{"/private/broken.jsonl"}})
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+
+		// Next retry tick runs watch retry (fails) and must still call Drain.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		rt.mu.Lock()
+		drainsAfterFailedBatchRetry := rt.drains
+		rt.mu.Unlock()
+		assert.Equal(t, drainsAfterFirstTick+1, drainsAfterFailedBatchRetry,
+			"failed capture batch retry must still drain queued uploads")
+
+		// Once capture succeeds on retry, the capture error clears cleanly.
+		rt.mu.Lock()
+		rt.batchErr = nil
+		rt.auditErr = nil
+		rt.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		snap = board.Snapshot()
+		assert.Equal(t, rawwatch.StateRunning, snap.State)
+		assert.Empty(t, snap.LastError)
+		runner.Stop()
 	})
 }

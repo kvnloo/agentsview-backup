@@ -139,13 +139,20 @@ type rawSyncConnection struct {
 }
 
 type rawSyncRuntime struct {
-	store  *rawcheckpoint.Store
-	worker *rawwatch.Worker
-	roots  []syncpkg.WatchRoot
+	store   *rawcheckpoint.Store
+	auditor *rawwatch.Auditor
+	worker  *rawwatch.Worker
+	roots   []syncpkg.WatchRoot
 }
 
 func (r *rawSyncRuntime) Close() error {
-	if r == nil || r.store == nil {
+	if r == nil {
+		return nil
+	}
+	if r.auditor != nil {
+		r.auditor.Close()
+	}
+	if r.store == nil {
 		return nil
 	}
 	return r.store.Close()
@@ -212,16 +219,18 @@ func openRawSyncRuntime(
 		return nil, err
 	}
 	capturer := rawcapture.New(store)
+	auditor := rawwatch.NewAuditor(store, capturer, auditLimit)
 	worker := rawwatch.NewWorker(
 		providers,
 		capturer,
-		rawwatch.NewAuditor(store, capturer, auditLimit),
+		auditor,
 		rawupload.New(store, client, conn.DeviceID),
 	)
 	return &rawSyncRuntime{
-		store:  store,
-		worker: worker,
-		roots:  roots,
+		store:   store,
+		auditor: auditor,
+		worker:  worker,
+		roots:   roots,
 	}, nil
 }
 

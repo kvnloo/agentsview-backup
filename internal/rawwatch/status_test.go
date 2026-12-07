@@ -146,10 +146,12 @@ func TestStatusBoardStallDetection(t *testing.T) {
 	})
 
 	t.Run("past retry_at keeps retrying state without reporting a past timestamp", func(t *testing.T) {
+		freshBoard := NewStatusBoardWithClock(true, func() time.Time { return now })
+		freshBoard.SetState(StateRunning, "")
 		pastRetry := base.Add(-2 * time.Minute)
 		recentAccepted := base.Add(-10 * time.Minute)
 		oldPending := base.Add(-5 * time.Minute)
-		board.UpdateCheckpoint(rawcheckpoint.ClientStatus{
+		freshBoard.UpdateCheckpoint(rawcheckpoint.ClientStatus{
 			DeviceID:                "dev-1",
 			LastCaptureAt:           &oldPending,
 			LastAcceptedAt:          &recentAccepted,
@@ -157,12 +159,45 @@ func TestStatusBoardStallDetection(t *testing.T) {
 			PendingGenerations:      1,
 			RetryAt:                 &pastRetry,
 		})
-		snap := board.Snapshot()
+		snap := freshBoard.Snapshot()
+		assert.Empty(t, snap.LastError)
 		assert.Equal(t, StateRetrying, snap.State)
 		assert.Nil(t, snap.RetryAt)
 		lines := StatusLines(snap)
 		require.NotEmpty(t, lines)
 		assert.NotContains(t, lines[0], "next retry")
+	})
+
+	t.Run("permanent rejections are not hidden by pending count", func(t *testing.T) {
+		freshBoard := NewStatusBoardWithClock(true, func() time.Time { return now })
+		freshBoard.SetState(StateRunning, "")
+		freshBoard.UpdateCheckpoint(rawcheckpoint.ClientStatus{
+			DeviceID:           "dev-1",
+			PendingGenerations: 1,
+			PermanentFailures:  1,
+		})
+		snap := freshBoard.Snapshot()
+		assert.Equal(t, StateRunning, snap.State)
+		lines := StatusLines(snap)
+		require.NotEmpty(t, lines)
+		assert.Contains(t, lines[0], "1 permanent failures")
+		assert.NotContains(t, lines[0], "uploading")
+	})
+
+	t.Run("capture error stays visible across empty upload clear until capture recovers", func(t *testing.T) {
+		freshBoard := NewStatusBoardWithClock(true, func() time.Time { return now })
+		freshBoard.SetState(StateRunning, "")
+		freshBoard.RecordCaptureError("permission denied")
+		freshBoard.ClearError()
+
+		snap := freshBoard.Snapshot()
+		assert.Equal(t, StateError, snap.State)
+		assert.Equal(t, "permission denied", snap.LastError)
+
+		freshBoard.ClearCaptureError()
+		snap = freshBoard.Snapshot()
+		assert.Equal(t, StateRunning, snap.State)
+		assert.Empty(t, snap.LastError)
 	})
 
 	t.Run("disabled board produces no status lines", func(t *testing.T) {

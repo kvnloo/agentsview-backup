@@ -11,6 +11,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/rawcheckpoint"
+	"go.kenn.io/agentsview/internal/rawclient"
 	"go.kenn.io/agentsview/internal/rawwatch"
 	"go.kenn.io/agentsview/internal/server"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
@@ -405,7 +406,12 @@ func (d *daemonRawSync) runActive(
 	}
 	defer stopWatcher()
 
-	runStep := func(op string, fn func(context.Context) error) error {
+	isUploadFailure := func(err error) bool {
+		var apiErr rawclient.APIError
+		return errors.Is(err, rawwatch.ErrUpload) || rawclient.AsAPIError(err, &apiErr)
+	}
+
+	runStep := func(op string, isCaptureStep bool, fn func(context.Context) error) error {
 		var stepErr error
 		d.withWork(func() {
 			stepErr = fn(ctx)
@@ -419,14 +425,26 @@ func (d *daemonRawSync) runActive(
 				reason = op + " failed"
 			}
 			log.Printf("warning: daemon raw-sync %s failed: %s", op, reason)
-			d.board.RecordError(reason)
+			if !isCaptureStep || isUploadFailure(stepErr) {
+				d.board.RecordError(reason)
+				if isCaptureStep {
+					// Capture itself finished and only the trailing upload drain
+					// failed, so any earlier local capture error is resolved.
+					d.board.ClearCaptureError()
+				}
+			} else {
+				d.board.RecordCaptureError(reason)
+			}
+		} else if isCaptureStep {
+			d.board.ClearCaptureError()
 		}
 		if cs, err := rt.ClientSummary(ctx); err == nil {
 			d.board.UpdateCheckpoint(cs)
 			if stepErr == nil {
+				retryablePending := max(cs.PendingGenerations-cs.PermanentFailures, 0)
 				acceptedAdvanced := cs.LastAcceptedAt != nil &&
 					(lastAccepted == nil || cs.LastAcceptedAt.After(*lastAccepted))
-				if cs.PendingGenerations == 0 || acceptedAdvanced {
+				if retryablePending == 0 || acceptedAdvanced {
 					d.board.ClearError()
 				}
 			}
@@ -437,7 +455,7 @@ func (d *daemonRawSync) runActive(
 		return stepErr
 	}
 
-	_ = runStep("initial audit", rt.AuditAll)
+	_ = runStep("initial audit", true, rt.AuditAll)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -485,13 +503,13 @@ func (d *daemonRawSync) runActive(
 			if !ok {
 				continue
 			}
-			if err := runStep("watch batch", func(ctx context.Context) error {
+			if err := runStep("watch batch", true, func(ctx context.Context) error {
 				return rt.HandleBatch(ctx, batch)
 			}); err != nil && ctx.Err() == nil {
 				d.retainRetryBatch(batch)
 			}
 		case <-auditTicker.C:
-			_ = runStep("audit", rt.AuditAll)
+			_ = runStep("audit", true, rt.AuditAll)
 		case <-retryTicker.C:
 			if refreshRoots != nil {
 				if err := refreshRoots(); err != nil && ctx.Err() == nil {
@@ -500,14 +518,21 @@ func (d *daemonRawSync) runActive(
 			}
 			if batch, ok := d.takeObservedBatch(); ok {
 				stopDebounce()
-				if err := runStep("watch retry", func(ctx context.Context) error {
+				err := runStep("watch retry", true, func(ctx context.Context) error {
 					return rt.HandleBatch(ctx, batch)
-				}); err != nil && ctx.Err() == nil {
+				})
+				if err != nil && ctx.Err() == nil {
 					d.retainRetryBatch(batch)
+					// If capture failed before reaching upload drain, still
+					// drain already-queued generations so one unreadable file
+					// cannot starve uploads of other sources.
+					if !isUploadFailure(err) {
+						_ = runStep("upload retry", false, rt.Drain)
+					}
 				}
 				continue
 			}
-			_ = runStep("upload retry", rt.Drain)
+			_ = runStep("upload retry", false, rt.Drain)
 		}
 	}
 }

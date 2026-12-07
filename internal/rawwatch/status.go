@@ -78,6 +78,8 @@ type StatusBoard struct {
 	permanentFailures       int
 	lastError               string
 	lastErrorAt             *time.Time
+	captureError            string
+	captureErrorAt          *time.Time
 }
 
 // NewStatusBoard constructs a status board for daemon raw capture.
@@ -128,12 +130,35 @@ func (b *StatusBoard) RecordError(reason string) {
 	b.lastErrorAt = &now
 }
 
-// ClearError clears the last operational failure after uploads recover.
+// ClearError clears the last startup or upload failure after uploads recover.
 func (b *StatusBoard) ClearError() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.lastError = ""
 	b.lastErrorAt = nil
+}
+
+// RecordCaptureError saves a classified, path-free local capture or audit
+// failure separately from upload failures so empty upload drains cannot mask
+// uncaptured sources.
+func (b *StatusBoard) RecordCaptureError(reason string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if strings.TrimSpace(reason) == "" {
+		reason = "capture failed"
+	}
+	now := b.now().UTC()
+	b.captureError = reason
+	b.captureErrorAt = &now
+}
+
+// ClearCaptureError clears the last local capture or audit failure after a
+// capture or audit pass succeeds.
+func (b *StatusBoard) ClearCaptureError() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.captureError = ""
+	b.captureErrorAt = nil
 }
 
 // UpdateCheckpoint refreshes durable outbox and timestamp metrics from the
@@ -200,8 +225,20 @@ func (b *StatusBoard) Snapshot() UploadStatus {
 			}
 		}
 		if !out.Stalled && out.State == StateRunning && retryablePending > 0 &&
-			(b.retryAt != nil || out.LastError != "") {
+			(b.retryAt != nil || b.lastError != "") {
 			out.State = StateRetrying
+		}
+		if b.captureError != "" {
+			if out.LastError == "" ||
+				(b.captureErrorAt != nil && (out.LastErrorAt == nil || b.captureErrorAt.After(*out.LastErrorAt))) {
+				out.LastError = b.captureError
+				out.LastErrorAt = cloneTimePtr(b.captureErrorAt)
+			}
+			if out.State == StateRunning {
+				out.State = StateError
+			}
+		} else if out.State == StateRunning && out.LastError != "" && retryablePending == 0 {
+			out.State = StateError
 		}
 	}
 	return out
@@ -361,11 +398,19 @@ func formatStateLine(status UploadStatus) string {
 		}
 		return fmt.Sprintf("retrying (%d pending)", status.PendingGenerations)
 	case StateRunning:
-		if status.PendingGenerations > 0 {
-			return fmt.Sprintf("uploading (%d pending)", status.PendingGenerations)
-		}
+		retryablePending := max(status.PendingGenerations-status.PermanentFailures, 0)
 		if status.PermanentFailures > 0 {
+			if retryablePending > 0 {
+				return fmt.Sprintf("uploading (%d pending, %d permanent failures)",
+					retryablePending, status.PermanentFailures)
+			}
 			return fmt.Sprintf("running (%d permanent failures)", status.PermanentFailures)
+		}
+		if retryablePending > 0 {
+			return fmt.Sprintf("uploading (%d pending)", retryablePending)
+		}
+		if status.LastError != "" {
+			return "error: " + status.LastError
 		}
 		return "up to date"
 	case StateStarting:

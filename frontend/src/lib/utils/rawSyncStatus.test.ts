@@ -80,4 +80,29 @@ describe("rawSyncStatusLine", () => {
     expect(archiveOnly!.summary).toBe("Raw sync: off");
     expect(archiveOnly!.detail).toContain("archive-only");
   });
+
+  it("prioritizes permanent rejection warning even when pending_generations includes rejected items", () => {
+    const line = rawSyncStatusLine(
+      baseStatus({
+        state: "running",
+        pending_generations: 1,
+        permanent_failures: 1,
+      }),
+    );
+    expect(line!.summary).toBe("Raw sync: 1 rejected");
+    expect(line!.warn).toBe(true);
+  });
+
+  it("warns when a running snapshot carries an unresolved capture error", () => {
+    const line = rawSyncStatusLine(
+      baseStatus({
+        state: "running",
+        pending_generations: 0,
+        last_error: "permission denied",
+      }),
+    );
+    expect(line!.summary).toBe("Raw sync: error");
+    expect(line!.warn).toBe(true);
+    expect(line!.detail).toContain("Last error: permission denied");
+  });
 });

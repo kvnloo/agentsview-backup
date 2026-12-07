@@ -94,7 +94,7 @@ func (p *copilotProvider) Parse(
 	}
 	machine := firstNonEmptyJSONLString(req.Machine, p.Config.Machine)
 	persistedOwnership := restoreCopilotPersistedOwnership(req.Fingerprint.Hash)
-	results, storeOwnership, err := p.parseSessionsWithStoreAndOwnership(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"), persistedOwnership)
+	results, storeOwnership, unresolvedCalls, err := p.parseSessionsWithStoreAndOwnership(ctx, path, machine, filepath.Join(copilotRootForEventsPath(path), "session-store.db"), persistedOwnership)
 	if err != nil {
 		return ParseOutcome{}, err
 	}
@@ -104,7 +104,7 @@ func (p *copilotProvider) Parse(
 			SkipReason:        SkipNoSession,
 		}, nil
 	}
-	fileHash := mergeCopilotFingerprintOwnership(req.Fingerprint.Hash, storeOwnership)
+	fileHash := mergeCopilotFingerprintOwnership(req.Fingerprint.Hash, storeOwnership, unresolvedCalls)
 	outcome := ParseOutcome{ResultSetComplete: true}
 	for _, result := range results {
 		if fileHash != "" {
@@ -398,9 +398,7 @@ func (s copilotSourceSet) fingerprint(ctx context.Context, source SourceRef, loa
 	}
 	hash := fmt.Sprintf("copilot-session:v4:%s:%s", encoded, storeHash)
 	merged := mergeCopilotOwnership(priorOwnership, storeOwnership)
-	if !transcript.UnresolvedTools {
-		merged.Spawns = nil
-	}
+	merged.Spawns = filterCopilotSpawns(merged.Spawns, transcript.UnresolvedCallIDs)
 	if !merged.empty() {
 		encodedOwnership, err := encodeCopilotOwnership(merged)
 		if err != nil {

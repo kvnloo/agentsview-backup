@@ -118,7 +118,7 @@ ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
 		assert.Empty(t, ownership.Spawns, "real transcripts with agentId must not embed spawn pairs in file_hash")
 	})
 
-	t.Run("transcript with unresolved parentToolCallIds caps persisted spawns", func(t *testing.T) {
+	t.Run("mixed resolved and unresolved spawns persist only all unresolved links", func(t *testing.T) {
 		root := t.TempDir()
 		store := createCopilotUsageStore(t, root)
 		_, err := store.ExecContext(t.Context(), `ALTER TABLE assistant_usage_events ADD COLUMN agent_id TEXT;
@@ -126,23 +126,33 @@ ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
 		require.NoError(t, err)
 		tx, err := store.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO sessions VALUES ('unresolved')`)
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO sessions VALUES ('mixed-scale')`)
 		require.NoError(t, err)
 		var lines strings.Builder
-		lines.WriteString(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"unresolved"}}` + "\n")
-		for i := range maxPersistedCopilotSpawns + 16 {
-			callID := fmt.Sprintf("call-%03d", i)
-			agentID := fmt.Sprintf("agent-%03d", i)
-			fmt.Fprintf(&lines, `{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":%q,"content":"ok","outputTokens":1}}`+"\n", callID)
+		lines.WriteString(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"mixed-scale"}}` + "\n")
+		for i := range 100 {
+			callID := fmt.Sprintf("resolved-%03d", i)
+			agentID := fmt.Sprintf("agent-r-%03d", i)
+			fmt.Fprintf(&lines, `{"type":"assistant.message","agentId":%q,"timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":%q,"content":"ok","outputTokens":1}}`+"\n", agentID, callID)
 			_, err = tx.ExecContext(t.Context(),
-				`INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at) VALUES ('unresolved', ?, ?, 'gpt-5.4', 10, 1, '2026-11-01T10:00:01Z')`,
+				`INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at) VALUES ('mixed-scale', ?, ?, 'gpt-5.4', 10, 1, '2026-11-01T10:00:01Z')`,
+				agentID, callID,
+			)
+			require.NoError(t, err)
+		}
+		for i := range 70 {
+			callID := fmt.Sprintf("unresolved-%03d", i)
+			agentID := fmt.Sprintf("agent-u-%03d", i)
+			fmt.Fprintf(&lines, `{"type":"assistant.message","timestamp":"2026-11-01T10:00:02Z","data":{"parentToolCallId":%q,"content":"ok","outputTokens":1}}`+"\n", callID)
+			_, err = tx.ExecContext(t.Context(),
+				`INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at) VALUES ('mixed-scale', ?, ?, 'gpt-5.4', 10, 1, '2026-11-01T10:00:02Z')`,
 				agentID, callID,
 			)
 			require.NoError(t, err)
 		}
 		require.NoError(t, tx.Commit())
 
-		path := filepath.Join(root, copilotStateDir, "unresolved", "events.jsonl")
+		path := filepath.Join(root, copilotStateDir, "mixed-scale", "events.jsonl")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(lines.String()), 0o644))
 
@@ -155,6 +165,64 @@ ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
 		require.NoError(t, err)
 		ownership := restoreCopilotPersistedOwnership(fp.Hash)
 		assert.True(t, ownership.HasStoreChild)
-		assert.Len(t, ownership.Spawns, maxPersistedCopilotSpawns)
+		assert.Len(t, ownership.Spawns, 70, "all unresolved store-only spawns must be kept without consuming slots for transcript-resolved links")
+		assert.Equal(t, "agent-u-069", ownership.Spawns["unresolved-069"])
+		assert.Empty(t, ownership.Spawns["resolved-000"])
+	})
+
+	t.Run("pre-210 v4 transcript fingerprint rescans before discarding ownership", func(t *testing.T) {
+		root := t.TempDir()
+		store := createCopilotUsageStore(t, root)
+		_, err := store.ExecContext(t.Context(), `ALTER TABLE assistant_usage_events ADD COLUMN agent_id TEXT;
+ALTER TABLE assistant_usage_events ADD COLUMN parent_tool_call_id TEXT;`)
+		require.NoError(t, err)
+		_, err = store.ExecContext(t.Context(), `INSERT INTO sessions VALUES ('legacy-fp');
+INSERT INTO assistant_usage_events(session_id,agent_id,parent_tool_call_id,model,input_tokens,output_tokens,created_at)
+VALUES ('legacy-fp', 'child-a', 'call-a', 'gpt-5.4', 10, 5, '2026-11-01T10:00:01Z')`)
+		require.NoError(t, err)
+
+		path := filepath.Join(root, copilotStateDir, "legacy-fp", "events.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"legacy-fp"}}`+"\n"+
+				`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":"call-a","content":"ok","outputTokens":5}}`+"\n",
+		), 0o644))
+
+		// Build a pre-210 v4 fingerprint (FormatVersion == 0, matching current stat).
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		legacyEncoded, err := (copilotTranscriptFingerprint{
+			Stat:      fileStatTupleDigest(0xC3, path),
+			Size:      info.Size(),
+			Mtime:     info.ModTime().UnixNano(),
+			Hash:      "legacy-digest",
+			SessionID: "legacy-fp",
+			UsesStore: true,
+		}).encode()
+		require.NoError(t, err)
+		legacyHash := "copilot-session:v4:" + legacyEncoded + ":old-store-hash"
+
+		provider := newCopilotTestProvider(t, root)
+		sources, err := provider.Discover(t.Context())
+		require.NoError(t, err)
+		require.Len(t, sources, 1)
+
+		fp, err := provider.FingerprintWithStored(t.Context(), sources[0], func(string) (string, bool) {
+			return legacyHash, true
+		})
+		require.NoError(t, err)
+		assert.Positive(t, provider.sources.cache.transcriptBytes, "legacy v4 fingerprint must rescan transcript to compute UnresolvedCallIDs")
+		ownership := restoreCopilotPersistedOwnership(fp.Hash)
+		assert.True(t, ownership.HasStoreChild)
+		assert.Equal(t, map[string]string{"call-a": "child-a"}, ownership.Spawns)
+
+		// Cold provider with the upgraded v5 hash skips rereading transcript bytes.
+		cold := newCopilotTestProvider(t, root)
+		fp2, err := cold.FingerprintWithStored(t.Context(), sources[0], func(string) (string, bool) {
+			return fp.Hash, true
+		})
+		require.NoError(t, err)
+		assert.Zero(t, cold.sources.cache.transcriptBytes)
+		assert.Equal(t, fp.Hash, fp2.Hash)
 	})
 }

@@ -150,6 +150,8 @@ type copilotConversation struct {
 	order                 []string
 	spawns                map[string]string
 	unresolvedParentTools map[string]struct{}
+	transcriptKnownCalls  map[string]bool
+	transcriptRefCalls    map[string]bool
 	unidentifiedModels    map[string]string
 	hasPersistedChildren  bool
 	conversationReceipts  int
@@ -161,6 +163,8 @@ func newCopilotConversation() *copilotConversation {
 		agents:                make(map[string]*copilotSubagent),
 		spawns:                make(map[string]string),
 		unresolvedParentTools: make(map[string]struct{}),
+		transcriptKnownCalls:  make(map[string]bool),
+		transcriptRefCalls:    make(map[string]bool),
 		unidentifiedModels:    make(map[string]string),
 	}
 }
@@ -218,8 +222,20 @@ func (c *copilotConversation) agent(id string) *copilotSubagent {
 	return agent
 }
 
+func (c *copilotConversation) transcriptUnresolvedCalls() []string {
+	var unresolved []string
+	for callID := range c.transcriptRefCalls {
+		if !c.transcriptKnownCalls[callID] {
+			unresolved = append(unresolved, callID)
+		}
+	}
+	sort.Strings(unresolved)
+	return unresolved
+}
+
 func (c *copilotConversation) processLine(ctx context.Context, line string) {
-	id := gjson.Get(line, "agentId").Str
+	rawAgentID := gjson.Get(line, "agentId").Str
+	id := rawAgentID
 	typ := gjson.Get(line, "type").Str
 	data := gjson.Get(line, "data")
 	parentCallID := data.Get("parentToolCallId").Str
@@ -231,6 +247,11 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 	if strings.HasPrefix(typ, "subagent.") {
 		callID := data.Get("toolCallId").Str
 		if callID != "" {
+			if rawAgentID != "" {
+				c.transcriptKnownCalls[callID] = true
+			} else {
+				c.transcriptRefCalls[callID] = true
+			}
 			if id != "" {
 				c.recordSpawn(callID, id)
 			} else if existing := c.spawns[callID]; existing != "" {
@@ -238,6 +259,13 @@ func (c *copilotConversation) processLine(ctx context.Context, line string) {
 			} else {
 				c.unresolvedParentTools[callID] = struct{}{}
 			}
+		}
+	}
+	if parentCallID != "" {
+		if rawAgentID != "" {
+			c.transcriptKnownCalls[parentCallID] = true
+		} else {
+			c.transcriptRefCalls[parentCallID] = true
 		}
 	}
 	if id != "" && parentCallID != "" {

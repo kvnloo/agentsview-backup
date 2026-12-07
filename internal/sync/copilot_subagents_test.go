@@ -1199,3 +1199,128 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 		assert.False(t, archive.IsSessionExcluded(t.Context(), "claude:remote-conv:agent:child-a"))
 	})
 }
+
+func TestCopilotSubagentResolvedLateStartDoesNotReparse(t *testing.T) {
+	root := t.TempDir()
+	storePath := filepath.Join(root, "session-store.db")
+	store, err := sql.Open("sqlite3", storePath)
+	require.NoError(t, err)
+	_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('resolved-late');
+INSERT INTO assistant_usage_events VALUES
+  (1,'resolved-late',NULL,NULL,'gpt-5.4',100,10,0,0,0,'2026-11-01T10:00:01Z'),
+  (2,'resolved-late','child-a','spawn','gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:03Z');`)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	path := filepath.Join(root, "session-state", "resolved-late", "events.jsonl")
+	transcript := strings.Join([]string{
+		`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"resolved-late"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"spawn"}]}}`,
+		`{"type":"subagent.started","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"spawn","agentName":"explore","model":"gpt-5.4"}}`,
+		`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"spawn","content":"Child","model":"gpt-5.4","outputTokens":20}}`,
+		`{"type":"subagent.completed","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"spawn","agentName":"explore"}}`,
+	}, "\n") + "\n"
+	dbtest.WriteTestFile(t, path, []byte(transcript))
+
+	archive := dbtest.OpenTestDB(t)
+	newEngine := func() *agentsync.Engine {
+		eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(eng.Close)
+		return eng
+	}
+
+	first := newEngine().SyncAll(t.Context(), nil)
+	require.Zero(t, first.Failed)
+	assert.Equal(t, 2, first.Synced)
+
+	second := newEngine().SyncAll(t.Context(), nil)
+	require.Zero(t, second.Failed)
+	assert.Zero(t, second.Synced, "transcript-resolved child must not cause fingerprint mismatch or reparse loop")
+	assert.Equal(t, 1, second.Skipped)
+}
+
+func TestCopilotSubagentManyUnresolvedSpawnsSurviveStoreDeletion(t *testing.T) {
+	const childCount = 70
+	root := t.TempDir()
+	storePath := filepath.Join(root, "session-store.db")
+	store, err := sql.Open("sqlite3", storePath)
+	require.NoError(t, err)
+	_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('many-unresolved');`)
+	require.NoError(t, err)
+
+	tx, err := store.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(),
+		`INSERT INTO assistant_usage_events VALUES (1,'many-unresolved',NULL,NULL,'gpt-5.4',100,10,0,0,0,'2026-11-01T10:00:01Z')`)
+	require.NoError(t, err)
+
+	var lines strings.Builder
+	lines.WriteString(`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"many-unresolved"}}` + "\n")
+	lines.WriteString(`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main","model":"gpt-5.4","outputTokens":10}}` + "\n")
+	for i := range childCount {
+		callID := fmt.Sprintf("call-%03d", i)
+		agentID := fmt.Sprintf("child-%03d", i)
+		fmt.Fprintf(&lines, `{"type":"assistant.message","timestamp":"2026-11-01T10:00:02Z","data":{"parentToolCallId":%q,"content":"Child %03d","model":"gpt-5.4","outputTokens":2}}`+"\n", callID, i)
+		_, err = tx.ExecContext(t.Context(),
+			`INSERT INTO assistant_usage_events VALUES (?,'many-unresolved',?,?,'gpt-5.4',10,2,0,0,0,'2026-11-01T10:00:02Z')`,
+			i+2, agentID, callID,
+		)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+	require.NoError(t, store.Close())
+
+	path := filepath.Join(root, "session-state", "many-unresolved", "events.jsonl")
+	dbtest.WriteTestFile(t, path, []byte(lines.String()))
+
+	archive := dbtest.OpenTestDB(t)
+	newEngine := func() *agentsync.Engine {
+		eng := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(eng.Close)
+		return eng
+	}
+
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		err := os.Remove(storePath + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			require.NoError(t, err)
+		}
+	}
+	require.Zero(t, newEngine().SyncAll(t.Context(), nil).Failed)
+
+	parentMsgs, err := archive.GetAllMessages(t.Context(), "copilot:many-unresolved")
+	require.NoError(t, err)
+	assert.Len(t, parentMsgs, 1, "parent must not duplicate any of the 70 children after store deletion")
+
+	children, err := archive.GetChildSessions(t.Context(), "copilot:many-unresolved")
+	require.NoError(t, err)
+	assert.Len(t, children, childCount)
+
+	daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
+		From:     "2026-11-01",
+		To:       "2026-11-01",
+		Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 10+childCount*2, daily.Totals.OutputTokens, "daily analytics must attribute parent and all 70 children exactly once")
+}

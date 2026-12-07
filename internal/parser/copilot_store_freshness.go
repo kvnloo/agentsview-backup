@@ -39,12 +39,15 @@ type copilotSourceCache struct {
 	usageRows       int64
 }
 
+const copilotTranscriptFingerprintVersion = 2
+
 type copilotTranscriptFingerprint struct {
-	Stat            uint64
-	Size, Mtime     int64
-	Hash, SessionID string
-	UsesStore       bool
-	UnresolvedTools bool `json:"UnresolvedTools,omitempty"`
+	FormatVersion     int `json:"FormatVersion,omitempty"`
+	Stat              uint64
+	Size, Mtime       int64
+	Hash, SessionID   string
+	UsesStore         bool
+	UnresolvedCallIDs []string `json:"UnresolvedCallIDs,omitempty"`
 }
 
 func (f copilotTranscriptFingerprint) encode() (string, error) {
@@ -82,12 +85,21 @@ type copilotEncodedOwnership struct {
 	HasStoreChild bool                `json:"h,omitempty"`
 }
 
-// maxPersistedCopilotSpawns bounds the number of store-only (parentToolCallId
-// -> agentId) mappings embedded in a Copilot v5 file_hash so a pathological
-// transcript without agentIds cannot cause quadratic file_hash growth across
-// child rows. Real Copilot CLI 1.0.118+ transcripts carry agentId on every
-// subagent event and persist only the fixed-size HasStoreChild marker.
-const maxPersistedCopilotSpawns = 64
+func filterCopilotSpawns(spawns map[string]string, allowedCallIDs []string) map[string]string {
+	if len(spawns) == 0 || len(allowedCallIDs) == 0 {
+		return nil
+	}
+	var filtered map[string]string
+	for _, callID := range allowedCallIDs {
+		if agentID := spawns[callID]; agentID != "" {
+			if filtered == nil {
+				filtered = make(map[string]string)
+			}
+			filtered[callID] = agentID
+		}
+	}
+	return filtered
+}
 
 func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error) {
 	if ownership.empty() {
@@ -106,9 +118,6 @@ func encodeCopilotOwnership(ownership copilotPersistedOwnership) (string, error)
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].CallID < entries[j].CallID
 	})
-	if len(entries) > maxPersistedCopilotSpawns {
-		entries = entries[:maxPersistedCopilotSpawns]
-	}
 	data, err := json.Marshal(copilotEncodedOwnership{
 		Spawns:        entries,
 		HasStoreChild: hasChild,
@@ -178,7 +187,9 @@ func restoreCopilotPersistedOwnership(value string) copilotPersistedOwnership {
 	}
 }
 
-func mergeCopilotFingerprintOwnership(hash string, storeOwnership copilotPersistedOwnership) string {
+func mergeCopilotFingerprintOwnership(
+	hash string, storeOwnership copilotPersistedOwnership, unresolvedCallIDs []string,
+) string {
 	if hash == "" || storeOwnership.empty() {
 		return hash
 	}
@@ -200,6 +211,7 @@ func mergeCopilotFingerprintOwnership(hash string, storeOwnership copilotPersist
 	}
 	prior := restoreCopilotPersistedOwnership(hash)
 	merged := mergeCopilotOwnership(prior, storeOwnership)
+	merged.Spawns = filterCopilotSpawns(merged.Spawns, unresolvedCallIDs)
 	if merged.empty() || prior.equal(merged) {
 		return hash
 	}
@@ -235,7 +247,7 @@ func restoreCopilotTranscriptFingerprint(value string, stat uint64) (copilotTran
 		return copilotTranscriptFingerprint{}, false
 	}
 	var f copilotTranscriptFingerprint
-	if json.Unmarshal(data, &f) != nil || f.Stat != stat {
+	if json.Unmarshal(data, &f) != nil || f.Stat != stat || f.FormatVersion < copilotTranscriptFingerprintVersion {
 		return copilotTranscriptFingerprint{}, false
 	}
 	return f, true
@@ -352,13 +364,13 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	if err := lr.Err(); err != nil {
 		return copilotTranscriptFingerprint{}, err
 	}
-	unresolvedTools := false
+	var unresolvedCallIDs []string
 	for callID := range referencedCallIDs {
 		if !knownCallIDs[callID] {
-			unresolvedTools = true
-			break
+			unresolvedCallIDs = append(unresolvedCallIDs, callID)
 		}
 	}
+	sort.Strings(unresolvedCallIDs)
 	if sessionID == "" {
 		sessionID = sessionIDFromPath(path)
 	}
@@ -372,10 +384,11 @@ func (c *copilotSourceCache) transcript(ctx context.Context, path string, info o
 	}
 	size, mtime := CopilotCompositeFileStat(path, info)
 	result := copilotTranscriptFingerprint{
-		Stat: stat, Size: size, Mtime: mtime,
+		FormatVersion: copilotTranscriptFingerprintVersion,
+		Stat:          stat, Size: size, Mtime: mtime,
 		Hash: hex.EncodeToString(h.Sum(nil)), SessionID: sessionID,
-		UsesStore:       !started.Before(copilotUsageBasedPricingStartedAt),
-		UnresolvedTools: unresolvedTools,
+		UsesStore:         !started.Before(copilotUsageBasedPricingStartedAt),
+		UnresolvedCallIDs: unresolvedCallIDs,
 	}
 	c.transcripts[path] = result
 	return result, nil

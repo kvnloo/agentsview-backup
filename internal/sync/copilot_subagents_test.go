@@ -2032,4 +2032,99 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("usage-only refresh and parent append preserve parent pin when child has identical reply", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-usage-refresh"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		storePath := filepath.Join(root, "session-store.db")
+		store, err := sql.Open("sqlite3", storePath)
+		require.NoError(t, err)
+		_, err = store.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+CREATE TABLE sessions(id TEXT PRIMARY KEY);
+CREATE TABLE assistant_usage_events(id INTEGER PRIMARY KEY, session_id TEXT, agent_id TEXT,
+parent_tool_call_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, created_at TEXT);
+CREATE INDEX usage_session ON assistant_usage_events(session_id, id);
+INSERT INTO sessions VALUES ('pin-usage-refresh');
+INSERT INTO assistant_usage_events VALUES
+  (1,'pin-usage-refresh',NULL,NULL,'gpt-5.4',100,10,0,0,0,'2026-11-01T10:00:01Z'),
+  (2,'pin-usage-refresh','child-a','call-a','gpt-5.4',100,20,0,0,0,'2026-11-01T10:00:01Z');`)
+		require.NoError(t, err)
+
+		// Parent and child share the exact same role, content, and timestamp.
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-usage-refresh"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Done.","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:01Z","data":{"toolCallId":"call-a","agentName":"explore","model":"gpt-5.4"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:01Z","data":{"parentToolCallId":"call-a","content":"Done.","outputTokens":20}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		require.Len(t, parentMsgs, 1)
+		origParentMsgID := parentMsgs[0].ID
+
+		note := "parent identical-reply pin"
+		_, err = archive.PinMessage(t.Context(), parentID, origParentMsgID, &note)
+		require.NoError(t, err)
+
+		// 1. Usage-only store update must keep the unchanged parent message
+		// rowid and its pin/note intact without duplicating onto child-a.
+		_, err = store.ExecContext(t.Context(), `
+INSERT INTO assistant_usage_events VALUES
+  (3,'pin-usage-refresh',NULL,NULL,'gpt-5.4',50,5,0,0,0,'2026-11-01T10:00:02Z')`)
+		require.NoError(t, err)
+		require.NoError(t, store.Close())
+
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentMsgsAfterUsage, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		require.Len(t, parentMsgsAfterUsage, 1)
+		assert.Equal(t, origParentMsgID, parentMsgsAfterUsage[0].ID, "usage-only refresh must keep unchanged parent message row in place")
+
+		parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		require.Len(t, parentPins, 1, "usage-only refresh must preserve parent pin despite identical child message")
+		require.NotNil(t, parentPins[0].Note)
+		assert.Equal(t, note, *parentPins[0].Note)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		assert.Empty(t, childPins)
+
+		// 2. Strictly appending a new parent message must also preserve the
+		// earlier parent pin even though child-a has an identical reply.
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		require.NoError(t, err)
+		_, err = f.WriteString(`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"content":"Follow-up","model":"gpt-5.4","outputTokens":8}}` + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentPins, err = archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		require.Len(t, parentPins, 1, "strict parent append must preserve parent pin despite identical child message")
+		require.NotNil(t, parentPins[0].Note)
+		assert.Equal(t, note, *parentPins[0].Note)
+
+		childPins, err = archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		assert.Empty(t, childPins)
+	})
 }

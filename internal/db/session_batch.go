@@ -299,6 +299,25 @@ func isCopilotSubagentOf(id, rootID string) bool {
 	return strings.HasPrefix(id, prefix) && len(id) > len(prefix)
 }
 
+// copilotRootMessagesRemovedOrRewritten reports whether any stored message in
+// a Copilot root is missing or rewritten in incoming. Pure usage refreshes and
+// strictly additive appends return false so unchanged root messages keep their
+// rowids and pins in place without family-wide re-matching.
+func copilotRootMessagesRemovedOrRewritten(stored, incoming []Message) bool {
+	if len(incoming) < len(stored) {
+		return true
+	}
+	for i, old := range stored {
+		cur := incoming[i]
+		if cur.Ordinal != old.Ordinal || cur.Role != old.Role ||
+			cur.Content != old.Content || cur.Timestamp != old.Timestamp ||
+			cur.IsSystem != old.IsSystem {
+			return true
+		}
+	}
+	return false
+}
+
 // writeCopilotFamilyWithPinsTx writes a Copilot root session and its contiguous
 // :agent: subagent children under a single outer savepoint so pins on moved
 // child replies transfer atomically and are preserved intact on any write error.
@@ -785,7 +804,9 @@ func (db *DB) writeOneSessionBatchTx(
 	var imageDiff *messageDiffPlan
 	useDiff := false
 	var diffPlan messageDiffPlan
+	deferFamilyPins := false
 	if replaceMessages && sessionExists {
+		deferFamilyPins = deferPinRestore && copilotRootMessagesRemovedOrRewritten(stored, msgs)
 		if !write.SkipSignalUpdates {
 			ApplyToolObservations(msgs, write.Signals.ToolObservations)
 		}
@@ -802,7 +823,7 @@ func (db *DB) writeOneSessionBatchTx(
 		// token-usage, or source-id upgrades). Transcript growth or body
 		// rewrites keep the full delete+reinsert path so ordinal-drift
 		// recovery and mirror push semantics match non-diff replacements.
-		if useDiff && (diffPlan.bodyChanged || len(diffPlan.inserts) > 0 || deferPinRestore) {
+		if useDiff && (diffPlan.bodyChanged || len(diffPlan.inserts) > 0 || deferFamilyPins) {
 			useDiff = false
 		}
 		if useDiff {
@@ -827,7 +848,7 @@ func (db *DB) writeOneSessionBatchTx(
 			if err != nil {
 				return 0, err
 			}
-			if pinSnapshot != nil {
+			if pinSnapshot != nil && (!deferPinRestore || deferFamilyPins) {
 				*pinSnapshot = pins
 			}
 			if err := deleteSessionMessagesTx(queries, write.Session.ID); err != nil {
@@ -837,7 +858,7 @@ func (db *DB) writeOneSessionBatchTx(
 			// The rows keep their pins, but a caller that copies the old
 			// transcript still needs them for the copy. That includes a
 			// usage-only replace whose retained rows are all unchanged.
-			if pinSnapshot != nil {
+			if pinSnapshot != nil && !deferPinRestore {
 				snapshot, err := savePinsTx(queries, write.Session.ID, msgs)
 				if err != nil {
 					return 0, err
@@ -961,7 +982,7 @@ func (db *DB) writeOneSessionBatchTx(
 		}
 	}
 	if replaceMessages {
-		if !deferPinRestore {
+		if !deferFamilyPins {
 			if err := restorePinsTx(
 				queries, write.Session.ID, pins,
 			); err != nil {

@@ -143,6 +143,7 @@ func TestCommandInWorkspace(t *testing.T) {
 		assert.Equal(t, tc.want, commandInWorkspace("agy", tc.dir))
 	}
 }
+
 func TestCommandWithCleanup(t *testing.T) {
 	assert.Equal(t,
 		"claude < prompt.txt; rm -f -- 'prompt.txt'",

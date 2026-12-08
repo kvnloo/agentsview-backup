@@ -765,9 +765,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // session titles.
 // Re-parse Codex, TraeX, Augure Code, and Open Interpreter sources in place;
 // source and session identities are unchanged.)
+// (211: mark the Antigravity CLI no-tool-call runner nudge as a system row so
+// it no longer counts as a user turn. Re-parse Antigravity CLI sources in
+// place; source and session identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 210
+	dataVersion                         = 211
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -5877,6 +5877,17 @@ schemas keep their existing ordering behavior.
   rows, literal tags, incomplete envelopes, and empty requests retain their
   text. Evidence remains `no-public-source`. Ordinary sync repairs existing
   CLI messages and titles in place, even when source files are unchanged.
+- **Headless no-tool-call nudge (checked 2026-12-05):** Antigravity CLI 1.5.22
+  reported in
+  [agentsview#3625](https://github.com/kenn-io/agentsview/issues/3625) injects
+  a fixed `step_type` 14 user step (`You did not call any tools. ...`) when a
+  headless model turn answers without calling a tool. Agentsview marks a
+  normalized match as a system row with no visible dialogue unless it matches
+  a `history.jsonl` entry for the conversation (by `conversationId`, or for
+  untagged CLI 1.4.7 rows by text, workspace, and 60-second timestamp
+  proximity), so injected nudges do not raise `user_message_count` or bypass
+  automated-session classification. Evidence remains `no-public-source`. Data
+  version 211 reparses existing `antigravity-cli` sources in place.
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
   `internal/parser/antigravity_crypto.go`,
   `internal/parser/antigravity_brain_transcript.go`, and

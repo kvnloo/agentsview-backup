@@ -2018,3 +2018,43 @@ func BenchmarkClaudeProviderParseSavedToolResult(b *testing.B) {
 		require.Equal(b, len(payload), messages[2].ToolResults[0].ContentLength)
 	}
 }
+
+func TestClaudeUnknownLineageSiblingDoesNotBlockFork(t *testing.T) {
+	for _, version := range []string{"2", "3"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project-a")
+			require.NoError(t, os.MkdirAll(project, 0o700))
+			writeSourceFile(t, filepath.Join(project, "original.jsonl"), strings.ReplaceAll(lineageOriginalContent(), "orig-1111", "original"))
+			writeSourceFile(t, filepath.Join(project, "fork.jsonl"), strings.ReplaceAll(lineageForkContent(), "fork-2222", "fork"))
+			unknown := `{"type":"derived-from","v":` + version + `,"sessions":[]}` + "\n" + lineageOriginalContent()
+			writeSourceFile(t, filepath.Join(project, "unknown.jsonl"), unknown)
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			sources, err := provider.Discover(t.Context())
+			require.NoError(t, err)
+			var fork, unsupported SourceRef
+			for _, source := range sources {
+				if strings.HasSuffix(source.Key, "fork.jsonl") {
+					fork = source
+				}
+				if strings.HasSuffix(source.Key, "unknown.jsonl") {
+					unsupported = source
+				}
+			}
+			require.NotEmpty(t, fork.Key)
+			require.NotEmpty(t, unsupported.Key)
+			out, err := provider.Parse(t.Context(), ParseRequest{Source: fork})
+			require.NoError(t, err)
+			require.Len(t, out.Results, 1)
+			assert.Equal(t, "original", out.Results[0].Result.Session.ParentSessionID)
+			plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, fork)
+			require.NoError(t, err)
+			require.True(t, supported)
+			require.Len(t, plan.Entries, 2)
+			assert.Equal(t, "project-a/original.jsonl", plan.Entries[1].Path)
+			_, err = provider.Parse(t.Context(), ParseRequest{Source: unsupported})
+			require.ErrorContains(t, err, "unsupported Claude derived-from version")
+		})
+	}
+}

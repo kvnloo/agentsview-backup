@@ -150,8 +150,10 @@ func claudeParseFile(
 
 	// First pass: collect all valid lines with metadata.
 	attachmentParents := make(map[string]string)
-	var launcherSessionID string
-	var seenChainEntry bool
+	var launcherSessionID, recordedParent string
+	var seenChainEntry, recordedTransition bool
+	var lineageRecords [][]byte
+	recordedLineage := opts.siblingLineage || opts.recordedLineage
 	replayed := make(map[string]struct{})
 	var (
 		entries          = make([]dagEntry, 0)
@@ -216,20 +218,24 @@ func claudeParseFile(
 		}
 		lastLineFailed = false
 
-		if opts.siblingLineage && !seenChainEntry {
+		if recordedLineage && !seenChainEntry {
 			if gjson.GetBytes(lineBytes, "uuid").Str != "" {
 				seenChainEntry = true
+				if !recordedTransition {
+					recordedParent = strings.Clone(gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str)
+				}
 			} else if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
 				if version := gjson.GetBytes(lineBytes, "v").Raw; version != "1" {
 					return nil, nil, fmt.Errorf("unsupported Claude derived-from version %q", version)
 				}
-				if id := claudeDerivedFromLauncher(lineBytes, sessionID); id != "" {
-					launcherSessionID = id
+				if id, found := claudeDerivedFromForkParent(lineBytes); found {
+					recordedParent, recordedTransition = id, true
 				}
+				lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
 			}
 		}
 
-		if lineage != nil && gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str != "" {
+		if recordedLineage && gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str != "" {
 			if id := gjson.GetBytes(lineBytes, "uuid").Str; id != "" {
 				replayed[strings.Clone(id)] = struct{}{}
 			}
@@ -498,6 +504,16 @@ func claudeParseFile(
 		}
 	}
 
+	if opts.recordedLineage && !opts.siblingLineage && recordedParent != "" && recordedParent != sessionID {
+		lineage = &claudeLineagePlan{parentSessionID: recordedParent}
+		parentSessionID = recordedParent
+	}
+	for _, record := range lineageRecords {
+		if id := claudeDerivedFromLauncher(record, sessionID); id != "" {
+			launcherSessionID = id
+		}
+	}
+
 	// Detect truncation: last line is non-empty, invalid JSON,
 	// AND the file did not end with a newline. A newline-
 	// terminated invalid line is just a complete malformed
@@ -621,7 +637,7 @@ func claudeParseFile(
 	for i := range results {
 		for j := range results[i].Messages {
 			message := &results[i].Messages[j]
-			if _, copied := replayed[message.SourceUUID]; copied && message.SourceSubtype == "" {
+			if _, copied := replayed[message.SourceUUID]; lineage != nil && copied && message.SourceSubtype == "" {
 				message.SourceSubtype = "fork_replay"
 			}
 		}
@@ -634,7 +650,7 @@ func claudeParseFile(
 	// "awaiting_user" can be distinguished from a generic clean
 	// termination.
 	for i := range results {
-		if opts.siblingLineage && results[i].Session.ID == sessionID {
+		if recordedLineage && results[i].Session.ID == sessionID {
 			results[i].Session.LauncherHintKnown = true
 			results[i].Session.LauncherSessionID = launcherSessionID
 		}

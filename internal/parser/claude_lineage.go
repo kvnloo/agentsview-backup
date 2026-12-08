@@ -6,7 +6,6 @@ package parser
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -104,6 +103,8 @@ type claudeParseOptions struct {
 	// siblingLineage enables background-fork lineage resolution
 	// against sibling transcripts in the same directory.
 	siblingLineage bool
+	// recordedLineage enables transcript-owned lineage for standalone uploads.
+	recordedLineage bool
 	// uploadIdentity enables adoption of explicit rooted transcript IDs.
 	uploadIdentity bool
 	// compatibleTitleEvents enables the sessionName and ai-title fields
@@ -255,8 +256,8 @@ func claudeSniffHeadLines(
 		uuid := gjson.GetBytes(lineBytes, "uuid").Str
 		if uuid == "" {
 			if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
-				if version := gjson.GetBytes(lineBytes, "v").Raw; version != "1" {
-					return claudeHeadSniff{}, lr.bytesRead, fmt.Errorf("unsupported Claude derived-from version %q", version)
+				if gjson.GetBytes(lineBytes, "v").Raw != "1" {
+					return claudeHeadSniff{}, lr.bytesRead, nil
 				}
 				if id, found := claudeDerivedFromForkParent(lineBytes); found {
 					forkParentID, recordedTransition = id, true

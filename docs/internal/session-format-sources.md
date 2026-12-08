@@ -712,7 +712,9 @@ fixtures retain this field; missing identities remain source-local.
   compares the parent transcript under the same root and skips sibling election.
   A version 1 `subprocess` entry whose `started` field names the current
   session identifies a launcher hint; entries inherited from an earlier session
-  do not (checked 2026-12-08 against recorded transcripts). Reverified
+  do not (checked 2026-12-08 against recorded transcripts). Uploaded transcripts
+  match `started` against their adopted session ID and read recorded fork
+  lineage without consulting neighboring files. Reverified
   2026-08-09 by fork-resuming a transcript
   containing a uuid-less `queued_command` attachment: only uuid-bearing chain
   entries are replayed into the fork; uuid-less records (queued commands,

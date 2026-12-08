@@ -341,7 +341,8 @@ func (p *claudeProvider) ParseUploadedTranscript(
 ) ([]ParseResult, error) {
 	machine = firstNonEmptyJSONLString(machine, p.Config.Machine)
 	results, _, err := claudeParseFile(ctx, path, project, machine, claudeParseOptions{
-		uploadIdentity: true,
+		uploadIdentity:  true,
+		recordedLineage: true,
 	})
 	if err != nil {
 		return nil, err

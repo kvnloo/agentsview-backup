@@ -1336,27 +1336,12 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive}\u00a0대화형 / {subagentsLabel}\u00a0서브에이전트 / {automated}\u00a0자동화",
-        "subagentPlural=other": "{interactive}\u00a0대화형 / {subagentsLabel}\u00a0서브에이전트 / {automated}\u00a0자동화"
+        "subagentPlural=one": "{interactive} 대화형 / {subagentsLabel} 서브에이전트 / {automated} 자동화",
+        "subagentPlural=other": "{interactive} 대화형 / {subagentsLabel} 서브에이전트 / {automated} 자동화"
       }
     }
   ],
-  "activity_interactive_subagent_split": [
-    {
-      "declarations": [
-        "input interactive",
-        "input subagents",
-        "input subagentsLabel",
-        "local subagentPlural = subagents: plural"
-      ],
-      "selectors": ["subagentPlural"],
-      "match": {
-        "subagentPlural=one": "{interactive}\u00a0대화형 / {subagentsLabel}\u00a0서브에이전트",
-        "subagentPlural=other": "{interactive}\u00a0대화형 / {subagentsLabel}\u00a0서브에이전트"
-      }
-    }
-  ],
-  "activity_interactive_automated_split": "{interactive}\u00a0대화형 / {automated}\u00a0자동화",
+  "activity_interactive_automated_split": "{interactive} 대화형 / {automated} 자동화",
   "activity_untimed_count": "{count}개 시간 미측정",
   "activity_peak_concurrency": "최대 동시성",
   "activity_at_time": "{time}에",

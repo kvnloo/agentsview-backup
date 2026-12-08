@@ -1430,27 +1430,12 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive}\u00a0interactivas / {subagentsLabel}\u00a0subagente / {automated}\u00a0automatizadas",
-        "subagentPlural=other": "{interactive}\u00a0interactivas / {subagentsLabel}\u00a0subagentes / {automated}\u00a0automatizadas"
+        "subagentPlural=one": "{interactive} interactivas / {subagentsLabel} subagente / {automated} automatizadas",
+        "subagentPlural=other": "{interactive} interactivas / {subagentsLabel} subagentes / {automated} automatizadas"
       }
     }
   ],
-  "activity_interactive_subagent_split": [
-    {
-      "declarations": [
-        "input interactive",
-        "input subagents",
-        "input subagentsLabel",
-        "local subagentPlural = subagents: plural"
-      ],
-      "selectors": ["subagentPlural"],
-      "match": {
-        "subagentPlural=one": "{interactive}\u00a0interactivas / {subagentsLabel}\u00a0subagente",
-        "subagentPlural=other": "{interactive}\u00a0interactivas / {subagentsLabel}\u00a0subagentes"
-      }
-    }
-  ],
-  "activity_interactive_automated_split": "{interactive}\u00a0interactivas / {automated}\u00a0automatizadas",
+  "activity_interactive_automated_split": "{interactive} interactivas / {automated} automatizadas",
   "activity_untimed_count": "{count} sin duración",
   "activity_peak_concurrency": "Pico de concurrencia",
   "activity_at_time": "a las {time}",

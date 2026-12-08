@@ -1415,27 +1415,12 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive}\u00a0interaktiv / {subagentsLabel}\u00a0alt agent / {automated}\u00a0avtomatlaşdırılmış",
-        "subagentPlural=other": "{interactive}\u00a0interaktiv / {subagentsLabel}\u00a0alt agent / {automated}\u00a0avtomatlaşdırılmış"
+        "subagentPlural=one": "{interactive} interaktiv / {subagentsLabel} alt agent / {automated} avtomatlaşdırılmış",
+        "subagentPlural=other": "{interactive} interaktiv / {subagentsLabel} alt agent / {automated} avtomatlaşdırılmış"
       }
     }
   ],
-  "activity_interactive_subagent_split": [
-    {
-      "declarations": [
-        "input interactive",
-        "input subagents",
-        "input subagentsLabel",
-        "local subagentPlural = subagents: plural"
-      ],
-      "selectors": ["subagentPlural"],
-      "match": {
-        "subagentPlural=one": "{interactive}\u00a0interaktiv / {subagentsLabel}\u00a0alt agent",
-        "subagentPlural=other": "{interactive}\u00a0interaktiv / {subagentsLabel}\u00a0alt agent"
-      }
-    }
-  ],
-  "activity_interactive_automated_split": "{interactive}\u00a0interaktiv / {automated}\u00a0avtomatlaşdırılmış",
+  "activity_interactive_automated_split": "{interactive} interaktiv / {automated} avtomatlaşdırılmış",
   "activity_untimed_count": "{count} vaxtı müəyyən edilməmiş",
   "activity_peak_concurrency": "Eynivaxtlılıq zirvəsi",
   "activity_at_time": "saat {time}",

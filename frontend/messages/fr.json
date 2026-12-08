@@ -1428,27 +1428,12 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive}\u00a0interactives / {subagentsLabel}\u00a0sous-agent / {automated}\u00a0automatisées",
-        "subagentPlural=other": "{interactive}\u00a0interactives / {subagentsLabel}\u00a0sous-agents / {automated}\u00a0automatisées"
+        "subagentPlural=one": "{interactive} interactives / {subagentsLabel} sous-agent / {automated} automatisées",
+        "subagentPlural=other": "{interactive} interactives / {subagentsLabel} sous-agents / {automated} automatisées"
       }
     }
   ],
-  "activity_interactive_subagent_split": [
-    {
-      "declarations": [
-        "input interactive",
-        "input subagents",
-        "input subagentsLabel",
-        "local subagentPlural = subagents: plural"
-      ],
-      "selectors": ["subagentPlural"],
-      "match": {
-        "subagentPlural=one": "{interactive}\u00a0interactives / {subagentsLabel}\u00a0sous-agent",
-        "subagentPlural=other": "{interactive}\u00a0interactives / {subagentsLabel}\u00a0sous-agents"
-      }
-    }
-  ],
-  "activity_interactive_automated_split": "{interactive}\u00a0interactives / {automated}\u00a0automatisées",
+  "activity_interactive_automated_split": "{interactive} interactives / {automated} automatisées",
   "activity_untimed_count": "{count} sans durée",
   "activity_peak_concurrency": "Pic de simultanéité",
   "activity_at_time": "à {time}",

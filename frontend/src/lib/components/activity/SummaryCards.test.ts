@@ -92,7 +92,7 @@ describe("SummaryCards", () => {
         automated_sessions: 2,
       }),
     );
-    expect(sessionsSub(target)).toBe("1\u00a0interactive / 2\u00a0automated");
+    expect(sessionsSub(target)).toBe("1 interactive / 2 automated");
   });
 
   it("omits the split and keeps untimed when there are no automated sessions", async () => {
@@ -108,8 +108,8 @@ describe("SummaryCards", () => {
   });
 
   it.each([
-    [1, 0, "2\u00a0interactive / 1\u00a0subagent"],
-    [4, 1, "2\u00a0interactive / 4\u00a0subagents / 1\u00a0automated"],
+    [1, 0, "2 interactive / 1 subagent / 0 automated"],
+    [4, 1, "2 interactive / 4 subagents / 1 automated"],
   ])(
     "shows %i subagents separately with %i automated sessions",
     async (subagents, automated, expected) => {
@@ -134,6 +134,6 @@ describe("SummaryCards", () => {
         untimed_sessions: 1,
       }),
     );
-    expect(sessionsSub(target)).toBe("1\u00a0interactive / 2\u00a0automated, 1 untimed");
+    expect(sessionsSub(target)).toBe("1 interactive / 2 automated, 1 untimed");
   });
 });

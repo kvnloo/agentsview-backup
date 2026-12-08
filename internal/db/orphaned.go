@@ -1765,6 +1765,11 @@ func (d *DB) CopySessionMetadataFrom(
 			)`); err != nil {
 			return fmt.Errorf("copying pinned messages: %w", err)
 		}
+		if hasSourceUUID && hasIsSystem {
+			if err := copySplitCopilotPinsTx(ctx, tx); err != nil {
+				return err
+			}
+		}
 	}
 
 	if oldDBHasTable(ctx, tx, "cursor_usage_events") {
@@ -3543,6 +3548,39 @@ func copyLegacyVSCodePinsTx(ctx context.Context, tx *sql.Tx) error {
 		}
 		identifyLegacyVSCodePins(legacy, MatchLegacyVSCodeReplyAnchors(old, incoming))
 		if err := restorePinsTx(tx, id, legacy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copySplitCopilotPinsTx transfers pins saved on pre-split Copilot root
+// sessions onto matching messages across their split :agent: subagent families.
+func copySplitCopilotPinsTx(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.session_id
+		FROM old_db.pinned_messages p
+		JOIN old_db.sessions old_s ON old_s.id = p.session_id
+		WHERE old_s.agent = 'copilot'
+			AND EXISTS (
+				SELECT 1 FROM main.sessions child
+				WHERE child.id > old_s.id || ':agent:' AND child.id < old_s.id || ':agent;'
+			)`)
+	if err != nil {
+		return fmt.Errorf("listing split copilot pin sessions: %w", err)
+	}
+	sessions, err := scanStrings(rows)
+	if err != nil {
+		return fmt.Errorf("scanning split copilot pin sessions: %w", err)
+	}
+	for _, id := range sessions {
+		if !isCopilotRootSessionID(id) {
+			continue
+		}
+		pins, err := savePinsFromSchemaTx(tx, "old_db", id, math.MinInt)
+		if err != nil {
+			return err
+		}
+		if err := restoreCopilotFamilyPinsTx(tx, id, pins); err != nil {
 			return err
 		}
 	}

@@ -1592,3 +1592,288 @@ func TestCopilotSubagentParentTrashAndDeleteCascadeToChildren(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, child)
 }
+
+func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
+	t.Run("data version 211 upgrade transfers pins and notes to child sessions", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-upgrade"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-upgrade"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Done.","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Done.","outputTokens":20}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"parentToolCallId":"call-a","content":"Delegated analysis","outputTokens":30}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		_, err := archive.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{
+			Session: db.Session{
+				ID:           parentID,
+				Project:      "proj",
+				Machine:      "local",
+				Agent:        "copilot",
+				FilePath:     &path,
+				FileSize:     new(int64(1)),
+				FileMtime:    new(int64(1)),
+				MessageCount: 3,
+			},
+			Messages: []db.Message{
+				{SessionID: parentID, Ordinal: 0, Role: "assistant", Content: "Done.", Timestamp: "2026-11-01T10:00:01Z"},
+				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Done.", Timestamp: "2026-11-01T10:00:03Z"},
+				{SessionID: parentID, Ordinal: 2, Role: "assistant", Content: "Delegated analysis", Timestamp: "2026-11-01T10:00:04Z"},
+			},
+			ReplaceMessages: true,
+			DataVersion:     210,
+		}})
+		require.NoError(t, err)
+
+		preMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		require.Len(t, preMsgs, 3)
+
+		parentNote := "parent done note"
+		childDupNote := "child done note"
+		childUniqueNote := "child analysis note"
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[0].ID, &parentNote)
+		require.NoError(t, err)
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[1].ID, &childDupNote)
+		require.NoError(t, err)
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[2].ID, &childUniqueNote)
+		require.NoError(t, err)
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		require.Len(t, parentPins, 1)
+		require.NotNil(t, parentPins[0].Note)
+		assert.Equal(t, parentNote, *parentPins[0].Note)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		require.Len(t, childPins, 2)
+		byOrdinal := make(map[int]string, len(childPins))
+		for _, p := range childPins {
+			require.NotNil(t, p.Note)
+			byOrdinal[p.Ordinal] = *p.Note
+		}
+		assert.Equal(t, map[int]string{
+			0: childDupNote,
+			1: childUniqueNote,
+		}, byOrdinal)
+	})
+
+	t.Run("later agentId confirmation via SyncPaths transfers pin and note", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-late"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		initial := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-late"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main prompt","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Subagent answer before id","model":"gpt-5.4","outputTokens":25}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(initial))
+
+		archive := dbtest.OpenTestDB(t)
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		msgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		require.Len(t, msgs, 2)
+		note := "pinned before ownership"
+		_, err = archive.PinMessage(t.Context(), parentID, msgs[1].ID, &note)
+		require.NoError(t, err)
+
+		// Ownership arrives later; sync via single-file watcher path (SyncPaths).
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		require.NoError(t, err)
+		_, err = f.WriteString(`{"type":"subagent.completed","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"call-a","agentName":"explore"}}` + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		engine.SyncPaths([]string{path})
+
+		parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		assert.Empty(t, parentPins)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		require.Len(t, childPins, 1)
+		require.NotNil(t, childPins[0].Note)
+		assert.Equal(t, note, *childPins[0].Note)
+		assert.Equal(t, 0, childPins[0].Ordinal)
+	})
+
+	t.Run("ResyncAll preserves pins and notes across split", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-resync"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-resync"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Child finding","outputTokens":20}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		_, err := archive.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{
+			Session: db.Session{
+				ID:           parentID,
+				Project:      "proj",
+				Machine:      "local",
+				Agent:        "copilot",
+				FilePath:     &path,
+				FileSize:     new(int64(1)),
+				FileMtime:    new(int64(1)),
+				MessageCount: 2,
+			},
+			Messages: []db.Message{
+				{SessionID: parentID, Ordinal: 0, Role: "assistant", Content: "Main turn", Timestamp: "2026-11-01T10:00:01Z"},
+				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Child finding", Timestamp: "2026-11-01T10:00:03Z"},
+			},
+			ReplaceMessages: true,
+			DataVersion:     210,
+		}})
+		require.NoError(t, err)
+
+		preMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		note := "survives resync rebuild"
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[1].ID, &note)
+		require.NoError(t, err)
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+		stats := engine.ResyncAll(t.Context(), nil)
+		require.Zero(t, stats.Failed)
+		require.False(t, stats.Aborted)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		require.Len(t, childPins, 1)
+		require.NotNil(t, childPins[0].Note)
+		assert.Equal(t, note, *childPins[0].Note)
+	})
+
+	t.Run("child write failure rolls back parent replacement and keeps pins intact for retry", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-fail"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-fail"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Child reply","outputTokens":20}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		_, err := archive.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{
+			Session: db.Session{
+				ID:           parentID,
+				Project:      "proj",
+				Machine:      "local",
+				Agent:        "copilot",
+				FilePath:     &path,
+				FileSize:     new(int64(1)),
+				FileMtime:    new(int64(1)),
+				MessageCount: 2,
+			},
+			Messages: []db.Message{
+				{SessionID: parentID, Ordinal: 0, Role: "assistant", Content: "Main turn", Timestamp: "2026-11-01T10:00:01Z"},
+				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Child reply", Timestamp: "2026-11-01T10:00:03Z"},
+			},
+			ReplaceMessages: true,
+			DataVersion:     210,
+		}})
+		require.NoError(t, err)
+
+		preMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		note := "must survive failed child write"
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[1].ID, &note)
+		require.NoError(t, err)
+
+		// Inject a child message write failure.
+		require.NoError(t, archive.Update(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `
+				CREATE TRIGGER fail_child_insert
+				BEFORE INSERT ON messages
+				WHEN NEW.session_id = 'copilot:pin-fail:agent:child-a'
+				BEGIN
+					SELECT RAISE(ABORT, 'simulated child write failure');
+				END`)
+			return err
+		}))
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+
+		stats := engine.SyncAll(t.Context(), nil)
+		assert.Positive(t, stats.Failed)
+
+		// Parent must still hold its pre-split messages and pin intact.
+		parentMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		assert.Len(t, parentMsgs, 2)
+		parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		require.Len(t, parentPins, 1, "parent pin must survive rolled-back child failure")
+		require.NotNil(t, parentPins[0].Note)
+		assert.Equal(t, note, *parentPins[0].Note)
+
+		// Remove the injected failure and retry: split completes and pin transfers.
+		require.NoError(t, archive.Update(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `DROP TRIGGER fail_child_insert`)
+			return err
+		}))
+
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentPins, err = archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		assert.Empty(t, parentPins)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		require.Len(t, childPins, 1)
+		require.NotNil(t, childPins[0].Note)
+		assert.Equal(t, note, *childPins[0].Note)
+	})
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/export"
@@ -201,7 +202,33 @@ func (db *DB) WriteSessionBatchContext(
 	var pendingRecallRevocations recallEvidenceRevocationEvents
 	var writtenUsageIDs []string
 
-	for i, write := range writes {
+	for i := 0; i < len(writes); i++ {
+		write := writes[i]
+		if isCopilotRootSessionID(write.Session.ID) {
+			groupEnd := i + 1
+			for groupEnd < len(writes) && isCopilotSubagentOf(writes[groupEnd].Session.ID, write.Session.ID) {
+				groupEnd++
+			}
+			if groupEnd > i+1 {
+				var pinCount int
+				if err := ctxTx.QueryRow(
+					`SELECT COUNT(*) FROM pinned_messages WHERE session_id = ?`,
+					write.Session.ID,
+				).Scan(&pinCount); err != nil {
+					return result, fmt.Errorf("checking copilot root pins %s: %w", write.Session.ID, err)
+				}
+				if pinCount > 0 {
+					if err := db.writeCopilotFamilyWithPinsTx(
+						ctx, tx, ctxTx, writes[i:groupEnd], i,
+						&result, &pendingRecallRevocations, &writtenUsageIDs,
+					); err != nil {
+						return result, err
+					}
+					i = groupEnd - 1
+					continue
+				}
+			}
+		}
 		write, err = sanitizeSessionBatchWriteContext(ctx, write)
 		if err != nil {
 			return result, err
@@ -215,7 +242,7 @@ func (db *DB) WriteSessionBatchContext(
 		}
 
 		var sessionRecallRevocations recallEvidenceRevocationEvents
-		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(ctx, tx, ctxTx, write, &sessionRecallRevocations)
+		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(ctx, tx, ctxTx, write, &sessionRecallRevocations, nil)
 		switch {
 		case err == nil:
 			if _, err := ctxTx.Exec("RELEASE SAVEPOINT " + savepoint); err != nil {
@@ -267,7 +294,129 @@ func (db *DB) WriteSessionBatchContext(
 	return result, nil
 }
 
-func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx, queries contextTransaction, write SessionBatchWrite, pending *recallEvidenceRevocationEvents) (int, string, error) {
+func isCopilotSubagentOf(id, rootID string) bool {
+	prefix := rootID + ":agent:"
+	return strings.HasPrefix(id, prefix) && len(id) > len(prefix)
+}
+
+// writeCopilotFamilyWithPinsTx writes a Copilot root session and its contiguous
+// :agent: subagent children under a single outer savepoint so pins on moved
+// child replies transfer atomically and are preserved intact on any write error.
+func (db *DB) writeCopilotFamilyWithPinsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	ctxTx contextTransaction,
+	group []SessionBatchWrite,
+	baseIndex int,
+	result *SessionBatchResult,
+	pendingRecallRevocations *recallEvidenceRevocationEvents,
+	writtenUsageIDs *[]string,
+) error {
+	rootID := group[0].Session.ID
+	familySP := fmt.Sprintf("copilot_family_%d", baseIndex)
+	if _, err := ctxTx.Exec("SAVEPOINT " + familySP); err != nil {
+		return fmt.Errorf("creating savepoint %s: %w", familySP, err)
+	}
+
+	var (
+		groupRevocations recallEvidenceRevocationEvents
+		writtenSessions  int
+		writtenMessages  int
+		writtenIndexes   []int
+		groupUsageIDs    []string
+		excludedSessions int
+		excludedIDs      []string
+		excludedIndexes  []int
+		rootPins         []savedPin
+		rootWritten      bool
+		familyErr        error
+	)
+
+	for offset, raw := range group {
+		idx := baseIndex + offset
+		write, err := sanitizeSessionBatchWriteContext(ctx, raw)
+		if err != nil {
+			if rerr := rollbackSavepoint(ctxTx, familySP); rerr != nil {
+				return rerr
+			}
+			return err
+		}
+		write = db.storageSessionBatchWrite(write)
+		memberSP := fmt.Sprintf("session_batch_%d", idx)
+		if _, err := ctxTx.Exec("SAVEPOINT " + memberSP); err != nil {
+			return fmt.Errorf("creating savepoint %s: %w", memberSP, err)
+		}
+
+		var memberRevocations recallEvidenceRevocationEvents
+		var pinOut *[]savedPin
+		if offset == 0 {
+			pinOut = &rootPins
+		}
+		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(
+			ctx, tx, ctxTx, write, &memberRevocations, pinOut,
+		)
+		switch {
+		case err == nil:
+			if _, err := ctxTx.Exec("RELEASE SAVEPOINT " + memberSP); err != nil {
+				return fmt.Errorf("releasing savepoint %s: %w", memberSP, err)
+			}
+			groupRevocations = append(groupRevocations, memberRevocations...)
+			writtenSessions++
+			writtenMessages += messagesWritten
+			writtenIndexes = append(writtenIndexes, idx)
+			groupUsageIDs = append(groupUsageIDs, write.Session.ID)
+			if copyID != "" {
+				groupUsageIDs = append(groupUsageIDs, copyID)
+			}
+			if offset == 0 {
+				rootWritten = true
+			}
+		case errors.Is(err, ErrSessionExcluded), errors.Is(err, ErrSessionTrashed):
+			if rerr := rollbackSavepoint(ctxTx, memberSP); rerr != nil {
+				return rerr
+			}
+			excludedSessions++
+			excludedIDs = append(excludedIDs, write.Session.ID)
+			excludedIndexes = append(excludedIndexes, idx)
+		default:
+			familyErr = err
+		}
+		if familyErr != nil {
+			break
+		}
+	}
+
+	if familyErr == nil && rootWritten && len(rootPins) > 0 {
+		familyErr = restoreCopilotFamilyPinsTx(ctxTx, rootID, rootPins)
+	}
+
+	if familyErr != nil {
+		if rerr := rollbackSavepoint(ctxTx, familySP); rerr != nil {
+			return rerr
+		}
+		for _, raw := range group {
+			result.FailedSessions++
+			result.FailedIDs = append(result.FailedIDs, raw.Session.ID)
+		}
+		result.Errors = append(result.Errors, familyErr)
+		return nil
+	}
+
+	if _, err := ctxTx.Exec("RELEASE SAVEPOINT " + familySP); err != nil {
+		return fmt.Errorf("releasing savepoint %s: %w", familySP, err)
+	}
+	*pendingRecallRevocations = append(*pendingRecallRevocations, groupRevocations...)
+	*writtenUsageIDs = append(*writtenUsageIDs, groupUsageIDs...)
+	result.WrittenSessions += writtenSessions
+	result.WrittenMessages += writtenMessages
+	result.WrittenIndexes = append(result.WrittenIndexes, writtenIndexes...)
+	result.ExcludedSessions += excludedSessions
+	result.ExcludedIDs = append(result.ExcludedIDs, excludedIDs...)
+	result.ExcludedIndexes = append(result.ExcludedIndexes, excludedIndexes...)
+	return nil
+}
+
+func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx, queries contextTransaction, write SessionBatchWrite, pending *recallEvidenceRevocationEvents, pinSnapshot *[]savedPin) (int, string, error) {
 	var count int
 	if write.ReplaceMessages && write.KeepTrashedCopyOnlyOnPinLoss {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pinned_messages WHERE session_id = ?`, write.Session.ID).Scan(&count); err != nil {
@@ -275,7 +424,7 @@ func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx,
 		}
 	}
 	if count == 0 {
-		n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), nil)
+		n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), pinSnapshot)
 		return n, "", err
 	}
 	src, err := db.GetArtifactExportSession(ctx, write.Session.ID)
@@ -305,6 +454,9 @@ func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx,
 	n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), &pins)
 	if err != nil {
 		return 0, "", err
+	}
+	if pinSnapshot != nil {
+		*pinSnapshot = pins
 	}
 	var restored int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pinned_messages p JOIN messages m ON m.id = p.message_id WHERE p.session_id = ?`, write.Session.ID).Scan(&restored); err != nil {
@@ -346,17 +498,27 @@ func (db *DB) WriteSessionBatchAtomic(ctx context.Context,
 	defer func() { _ = tx.Rollback() }()
 	var pendingRecallRevocations recallEvidenceRevocationEvents
 	var writtenUsageIDs []string
+	type copilotRootPinSet struct {
+		rootID string
+		pins   []savedPin
+	}
+	var copilotRootPins []copilotRootPinSet
 
 	for i, write := range writes {
 		sanitized, err := sanitizeSessionBatchWriteContext(ctx, write)
 		var messagesWritten int
+		var pinOut *[]savedPin
+		var capturedPins []savedPin
+		if err == nil && isCopilotRootSessionID(sanitized.Session.ID) {
+			pinOut = &capturedPins
+		}
 		if err == nil {
 			write = db.storageSessionBatchWrite(sanitized)
 			messagesWritten, err = db.writeOneSessionBatchTx(
 				ctx, tx, tx,
 				write,
 				&pendingRecallRevocations,
-				db.usageOnlyStorage(), nil,
+				db.usageOnlyStorage(), pinOut,
 			)
 		}
 		if err != nil {
@@ -378,10 +540,27 @@ func (db *DB) WriteSessionBatchAtomic(ctx context.Context,
 			}
 			return result, err
 		}
+		if len(capturedPins) > 0 {
+			copilotRootPins = append(copilotRootPins, copilotRootPinSet{
+				rootID: write.Session.ID,
+				pins:   capturedPins,
+			})
+		}
 		result.WrittenSessions++
 		result.WrittenMessages += messagesWritten
 		result.WrittenIndexes = append(result.WrittenIndexes, i)
 		writtenUsageIDs = append(writtenUsageIDs, write.Session.ID)
+	}
+
+	for _, set := range copilotRootPins {
+		if err := restoreCopilotFamilyPinsTx(tx, set.rootID, set.pins); err != nil {
+			result.WrittenSessions = 0
+			result.WrittenMessages = 0
+			result.WrittenIndexes = nil
+			result.FailedSessions++
+			result.Errors = append(result.Errors, err)
+			return result, err
+		}
 	}
 
 	if _, err := linkSubagentSessionsForSessionsTx(ctx, tx, writtenUsageIDs); err != nil {

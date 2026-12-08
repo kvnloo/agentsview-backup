@@ -12261,13 +12261,33 @@ func (e *Engine) writeBatchWithOutcomeContext(
 	}
 	resolveWorktreeProject := e.loadWorktreeProjectResolverContext(ctx)
 	var touchObserver batchTouchObserver
-	for i, pw := range batch {
+	for i := 0; i < len(batch); i++ {
+		pw := batch[i]
 		if pw.sourceReserved {
 			outcome.resolved[i] = true
 			continue
 		}
 		if ctx.Err() != nil {
 			return outcome
+		}
+		if pw.sourceWriteCount > 1 && pw.sess.Agent == parser.AgentCopilot && i+pw.sourceWriteCount <= len(batch) {
+			// Keep a Copilot root and its :agent: subagent children in one batch
+			// transaction so pins on moved child replies transfer atomically.
+			group := batch[i : i+pw.sourceWriteCount]
+			written := e.writeBatchBulkWithOutcomeContext(ctx, group, forceReplace)
+			outcome.writtenSessions += written.writtenSessions
+			outcome.writtenMessages += written.writtenMessages
+			outcome.failedSessions += written.failedSessions
+			outcome.cwdFiltered += written.cwdFiltered
+			for offset := range group {
+				outcome.written[i+offset] = written.written[offset]
+				outcome.resolved[i+offset] = written.resolved[offset]
+			}
+			if written.err != nil {
+				outcome.err = errors.Join(outcome.err, written.err)
+			}
+			i += pw.sourceWriteCount - 1
+			continue
 		}
 		claudeSources, err := e.claudeSubagentWriteSources(ctx, pw)
 		if err != nil {
@@ -13132,6 +13152,7 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 	var touchObserver batchTouchObserver
 	batchBytesLimit := e.retentionBudget().writeBatchBytesLimit()
 	var assembledBytes int64
+	keepCopilotGroupUntil := -1
 
 	flushWrites := func() bool {
 		if len(writes) == 0 {
@@ -13453,6 +13474,22 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 					return outcome
 				}
 				e.markStaleFailedMemberWrite(ctx, pw)
+				if pendingIndex < keepCopilotGroupUntil {
+					// Discard the unfinished Copilot family instead of flushing
+					// the parent without its failed child, so parent pins stay intact.
+					for _, pendingPW := range pendingByID {
+						e.markStaleFailedMemberWrite(ctx, pendingPW)
+					}
+					outcome.failedSessions += len(writes)
+					clear(writes)
+					writes = writes[:0]
+					pendingIndexes = pendingIndexes[:0]
+					sources = sources[:0]
+					clear(pendingByID)
+					assembledBytes = 0
+					keepCopilotGroupUntil = -1
+					continue
+				}
 				// Commit already-prepared sessions before continuing so a
 				// single preparation error never drops prior valid writes.
 				if !flushWrites() {
@@ -13487,11 +13524,21 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				outcome.writtenMessages += len(item.prepared.Messages)
 				continue
 			}
+			if pw.sourceWriteCount > 1 && pw.sess.Agent == parser.AgentCopilot {
+				if len(writes) > 0 {
+					if !flushWrites() {
+						return outcome
+					}
+				}
+				keepCopilotGroupUntil = pendingIndex + pw.sourceWriteCount
+			}
 			// Restoring archived persisted tool results can expand small parsed
 			// sessions back to multi-MiB payloads during prepare. Flush assembled
-			// writes before this session pushes the batch past the byte bound.
+			// writes before this session pushes the batch past the byte bound,
+			// unless keeping a Copilot root contiguous with its :agent: children.
 			preparedBytes := preparedSessionPayloadBytes(item.write.Messages)
-			if len(writes) > 0 && assembledBytes+preparedBytes > batchBytesLimit {
+			inCopilotGroup := pendingIndex < keepCopilotGroupUntil
+			if !inCopilotGroup && len(writes) > 0 && assembledBytes+preparedBytes > batchBytesLimit {
 				if !flushWrites() {
 					return outcome
 				}
@@ -13505,7 +13552,8 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				fingerprint: pw.sess.File.Hash,
 			})
 			assembledBytes += preparedBytes
-			if assembledBytes >= batchBytesLimit {
+			isLastInCopilotGroup := pendingIndex+1 >= keepCopilotGroupUntil
+			if isLastInCopilotGroup && assembledBytes >= batchBytesLimit {
 				if !flushWrites() {
 					return outcome
 				}
@@ -14873,96 +14921,164 @@ func (e *Engine) processAndWriteSessionFile(
 	for _, cause := range res.retryCauses {
 		log.Printf("sync: session needs retry: %s", cause)
 	}
-	for i, pr := range res.results {
-		resultID := resultIDs[i]
-		if reserved[resultID] {
-			resolved++
-			continue
-		}
-		sessionNeedsRetry := res.providerWideFailureCount > 0 ||
-			res.needsRetryForSession(pr.Session.ID)
-		// Match the batch path: these fallback parses cannot replace saved
-		// history until the higher-fidelity source is available.
-		if (file.Agent == parser.AgentAntigravityCLI || (isCodexFormatAgent(file.Agent) && pr.Session.CodexFork == nil)) && res.needsRetryForSession(pr.Session.ID) {
-			stored, readErr := savedHistory(ctx, e.db, resultIDs[i])
-			if readErr != nil {
-				return false, sessionsChanged, fmt.Errorf("read deferred session %s: %w", resultIDs[i], readErr)
-			}
-			if stored != nil {
-				if stored.DataVersion >= db.CurrentDataVersion() {
-					if err := e.db.SetSessionDataVersion(ctx, resultIDs[i], max(db.CurrentDataVersion()-1, 0)); err != nil {
-						return false, sessionsChanged, fmt.Errorf("mark deferred session %s for retry: %w", resultIDs[i], err)
-					}
-				}
-				preserved = true
+	if file.Agent == parser.AgentCopilot && len(res.results) > 1 {
+		copilotBatch := make([]pendingWrite, 0, len(res.results))
+		copilotResultIDs := make([]string, 0, len(res.results))
+		for i, pr := range res.results {
+			resultID := resultIDs[i]
+			if reserved[resultID] {
+				resolved++
 				continue
 			}
+			sessionNeedsRetry := res.providerWideFailureCount > 0 ||
+				res.needsRetryForSession(pr.Session.ID)
+			copilotBatch = append(copilotBatch, pendingWrite{
+				sess:                   pr.Session,
+				msgs:                   pr.Messages,
+				usageEvents:            pr.UsageEvents,
+				checkpoint:             pr.Checkpoint,
+				checkpointHashState:    pr.CheckpointHashState,
+				checkpointAnchorDigest: pr.CheckpointAnchorDigest,
+				needsRetry:             sessionNeedsRetry || atomicDAG,
+				forceReplace:           res.forceReplace,
+				ordinalDrift:           res.ordinalDrift,
+				sourceCwdResolution:    res.sourceCwdResolution,
+				sourceCwdStored:        res.sourceCwdStored,
+				sourceCwdStoredOK:      res.sourceCwdStoredOK,
+			})
+			copilotResultIDs = append(copilotResultIDs, resultID)
 		}
-		write := pendingWrite{
-			sess:                   pr.Session,
-			msgs:                   pr.Messages,
-			usageEvents:            pr.UsageEvents,
-			checkpoint:             pr.Checkpoint,
-			checkpointHashState:    pr.CheckpointHashState,
-			checkpointAnchorDigest: pr.CheckpointAnchorDigest,
-			needsRetry:             sessionNeedsRetry || atomicDAG,
-			forceReplace:           res.forceReplace,
-			ordinalDrift:           res.ordinalDrift,
-			sourceCwdResolution:    res.sourceCwdResolution,
-			sourceCwdStored:        res.sourceCwdStored,
-			sourceCwdStoredOK:      res.sourceCwdStoredOK,
-		}
-		if i == 0 {
-			write.staged = res.staged
-		}
-		// The session upsert commits parser-derived parent provenance before
-		// the later content, usage, and completion stages. Queue the attempted
-		// session itself first so a failure after that upsert still re-resolves
-		// its incoming spawn edges in the deferred repair pass.
-		if err := e.db.QueueSubagentParentRepairs(ctx,
-			[]string{resultIDs[i]},
-		); err != nil {
-			markSourceIncomplete()
-			return false, sessionsChanged, fmt.Errorf(
-				"queue attempted session parent repair: %w", err,
-			)
-		}
-		repairQueued = true
-		writeErr := e.writeSessionFullWithResolver(ctx, write, e.loadWorktreeProjectResolverContext(ctx))
-		memberPolicySkipped := sourceCompletionSkipped[resultIDs[i]]
-		// Full-write stages commit independently. Message content (and a new
-		// spawn edge) can persist even when a later usage, data-version, or
-		// sibling write fails, so discover and queue children after every
-		// attempt rather than waiting for the entire result set to finish.
-		queueErr := queueWrittenChildren([]string{resultIDs[i]})
-		if writeErr == nil {
-			resolved++
-			writtenIDs = append(writtenIDs, resultIDs[i])
-		} else if isIntentionalSessionSkip(writeErr) || memberPolicySkipped {
-			resolved++
-		}
-		if writeErr != nil &&
-			!isIntentionalSessionSkip(writeErr) &&
-			!memberPolicySkipped &&
-			!errors.Is(writeErr, errSessionPreserved) {
-			// Mirror the batch write paths: a partial write (session
-			// row updated, messages or usage not) must demote the
-			// stored data version, or the next container parse would
-			// compare the member as unchanged and never repair it.
-			e.markStaleFailedMemberWrite(ctx, write)
-			if queueErr != nil {
-				writeErr = errors.Join(writeErr, queueErr)
+		if len(copilotBatch) > 0 {
+			if len(copilotBatch) > 1 {
+				copilotBatch[0].sourceWriteCount = len(copilotBatch)
 			}
-			markSourceIncomplete()
-			return false, sessionsChanged, fmt.Errorf("write session %s: %w",
-				pr.Session.ID, writeErr)
+			if err := e.db.QueueSubagentParentRepairs(ctx, copilotResultIDs); err != nil {
+				markSourceIncomplete()
+				return false, sessionsChanged, fmt.Errorf(
+					"queue attempted session parent repair: %w", err,
+				)
+			}
+			repairQueued = true
+			batchOutcome := e.writeBatchBulkWithOutcomeContext(ctx, copilotBatch, res.forceReplace)
+			queueErr := queueWrittenChildren(copilotResultIDs)
+			for idx, resultID := range copilotResultIDs {
+				if batchOutcome.written[idx] {
+					resolved++
+					writtenIDs = append(writtenIDs, resultID)
+				} else if batchOutcome.resolved[idx] || sourceCompletionSkipped[resultID] {
+					resolved++
+				} else if batchOutcome.failedSessions == 0 && batchOutcome.err == nil {
+					preserved = true
+				}
+			}
+			if batchOutcome.err != nil || batchOutcome.failedSessions > 0 {
+				writeErr := batchOutcome.err
+				if writeErr == nil {
+					writeErr = fmt.Errorf("failed writing %d copilot sessions", batchOutcome.failedSessions)
+				}
+				if queueErr != nil {
+					writeErr = errors.Join(writeErr, queueErr)
+				}
+				markSourceIncomplete()
+				return false, sessionsChanged, fmt.Errorf("write copilot sessions: %w", writeErr)
+			}
+			if queueErr != nil {
+				markSourceIncomplete()
+				return false, sessionsChanged, queueErr
+			}
 		}
-		if queueErr != nil {
-			markSourceIncomplete()
-			return false, sessionsChanged, queueErr
-		}
-		if !memberPolicySkipped && errors.Is(writeErr, errSessionPreserved) {
-			preserved = true
+	} else {
+		for i, pr := range res.results {
+			resultID := resultIDs[i]
+			if reserved[resultID] {
+				resolved++
+				continue
+			}
+			sessionNeedsRetry := res.providerWideFailureCount > 0 ||
+				res.needsRetryForSession(pr.Session.ID)
+			// Match the batch path: these fallback parses cannot replace saved
+			// history until the higher-fidelity source is available.
+			if (file.Agent == parser.AgentAntigravityCLI || (isCodexFormatAgent(file.Agent) && pr.Session.CodexFork == nil)) && res.needsRetryForSession(pr.Session.ID) {
+				stored, readErr := savedHistory(ctx, e.db, resultIDs[i])
+				if readErr != nil {
+					return false, sessionsChanged, fmt.Errorf("read deferred session %s: %w", resultIDs[i], readErr)
+				}
+				if stored != nil {
+					if stored.DataVersion >= db.CurrentDataVersion() {
+						if err := e.db.SetSessionDataVersion(ctx, resultIDs[i], max(db.CurrentDataVersion()-1, 0)); err != nil {
+							return false, sessionsChanged, fmt.Errorf("mark deferred session %s for retry: %w", resultIDs[i], err)
+						}
+					}
+					preserved = true
+					continue
+				}
+			}
+			write := pendingWrite{
+				sess:                   pr.Session,
+				msgs:                   pr.Messages,
+				usageEvents:            pr.UsageEvents,
+				checkpoint:             pr.Checkpoint,
+				checkpointHashState:    pr.CheckpointHashState,
+				checkpointAnchorDigest: pr.CheckpointAnchorDigest,
+				needsRetry:             sessionNeedsRetry || atomicDAG,
+				forceReplace:           res.forceReplace,
+				ordinalDrift:           res.ordinalDrift,
+				sourceCwdResolution:    res.sourceCwdResolution,
+				sourceCwdStored:        res.sourceCwdStored,
+				sourceCwdStoredOK:      res.sourceCwdStoredOK,
+			}
+			if i == 0 {
+				write.staged = res.staged
+			}
+			// The session upsert commits parser-derived parent provenance before
+			// the later content, usage, and completion stages. Queue the attempted
+			// session itself first so a failure after that upsert still re-resolves
+			// its incoming spawn edges in the deferred repair pass.
+			if err := e.db.QueueSubagentParentRepairs(ctx,
+				[]string{resultIDs[i]},
+			); err != nil {
+				markSourceIncomplete()
+				return false, sessionsChanged, fmt.Errorf(
+					"queue attempted session parent repair: %w", err,
+				)
+			}
+			repairQueued = true
+			writeErr := e.writeSessionFullWithResolver(ctx, write, e.loadWorktreeProjectResolverContext(ctx))
+			memberPolicySkipped := sourceCompletionSkipped[resultIDs[i]]
+			// Full-write stages commit independently. Message content (and a new
+			// spawn edge) can persist even when a later usage, data-version, or
+			// sibling write fails, so discover and queue children after every
+			// attempt rather than waiting for the entire result set to finish.
+			queueErr := queueWrittenChildren([]string{resultIDs[i]})
+			if writeErr == nil {
+				resolved++
+				writtenIDs = append(writtenIDs, resultIDs[i])
+			} else if isIntentionalSessionSkip(writeErr) || memberPolicySkipped {
+				resolved++
+			}
+			if writeErr != nil &&
+				!isIntentionalSessionSkip(writeErr) &&
+				!memberPolicySkipped &&
+				!errors.Is(writeErr, errSessionPreserved) {
+				// Mirror the batch write paths: a partial write (session
+				// row updated, messages or usage not) must demote the
+				// stored data version, or the next container parse would
+				// compare the member as unchanged and never repair it.
+				e.markStaleFailedMemberWrite(ctx, write)
+				if queueErr != nil {
+					writeErr = errors.Join(writeErr, queueErr)
+				}
+				markSourceIncomplete()
+				return false, sessionsChanged, fmt.Errorf("write session %s: %w",
+					pr.Session.ID, writeErr)
+			}
+			if queueErr != nil {
+				markSourceIncomplete()
+				return false, sessionsChanged, queueErr
+			}
+			if !memberPolicySkipped && errors.Is(writeErr, errSessionPreserved) {
+				preserved = true
+			}
 		}
 	}
 	// A source-level digest is valid only when every active result and its

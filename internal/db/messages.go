@@ -2191,10 +2191,12 @@ type savedPin struct {
 	sourceUUID          string
 	role                string
 	content             string
+	timestamp           string
 	ordinal             int
 	sourceUUIDCount     int
 	sourceIdentityCount int
 	sourceIdentityRank  int
+	timestampCount      int
 	legacyIdentityCount int
 	legacyIdentityRank  int
 	messageFound        int
@@ -3049,6 +3051,7 @@ func savePinsFromSchemaTx(tx transactionQueries, schema, sessionID string, fromO
 	pinRows, err := tx.Query(fmt.Sprintf(`
 		SELECT p.ordinal, COALESCE(m.source_uuid, ''),
 			COALESCE(m.role, ''), COALESCE(m.content, ''),
+			COALESCE(m.timestamp, ''),
 			CASE WHEN m.id IS NULL THEN 0 ELSE 1 END,
 			(
 				SELECT COUNT(*)
@@ -3075,6 +3078,16 @@ func savePinsFromSchemaTx(tx transactionQueries, schema, sessionID string, fromO
 					AND identity_rank.content = m.content
 					AND identity_rank.ordinal <= m.ordinal
 					AND m.source_uuid != ''
+			),
+			(
+				SELECT COUNT(*)
+				FROM %[1]s.messages same_ts
+				WHERE same_ts.session_id = m.session_id
+					AND same_ts.role = m.role
+					AND same_ts.content = m.content
+					AND same_ts.timestamp = m.timestamp
+					AND same_ts.is_system = 0
+					AND m.timestamp != ''
 			),
 			(
 				SELECT COUNT(*)
@@ -3108,8 +3121,9 @@ func savePinsFromSchemaTx(tx transactionQueries, schema, sessionID string, fromO
 		var sp savedPin
 		if err := pinRows.Scan(
 			&sp.ordinal, &sp.sourceUUID, &sp.role, &sp.content,
-			&sp.messageFound, &sp.sourceUUIDCount,
+			&sp.timestamp, &sp.messageFound, &sp.sourceUUIDCount,
 			&sp.sourceIdentityCount, &sp.sourceIdentityRank,
+			&sp.timestampCount,
 			&sp.legacyIdentityCount, &sp.legacyIdentityRank,
 			&sp.note, &sp.createdAt,
 		); err != nil {
@@ -3276,6 +3290,103 @@ func restoreLegacyPinByRankTx(
 		return fmt.Errorf(
 			"restoring legacy pin ord=%d: %w", sp.ordinal, err,
 		)
+	}
+	return nil
+}
+
+// restoreCopilotFamilyPinsTx transfers pins saved from a Copilot root session
+// before message replacement onto matching messages across the split family
+// (the root session and its :agent: subagent children). Matching requires
+// uniqueness across the entire family so pins are never duplicated or attached
+// to an unrelated message; INSERT OR IGNORE keeps pins already restored on the
+// root session untouched.
+func restoreCopilotFamilyPinsTx(
+	tx transactionQueries, rootID string, pins []savedPin,
+) error {
+	childLo := rootID + ":agent:"
+	childHi := rootID + ":agent;"
+	for _, sp := range pins {
+		if sp.messageFound == 0 {
+			continue
+		}
+		if sp.sourceUUID != "" && sp.sourceUUIDCount == 1 {
+			res, err := tx.Exec(`
+				INSERT OR IGNORE INTO pinned_messages
+					(session_id, message_id, ordinal, note, created_at)
+				SELECT m.session_id, m.id, m.ordinal, ?, ?
+				FROM messages m
+				WHERE (m.session_id = ? OR (m.session_id > ? AND m.session_id < ?))
+					AND m.source_uuid = ?
+					AND (
+						SELECT COUNT(*)
+						FROM messages fam
+						WHERE (fam.session_id = ? OR (fam.session_id > ? AND fam.session_id < ?))
+							AND fam.source_uuid = m.source_uuid
+					) = 1`,
+				sp.note, sp.createdAt,
+				rootID, childLo, childHi, sp.sourceUUID,
+				rootID, childLo, childHi,
+			)
+			if err != nil {
+				return fmt.Errorf("restoring copilot family pin uuid=%s: %w", sp.sourceUUID, err)
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				continue
+			}
+		}
+		if sp.timestamp != "" && sp.timestampCount == 1 {
+			res, err := tx.Exec(`
+				INSERT OR IGNORE INTO pinned_messages
+					(session_id, message_id, ordinal, note, created_at)
+				SELECT m.session_id, m.id, m.ordinal, ?, ?
+				FROM messages m
+				WHERE (m.session_id = ? OR (m.session_id > ? AND m.session_id < ?))
+					AND m.is_system = 0
+					AND m.role = ? AND m.content = ? AND m.timestamp = ?
+					AND (
+						SELECT COUNT(*)
+						FROM messages fam
+						WHERE (fam.session_id = ? OR (fam.session_id > ? AND fam.session_id < ?))
+							AND fam.is_system = 0
+							AND fam.role = m.role AND fam.content = m.content
+							AND fam.timestamp = m.timestamp
+					) = 1`,
+				sp.note, sp.createdAt,
+				rootID, childLo, childHi,
+				sp.role, sp.content, sp.timestamp,
+				rootID, childLo, childHi,
+			)
+			if err != nil {
+				return fmt.Errorf("restoring copilot family pin ts=%s ord=%d: %w", sp.timestamp, sp.ordinal, err)
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				continue
+			}
+		}
+		if (sp.timestamp == "" || sp.timestampCount > 1) && sp.legacyIdentityCount == 1 {
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO pinned_messages
+					(session_id, message_id, ordinal, note, created_at)
+				SELECT m.session_id, m.id, m.ordinal, ?, ?
+				FROM messages m
+				WHERE (m.session_id = ? OR (m.session_id > ? AND m.session_id < ?))
+					AND m.is_system = 0
+					AND m.role = ? AND m.content = ?
+					AND (
+						SELECT COUNT(*)
+						FROM messages fam
+						WHERE (fam.session_id = ? OR (fam.session_id > ? AND fam.session_id < ?))
+							AND fam.is_system = 0
+							AND fam.role = m.role AND fam.content = m.content
+					) = 1`,
+				sp.note, sp.createdAt,
+				rootID, childLo, childHi,
+				sp.role, sp.content,
+				rootID, childLo, childHi,
+			); err != nil {
+				return fmt.Errorf("restoring copilot family legacy pin ord=%d: %w", sp.ordinal, err)
+			}
+		}
 	}
 	return nil
 }

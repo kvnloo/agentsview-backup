@@ -1876,4 +1876,160 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 		require.NotNil(t, childPins[0].Note)
 		assert.Equal(t, note, *childPins[0].Note)
 	})
+
+	t.Run("upgrade preserves child pin when saved timestamp differs from v211 timestamp", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "pin-ts-drift"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		// v211 prefers occurredAt over timestamp when both exist, so a pre-211
+		// archived reply can hold the older timestamp while the split child
+		// message records occurredAt.
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-ts-drift"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"claude-sonnet-4.6"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","occurredAt":"2026-11-01T10:00:03.500Z","data":{"parentToolCallId":"call-a","content":"Forwarded child reply","outputTokens":20}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		_, err := archive.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{
+			Session: db.Session{
+				ID:           parentID,
+				Project:      "proj",
+				Machine:      "local",
+				Agent:        "copilot",
+				FilePath:     &path,
+				FileSize:     new(int64(1)),
+				FileMtime:    new(int64(1)),
+				MessageCount: 2,
+			},
+			Messages: []db.Message{
+				{SessionID: parentID, Ordinal: 0, Role: "assistant", Content: "Main turn", Timestamp: "2026-11-01T10:00:01Z"},
+				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Forwarded child reply", Timestamp: "2026-11-01T10:00:03Z"},
+			},
+			ReplaceMessages: true,
+			DataVersion:     210,
+		}})
+		require.NoError(t, err)
+
+		preMsgs, err := archive.GetAllMessages(t.Context(), parentID)
+		require.NoError(t, err)
+		note := "pin survives changed timestamp"
+		_, err = archive.PinMessage(t.Context(), parentID, preMsgs[1].ID, &note)
+		require.NoError(t, err)
+
+		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "local",
+		})
+		t.Cleanup(engine.Close)
+		require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+		parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		assert.Empty(t, parentPins)
+
+		childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		require.Len(t, childPins, 1)
+		require.NotNil(t, childPins[0].Note)
+		assert.Equal(t, note, *childPins[0].Note)
+	})
+
+	t.Run("moving pinned child reply does not duplicate pin onto identical new parent reply", func(t *testing.T) {
+		for _, mode := range []string{"sync", "atomic", "resync"} {
+			t.Run(mode, func(t *testing.T) {
+				root := t.TempDir()
+				const (
+					convID   = "pin-no-dup"
+					parentID = "copilot:" + convID
+					childID  = parentID + ":agent:child-a"
+				)
+				path := filepath.Join(root, "session-state", convID, "events.jsonl")
+				initial := strings.Join([]string{
+					`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"pin-no-dup"}}`,
+					`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main start","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+					`{"type":"assistant.message","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Done.","model":"gpt-5.4","outputTokens":20}}`,
+				}, "\n") + "\n"
+				dbtest.WriteTestFile(t, path, []byte(initial))
+
+				archive := dbtest.OpenTestDB(t)
+				engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+					AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+					Machine:   "local",
+				})
+				t.Cleanup(engine.Close)
+				require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+
+				msgs, err := archive.GetAllMessages(t.Context(), parentID)
+				require.NoError(t, err)
+				require.Len(t, msgs, 2)
+				note := "child only pin"
+				_, err = archive.PinMessage(t.Context(), parentID, msgs[1].ID, &note)
+				require.NoError(t, err)
+
+				// Confirm child-a AND append a new parent reply with identical text
+				// ("Done.") at a later timestamp.
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+				require.NoError(t, err)
+				_, err = f.WriteString(strings.Join([]string{
+					`{"type":"subagent.completed","agentId":"child-a","timestamp":"2026-11-01T10:00:04Z","data":{"toolCallId":"call-a","agentName":"explore"}}`,
+					`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"content":"Done.","model":"gpt-5.4","outputTokens":5}}`,
+				}, "\n") + "\n")
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+
+				switch mode {
+				case "sync":
+					require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+				case "resync":
+					stats := engine.ResyncAll(t.Context(), nil)
+					require.Zero(t, stats.Failed)
+					require.False(t, stats.Aborted)
+				case "atomic":
+					_, err := archive.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{
+						{
+							Session: db.Session{
+								ID: parentID, Project: "proj", Machine: "local", Agent: "copilot",
+								FilePath: &path, MessageCount: 2,
+							},
+							Messages: []db.Message{
+								{SessionID: parentID, Ordinal: 0, Role: "assistant", Content: "Main start", Timestamp: "2026-11-01T10:00:01Z"},
+								{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Done.", Timestamp: "2026-11-01T10:00:05Z"},
+							},
+							ReplaceMessages: true,
+							DataVersion:     db.CurrentDataVersion(),
+						},
+						{
+							Session: db.Session{
+								ID: childID, Project: "proj", Machine: "local", Agent: "copilot",
+								FilePath: &path, ParentSessionID: &[]string{parentID}[0], MessageCount: 1,
+							},
+							Messages: []db.Message{
+								{SessionID: childID, Ordinal: 0, Role: "assistant", Content: "Done.", Timestamp: "2026-11-01T10:00:03Z"},
+							},
+							ReplaceMessages: true,
+							DataVersion:     db.CurrentDataVersion(),
+						},
+					})
+					require.NoError(t, err)
+				}
+
+				parentPins, err := archive.ListPinnedMessages(t.Context(), parentID, "")
+				require.NoError(t, err)
+				assert.Empty(t, parentPins, "moved child pin must not duplicate onto identical parent reply")
+
+				childPins, err := archive.ListPinnedMessages(t.Context(), childID, "")
+				require.NoError(t, err)
+				require.Len(t, childPins, 1)
+				require.NotNil(t, childPins[0].Note)
+				assert.Equal(t, note, *childPins[0].Note)
+			})
+		}
+	})
 }

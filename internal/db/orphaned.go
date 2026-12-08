@@ -1715,10 +1715,21 @@ func (d *DB) CopySessionMetadataFrom(
 				return err
 			}
 			// These pins use the same conversion and fallback as local replacement.
+			// Split Copilot roots are resolved across their full family in
+			// copySplitCopilotPinsTx below so moved child pins never attach to
+			// identical parent replies first.
 			legacyOnly += ` AND NOT EXISTS (
                 SELECT 1 FROM old_db.sessions old_s JOIN main.sessions new_s ON new_s.id = old_s.id
                 WHERE old_s.id = old_m.session_id AND old_s.agent IN ('vscode-copilot', 'positron')
-                  AND new_s.agent = old_s.agent)`
+                  AND new_s.agent = old_s.agent)
+              AND NOT EXISTS (
+                SELECT 1 FROM old_db.sessions old_s
+                WHERE old_s.id = old_m.session_id AND old_s.agent = 'copilot'
+                  AND EXISTS (
+                    SELECT 1 FROM main.sessions child
+                    WHERE child.id > old_s.id || ':agent:' AND child.id < old_s.id || ':agent;'
+                  )
+              )`
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO main.pinned_messages

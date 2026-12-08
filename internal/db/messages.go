@@ -3294,12 +3294,11 @@ func restoreLegacyPinByRankTx(
 	return nil
 }
 
-// restoreCopilotFamilyPinsTx transfers pins saved from a Copilot root session
-// before message replacement onto matching messages across the split family
-// (the root session and its :agent: subagent children). Matching requires
-// uniqueness across the entire family so pins are never duplicated or attached
-// to an unrelated message; INSERT OR IGNORE keeps pins already restored on the
-// root session untouched.
+// restoreCopilotFamilyPinsTx resolves every pin saved from a Copilot root
+// session before message replacement to at most one matching message across the
+// split family (the root session and its :agent: subagent children). Callers
+// defer parent-only pin restoration for split roots so a child's pin is never
+// prematurely duplicated onto an identical parent message.
 func restoreCopilotFamilyPinsTx(
 	tx transactionQueries, rootID string, pins []savedPin,
 ) error {
@@ -3363,8 +3362,11 @@ func restoreCopilotFamilyPinsTx(
 				continue
 			}
 		}
-		if (sp.timestamp == "" || sp.timestampCount > 1) && sp.legacyIdentityCount == 1 {
-			if _, err := tx.Exec(`
+		// Fall back to unique (role, content) across the family even when the
+		// saved row had a timestamp, because pre-211 Copilot messages could
+		// record a different timestamp than v211 (e.g. timestamp vs occurredAt).
+		if sp.legacyIdentityCount == 1 {
+			res, err := tx.Exec(`
 				INSERT OR IGNORE INTO pinned_messages
 					(session_id, message_id, ordinal, note, created_at)
 				SELECT m.session_id, m.id, m.ordinal, ?, ?
@@ -3383,8 +3385,38 @@ func restoreCopilotFamilyPinsTx(
 				rootID, childLo, childHi,
 				sp.role, sp.content,
 				rootID, childLo, childHi,
-			); err != nil {
+			)
+			if err != nil {
 				return fmt.Errorf("restoring copilot family legacy pin ord=%d: %w", sp.ordinal, err)
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				continue
+			}
+		}
+		// For repeated identical messages that stayed solely on the root
+		// session (no child holds a matching visible message), preserve
+		// rank-based restoration on the root without attaching child pins to
+		// unrelated parent copies.
+		if sp.sourceUUID != "" {
+			if err := restorePinBySourceUUIDTx(tx, rootID, sp); err != nil {
+				return err
+			}
+			continue
+		}
+		var childMatches int
+		if err := tx.QueryRow(`
+			SELECT COUNT(*)
+			FROM messages
+			WHERE session_id > ? AND session_id < ?
+				AND is_system = 0
+				AND role = ? AND content = ?`,
+			childLo, childHi, sp.role, sp.content,
+		).Scan(&childMatches); err != nil {
+			return fmt.Errorf("checking child matches for pin ord=%d: %w", sp.ordinal, err)
+		}
+		if childMatches == 0 {
+			if err := restoreLegacyPinByRankTx(tx, rootID, sp); err != nil {
+				return err
 			}
 		}
 	}

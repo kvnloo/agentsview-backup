@@ -242,7 +242,7 @@ func (db *DB) WriteSessionBatchContext(
 		}
 
 		var sessionRecallRevocations recallEvidenceRevocationEvents
-		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(ctx, tx, ctxTx, write, &sessionRecallRevocations, nil)
+		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(ctx, tx, ctxTx, write, &sessionRecallRevocations, nil, false)
 		switch {
 		case err == nil:
 			if _, err := ctxTx.Exec("RELEASE SAVEPOINT " + savepoint); err != nil {
@@ -349,11 +349,13 @@ func (db *DB) writeCopilotFamilyWithPinsTx(
 
 		var memberRevocations recallEvidenceRevocationEvents
 		var pinOut *[]savedPin
+		deferPinRestore := false
 		if offset == 0 {
 			pinOut = &rootPins
+			deferPinRestore = true
 		}
 		messagesWritten, copyID, err := db.writeSessionBatchPreservingPinsTx(
-			ctx, tx, ctxTx, write, &memberRevocations, pinOut,
+			ctx, tx, ctxTx, write, &memberRevocations, pinOut, deferPinRestore,
 		)
 		switch {
 		case err == nil:
@@ -416,7 +418,7 @@ func (db *DB) writeCopilotFamilyWithPinsTx(
 	return nil
 }
 
-func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx, queries contextTransaction, write SessionBatchWrite, pending *recallEvidenceRevocationEvents, pinSnapshot *[]savedPin) (int, string, error) {
+func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx, queries contextTransaction, write SessionBatchWrite, pending *recallEvidenceRevocationEvents, pinSnapshot *[]savedPin, deferPinRestore bool) (int, string, error) {
 	var count int
 	if write.ReplaceMessages && write.KeepTrashedCopyOnlyOnPinLoss {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pinned_messages WHERE session_id = ?`, write.Session.ID).Scan(&count); err != nil {
@@ -424,7 +426,7 @@ func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx,
 		}
 	}
 	if count == 0 {
-		n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), pinSnapshot)
+		n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), pinSnapshot, deferPinRestore)
 		return n, "", err
 	}
 	src, err := db.GetArtifactExportSession(ctx, write.Session.ID)
@@ -451,7 +453,7 @@ func (db *DB) writeSessionBatchPreservingPinsTx(ctx context.Context, tx *sql.Tx,
 		return 0, "", err
 	}
 	var pins []savedPin
-	n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), &pins)
+	n, err := db.writeOneSessionBatchTx(ctx, tx, queries, write, pending, db.usageOnlyStorage(), &pins, deferPinRestore)
 	if err != nil {
 		return 0, "", err
 	}
@@ -509,8 +511,12 @@ func (db *DB) WriteSessionBatchAtomic(ctx context.Context,
 		var messagesWritten int
 		var pinOut *[]savedPin
 		var capturedPins []savedPin
-		if err == nil && isCopilotRootSessionID(sanitized.Session.ID) {
+		deferPinRestore := false
+		if err == nil && isCopilotRootSessionID(sanitized.Session.ID) && slices.ContainsFunc(writes, func(other SessionBatchWrite) bool {
+			return isCopilotSubagentOf(other.Session.ID, sanitized.Session.ID)
+		}) {
 			pinOut = &capturedPins
+			deferPinRestore = true
 		}
 		if err == nil {
 			write = db.storageSessionBatchWrite(sanitized)
@@ -518,7 +524,7 @@ func (db *DB) WriteSessionBatchAtomic(ctx context.Context,
 				ctx, tx, tx,
 				write,
 				&pendingRecallRevocations,
-				db.usageOnlyStorage(), pinOut,
+				db.usageOnlyStorage(), pinOut, deferPinRestore,
 			)
 		}
 		if err != nil {
@@ -731,6 +737,7 @@ func (db *DB) writeOneSessionBatchTx(
 	pendingRecallRevocations *recallEvidenceRevocationEvents,
 	usageOnly bool,
 	pinSnapshot *[]savedPin,
+	deferPinRestore bool,
 ) (int, error) {
 	upsertResult, err := db.upsertSessionBatchTx(ctx, tx, write)
 	if err != nil {
@@ -795,7 +802,7 @@ func (db *DB) writeOneSessionBatchTx(
 		// token-usage, or source-id upgrades). Transcript growth or body
 		// rewrites keep the full delete+reinsert path so ordinal-drift
 		// recovery and mirror push semantics match non-diff replacements.
-		if useDiff && (diffPlan.bodyChanged || len(diffPlan.inserts) > 0) {
+		if useDiff && (diffPlan.bodyChanged || len(diffPlan.inserts) > 0 || deferPinRestore) {
 			useDiff = false
 		}
 		if useDiff {
@@ -954,10 +961,12 @@ func (db *DB) writeOneSessionBatchTx(
 		}
 	}
 	if replaceMessages {
-		if err := restorePinsTx(
-			queries, write.Session.ID, pins,
-		); err != nil {
-			return 0, err
+		if !deferPinRestore {
+			if err := restorePinsTx(
+				queries, write.Session.ID, pins,
+			); err != nil {
+				return 0, err
+			}
 		}
 		// A full message replacement re-normalizes every row, so this row is
 		// no longer incremental-append skew. The append-only branch

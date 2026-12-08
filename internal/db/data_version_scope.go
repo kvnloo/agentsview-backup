@@ -106,7 +106,8 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	SessionPushDataVersion: {}, // Older binaries cannot preserve pushed receipts; nothing to reparse.
 	209:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 	210:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
-	211:                    {parser.AgentCopilot},
+	211:                    {}, // The PR link index uses stored data; no source reparse.
+	212:                    {parser.AgentCopilot},
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions

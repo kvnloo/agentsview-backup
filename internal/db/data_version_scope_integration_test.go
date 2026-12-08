@@ -448,7 +448,7 @@ func TestScopedUpgradeWaitsForAuthoritativeFullPass(t *testing.T) {
 		{"unpromoted version 188", 188, 0, true, false}, // Version 189 reparses Claude sessions.
 		{"unpromoted version 204", 204, 0, true, false},
 		{"unpromoted version 208", 208, 0, true, false}, // Version 209 reparses Codex-family sessions with token_usage_record.
-		{"unpromoted version 210", 210, 0, true, false}, // Version 211 reparses Copilot sessions.
+		{"unpromoted version 211", 211, 0, true, false}, // Version 212 reparses Copilot sessions.
 		{"unpromoted empty scope", db.CurrentDataVersion() - 1, 0, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3006,7 +3006,8 @@ func assertParsedSessionEqual(t *testing.T, actual, fresh *db.DB, id string) {
 }
 
 func TestCodexSlashCommandUpgradeRetitlesInPlace(t *testing.T) {
-	scope := db.ScopedDataVersionProviders(209, 210)
+	const version = 210
+	scope := db.ScopedDataVersionProviders(version-1, version)
 	assert.ElementsMatch(t,
 		[]parser.AgentType{parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 		scope)

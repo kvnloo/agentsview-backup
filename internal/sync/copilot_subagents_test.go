@@ -32,7 +32,7 @@ func TestCopilotSubagentUpgradePreservesArchive(t *testing.T) {
 	require.NoError(t, err)
 	archive := dbtest.OpenTestDB(t)
 	const parentID = "copilot:subagents"
-	const previous = 210
+	const previous = 211
 	// The previous parser stored child messages in the parent, with this
 	// same source fingerprint. No source edit should be needed to split it.
 	require.NoError(t, archive.UpsertSessionWithMessages(t.Context(), db.Session{
@@ -286,7 +286,7 @@ func TestCopilotSubagentInterruptedUpgradeRecoversUnchangedSource(t *testing.T) 
 		parentID = "copilot:subagents"
 		childAID = "copilot:subagents:agent:child-a"
 		childBID = "copilot:subagents:agent:child-b"
-		previous = 210
+		previous = 211
 	)
 	require.NoError(t, archive.UpsertSessionWithMessages(t.Context(), db.Session{
 		ID: parentID, Agent: "copilot", Project: "unknown", Machine: "local",
@@ -1066,7 +1066,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 		return path
 	}
 
-	t.Run("trashed pre-211 root does not resurrect children until restored", func(t *testing.T) {
+	t.Run("trashed pre-212 root does not resurrect children until restored", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "trashed-conv"
@@ -1085,7 +1085,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 			FileSize:  new(int64(1)),
 			FileMtime: new(int64(1)),
 		}))
-		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 210))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 211))
 		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
 
 		engine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
@@ -1104,7 +1104,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 
 		child, err := archive.GetSessionFull(t.Context(), childID)
 		require.NoError(t, err)
-		assert.Nil(t, child, "trashed pre-211 Copilot root must not resurrect subagent children")
+		assert.Nil(t, child, "trashed pre-212 Copilot root must not resurrect subagent children")
 
 		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
 			From:     "2026-11-01",
@@ -1132,7 +1132,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 		assert.Nil(t, child.DeletedAt)
 	})
 
-	t.Run("permanently deleted pre-211 root keeps children excluded", func(t *testing.T) {
+	t.Run("permanently deleted pre-212 root keeps children excluded", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "deleted-conv"
@@ -1151,7 +1151,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 			FileSize:  new(int64(1)),
 			FileMtime: new(int64(1)),
 		}))
-		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 210))
+		require.NoError(t, archive.SetSessionDataVersion(t.Context(), parentID, 211))
 		require.NoError(t, archive.SoftDeleteSession(t.Context(), parentID))
 		require.NoError(t, archive.DeleteSession(t.Context(), parentID))
 
@@ -1169,7 +1169,7 @@ func TestCopilotSubagentUpgradeHonorsPreUpgradeTrashAndExclusion(t *testing.T) {
 
 		child, err := archive.GetSessionFull(t.Context(), childID)
 		require.NoError(t, err)
-		assert.Nil(t, child, "permanently deleted pre-211 Copilot root must not resurrect subagent children")
+		assert.Nil(t, child, "permanently deleted pre-212 Copilot root must not resurrect subagent children")
 
 		daily, err := archive.GetDailyUsage(t.Context(), db.UsageFilter{
 			From:     "2026-11-01",
@@ -1594,7 +1594,7 @@ func TestCopilotSubagentParentTrashAndDeleteCascadeToChildren(t *testing.T) {
 }
 
 func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
-	t.Run("data version 211 upgrade transfers pins and notes to child sessions", func(t *testing.T) {
+	t.Run("data version 212 upgrade transfers pins and notes to child sessions", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "pin-upgrade"
@@ -1629,7 +1629,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 				{SessionID: parentID, Ordinal: 2, Role: "assistant", Content: "Delegated analysis", Timestamp: "2026-11-01T10:00:04Z"},
 			},
 			ReplaceMessages: true,
-			DataVersion:     210,
+			DataVersion:     211,
 		}})
 		require.NoError(t, err)
 
@@ -1758,7 +1758,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Child finding", Timestamp: "2026-11-01T10:00:03Z"},
 			},
 			ReplaceMessages: true,
-			DataVersion:     210,
+			DataVersion:     211,
 		}})
 		require.NoError(t, err)
 
@@ -1817,7 +1817,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Child reply", Timestamp: "2026-11-01T10:00:03Z"},
 			},
 			ReplaceMessages: true,
-			DataVersion:     210,
+			DataVersion:     211,
 		}})
 		require.NoError(t, err)
 
@@ -1877,7 +1877,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 		assert.Equal(t, note, *childPins[0].Note)
 	})
 
-	t.Run("upgrade preserves child pin when saved timestamp differs from v211 timestamp", func(t *testing.T) {
+	t.Run("upgrade preserves child pin when saved timestamp differs from v212 timestamp", func(t *testing.T) {
 		root := t.TempDir()
 		const (
 			convID   = "pin-ts-drift"
@@ -1885,7 +1885,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 			childID  = parentID + ":agent:child-a"
 		)
 		path := filepath.Join(root, "session-state", convID, "events.jsonl")
-		// v211 prefers occurredAt over timestamp when both exist, so a pre-211
+		// v212 prefers occurredAt over timestamp when both exist, so a pre-212
 		// archived reply can hold the older timestamp while the split child
 		// message records occurredAt.
 		transcript := strings.Join([]string{
@@ -1913,7 +1913,7 @@ func TestCopilotSubagentSplitPreservesPinsAndNotes(t *testing.T) {
 				{SessionID: parentID, Ordinal: 1, Role: "assistant", Content: "Forwarded child reply", Timestamp: "2026-11-01T10:00:03Z"},
 			},
 			ReplaceMessages: true,
-			DataVersion:     210,
+			DataVersion:     211,
 		}})
 		require.NoError(t, err)
 

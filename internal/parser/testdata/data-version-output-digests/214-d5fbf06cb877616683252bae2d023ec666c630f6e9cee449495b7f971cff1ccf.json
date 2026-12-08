@@ -1,0 +1,11 @@
+{
+  "version": 214,
+  "digest": "d5fbf06cb877616683252bae2d023ec666c630f6e9cee449495b7f971cff1ccf",
+  "providers": {
+    "claude": {
+      "project/lineage_child.jsonl": "72d2c4b961a178b9e1edbd8aaebd07d54efc0222fee82ec7730da44756111421",
+      "project/lineage_fork.jsonl": "655d24717cf969bf797c8cdea99c3c6d0582a13c858f9ba4ee678380b47feb1d",
+      "project/lineage_parent.jsonl": "639da2265ea06b26b5a373992bf2f68a0eb374d47a742f01ee742cf3beb34cb9"
+    }
+  }
+}

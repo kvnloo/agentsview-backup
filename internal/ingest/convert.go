@@ -45,6 +45,7 @@ func ConvertSessionContext(
 		FileDevice:        int64Ptr(parsed.File.Device),
 		FileHash:          stringPtr(parsed.File.Hash),
 		LaunchedRuns:      slices.Clone(parsed.LaunchedRuns),
+		LauncherSessionID: parsed.LauncherSessionID,
 	}
 	if parsed.Agent == parser.AgentClaude || parsed.Agent == parser.AgentCodex {
 		session.StartCwd = parsed.StartCwd

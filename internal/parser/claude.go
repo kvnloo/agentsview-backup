@@ -150,6 +150,8 @@ func claudeParseFile(
 
 	// First pass: collect all valid lines with metadata.
 	attachmentParents := make(map[string]string)
+	var launcherSessionID string
+	var seenChainEntry bool
 	var (
 		entries          = make([]dagEntry, 0)
 		savedOutputs     = newClaudeSavedOutputs()
@@ -212,6 +214,16 @@ func claudeParseFile(
 			continue
 		}
 		lastLineFailed = false
+
+		if opts.siblingLineage && !seenChainEntry {
+			if gjson.GetBytes(lineBytes, "uuid").Str != "" {
+				seenChainEntry = true
+			} else if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
+				if id := claudeDerivedFromLauncher(lineBytes, sessionID); id != "" {
+					launcherSessionID = id
+				}
+			}
+		}
 
 		// Drop the contiguous leading replay region of a background
 		// fork before any metadata, timestamp, or attachment
@@ -602,6 +614,12 @@ func claudeParseFile(
 	// "awaiting_user" can be distinguished from a generic clean
 	// termination.
 	for i := range results {
+		if launcherSessionID != "" {
+			results[i].Session.RelationshipType = RelSubagent
+			if results[i].Session.ID == sessionID {
+				results[i].Session.LauncherSessionID = launcherSessionID
+			}
+		}
 		results[i].Session.RelationshipType = PromoteParentlessWorker(
 			results[i].Session.ParentSessionID, results[i].Session.RelationshipType,
 			claudeWorkerMessages(results[i].Session.Entrypoint, results[i].Session.SessionKind, results[i].Messages),

@@ -1234,3 +1234,38 @@ func TestClaudeBackgroundForkIgnoresRecordedDescendant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{origPath}, siblings)
 }
+
+func TestClaudeRecordedSubprocessAndForkedFrom(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, prefix, suffix, launcher string
+		rel                            RelationshipType
+	}{
+		{"launched", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n", "", "launcher", RelSubagent},
+		{"inherited", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"other"}]}` + "\n", "", "", ""},
+		{"late", "", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", tt.prefix+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n"+tt.suffix)
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.launcher, results[0].Session.LauncherSessionID)
+			assert.Equal(t, tt.rel, results[0].Session.RelationshipType)
+		})
+	}
+	dir := t.TempDir()
+	first := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "b", "", "first")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.jsonl"), []byte(first+"\n"), 0o600))
+	fork := `{"type":"derived-from","v":1,"sessions":[{"id":"a","via":"fork"},{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n" + strings.Replace(first, `"sessionId":"b"`, `"sessionId":"child","forkedFrom":{"sessionId":"b"}`, 1) + "\n" + lineageUserLine("u2", "u1", "2026-01-01T10:01:00Z", "child", "", "new") + "\n"
+	path := filepath.Join(dir, "child.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(fork), 0o600))
+	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, "b", results[0].Session.ParentSessionID)
+	assert.Equal(t, "launcher", results[0].Session.LauncherSessionID)
+	assert.Equal(t, RelSubagent, results[0].Session.RelationshipType)
+	require.Len(t, results[0].Messages, 1)
+	assert.Equal(t, "new", results[0].Messages[0].Content)
+}

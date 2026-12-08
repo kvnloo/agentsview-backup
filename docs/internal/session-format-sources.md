@@ -703,10 +703,12 @@ fixtures retain this field; missing identities remain source-local.
   whose entries list inherited links first; the last `via:"fork"` entry,
   `{"id":"<original>","via":"fork"}`, names the original, and launcher
   (`subprocess`) entries can follow it. The parser takes the last `fork` entry
-  in a version 1 record before the first chain entry as the parent, unless a
-  later `clear` entry started unrelated work, finds its transcript in the
-  fork's project directory or another one under the same root, and skips the
-  sibling election. Reverified 2026-08-09 by fork-resuming a transcript
+  before the first chain entry as the parent, unless a later `clear` entry
+  started unrelated work. The first chain entry's `forkedFrom.sessionId` takes
+  precedence. The parser finds that parent's transcript under the same root
+  and skips the sibling election. A version 1 `subprocess` entry whose `started` field names
+  the current session identifies a launcher hint; entries inherited from an
+  earlier session do not. Reverified 2026-08-09 by fork-resuming a transcript
   containing a uuid-less `queued_command` attachment: only uuid-bearing chain
   entries are replayed into the fork; uuid-less records (queued commands,
   queue-operations, ai-title, mode) never appear in the replay region, so

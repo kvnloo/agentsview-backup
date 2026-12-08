@@ -43,7 +43,7 @@ func storedFields(v reflect.Value, root string) any {
 				continue
 			}
 			// Sessions without launched runs keep the digests recorded before the field existed.
-			if field.Name == "LaunchedRuns" && v.Field(i).Len() == 0 {
+			if (field.Name == "LaunchedRuns" || field.Name == "LauncherSessionID") && v.Field(i).Len() == 0 {
 				continue
 			}
 			fields[field.Name] = storedFields(v.Field(i), root)

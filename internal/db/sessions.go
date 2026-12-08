@@ -476,7 +476,8 @@ type Session struct {
 	// LaunchedRuns is transient write intent: the runs this session's
 	// transcript shows it started. A write saves each as the run's launcher
 	// link unless the run already has one.
-	LaunchedRuns []string `json:"-"`
+	LaunchedRuns      []string `json:"-"`
+	LauncherSessionID string   `json:"-"`
 }
 
 // SessionCursor is the opaque pagination token. EndedAt carries the
@@ -2131,6 +2132,15 @@ func upsertSessionExec(
 	if err != nil {
 		return sessionUpsertResult{},
 			fmt.Errorf("upserting session %s: %w", s.ID, err)
+	}
+	if s.LauncherSessionID != "" && s.LauncherSessionID != s.ID {
+		_, err := storeExternalParent(ctx, exec, queryRow, s.ID, s.LauncherSessionID, false, true)
+		if err != nil && !errors.Is(err, ErrSessionExternalParentInvalid) {
+			return sessionUpsertResult{}, err
+		}
+		if _, err := applySessionExternalParentsFor(ctx, exec, queryRow, []string{s.ID}); err != nil {
+			return sessionUpsertResult{}, err
+		}
 	}
 	parentChanged := !nullableStringEqual(previousParent, s.ParentSessionID)
 	if result.inserted || parentChanged || previousRelationship != s.RelationshipType {

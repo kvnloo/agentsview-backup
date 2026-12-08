@@ -257,6 +257,9 @@ func claudeSniffHeadLines(
 			}
 			continue
 		}
+		if id := gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str; id != "" {
+			forkParentID = strings.Clone(id)
+		}
 		// The first chain entry of a well-formed transcript (or of a
 		// replayed copy, which starts at the conversation root) has no
 		// parentUuid. Any other head shape is unexpected: fail open.
@@ -293,6 +296,21 @@ func claudeDerivedFromForkParent(line []byte) string {
 			parent = s.Get("id").Str
 		case "clear":
 			parent = ""
+		}
+		return true
+	})
+	return parent
+}
+
+// claudeDerivedFromLauncher returns the launcher recorded for this session.
+func claudeDerivedFromLauncher(line []byte, sessionID string) string {
+	if gjson.GetBytes(line, "v").Raw != "1" {
+		return ""
+	}
+	var parent string
+	gjson.GetBytes(line, "sessions").ForEach(func(_, s gjson.Result) bool {
+		if s.Get("via").Str == "subprocess" && s.Get("started").Str == sessionID && s.Get("id").Str != sessionID {
+			parent = strings.Clone(s.Get("id").Str)
 		}
 		return true
 	})

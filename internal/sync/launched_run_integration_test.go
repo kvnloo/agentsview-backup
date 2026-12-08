@@ -162,3 +162,93 @@ func TestLaunchedRunLinksArchivedRunAfterReparse(t *testing.T) {
 	assert.Equal(t, []string{"codex:" + launchedCodexID}, childIDs(t, database, "launcher"))
 	assert.Equal(t, []string{launchedClaudeID}, childIDs(t, database, "codex:"+codexLauncher))
 }
+
+func TestClaudeSubprocessHintAndDirectLink(t *testing.T) {
+	for _, directFirst := range []bool{false, true} {
+		t.Run(strconv.FormatBool(directFirst), func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project")
+			require.NoError(t, os.MkdirAll(project, 0o700))
+			line := func(id string) string {
+				return `{"type":"user","uuid":"` + id + `","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
+			}
+			for _, id := range []string{"hint", "direct"} {
+				require.NoError(t, os.WriteFile(filepath.Join(project, id+".jsonl"), []byte(line(id)), 0o600))
+			}
+			child := `{"type":"derived-from","v":1,"sessions":[{"id":"hint","via":"subprocess","started":"child"}]}` + "\n" + line("child")
+			childPath := filepath.Join(project, "child.jsonl")
+			if !directFirst {
+				require.NoError(t, os.WriteFile(childPath, []byte(child), 0o600))
+			}
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}}, Machine: "local"})
+			t.Cleanup(engine.Close)
+			if directFirst {
+				_, err := database.SetSessionExternalParent(t.Context(), "child", "direct")
+				require.NoError(t, err)
+			} else {
+				require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+				assert.Equal(t, []string{"child"}, childIDs(t, database, "hint"))
+				_, err := database.SetSessionExternalParent(t.Context(), "child", "direct")
+				require.NoError(t, err)
+			}
+			require.NoError(t, os.WriteFile(childPath, []byte(child+"\n"), 0o600))
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			assert.Equal(t, []string{"child"}, childIDs(t, database, "direct"))
+			assert.Empty(t, childIDs(t, database, "hint"))
+		})
+	}
+}
+
+func TestClaudeSubprocessHintYieldsToShellLink(t *testing.T) {
+	for _, directFirst := range []bool{false, true} {
+		t.Run(strconv.FormatBool(directFirst), func(t *testing.T) {
+			root := t.TempDir()
+			claudeRoot, codexRoot := filepath.Join(root, "claude"), filepath.Join(root, "codex")
+			project := filepath.Join(claudeRoot, "project")
+			require.NoError(t, os.MkdirAll(project, 0o700))
+			require.NoError(t, os.MkdirAll(codexRoot, 0o700))
+			line := `{"type":"user","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Review"}}` + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(project, "hint.jsonl"), []byte(line), 0o600))
+			child := `{"type":"derived-from","v":1,"sessions":[{"id":"hint","via":"subprocess","started":"` + launchedClaudeID + `"}]}` + "\n" + line
+			require.NoError(t, os.WriteFile(filepath.Join(project, launchedClaudeID+".jsonl"), []byte(child), 0o600))
+			launcher := testjsonl.CodexSessionMetaJSON(launchedCodexID, "/workspace/project", "cli", "2026-10-01T10:00:00Z") + "\n" + testjsonl.CodexMsgJSON("user", "Review", "2026-10-01T10:00:00Z") + "\n" + testjsonl.CodexFunctionCallWithCallIDJSON("exec_command", "call-1", map[string]any{"cmd": "claude -p --session-id " + launchedClaudeID}, "2026-10-01T10:00:01Z") + "\n"
+			launcherPath := filepath.Join(codexRoot, "rollout-2026-10-01T10-00-00-"+launchedCodexID+".jsonl")
+			if directFirst {
+				require.NoError(t, os.WriteFile(launcherPath, []byte(launcher), 0o600))
+			}
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeRoot}, parser.AgentCodex: {codexRoot}}, Machine: "local"})
+			t.Cleanup(engine.Close)
+			require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			if !directFirst {
+				assert.Equal(t, []string{launchedClaudeID}, childIDs(t, database, "hint"))
+				require.NoError(t, os.WriteFile(launcherPath, []byte(launcher), 0o600))
+				require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+			}
+			assert.Equal(t, []string{launchedClaudeID}, childIDs(t, database, "codex:"+launchedCodexID))
+			assert.Empty(t, childIDs(t, database, "hint"))
+		})
+	}
+}
+
+func TestClaudeSubprocessMissingAndRemoteLauncher(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	require.NoError(t, os.MkdirAll(project, 0o700))
+	line := `{"type":"user","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Review"}}` + "\n"
+	child := `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n" + line
+	require.NoError(t, os.WriteFile(filepath.Join(project, "child.jsonl"), []byte(child), 0o600))
+	database := dbtest.OpenTestDB(t)
+	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}}, Machine: "remote", IDPrefix: "remote~", Ephemeral: true})
+	t.Cleanup(engine.Close)
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	session, err := database.GetSessionFull(t.Context(), "remote~child")
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, "subagent", session.RelationshipType)
+	assert.Nil(t, session.ParentSessionID)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "launcher.jsonl"), []byte(line), 0o600))
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	assert.Equal(t, []string{"remote~child"}, childIDs(t, database, "remote~launcher"))
+}

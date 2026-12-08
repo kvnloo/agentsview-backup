@@ -150,6 +150,7 @@ func (b activityReportRunBackend) ActivityReportMessageCounts(
 	for _, id := range ids {
 		session := b.inputs.sessions[id]
 		counts.AddSorted(id, "user", before(session.users))
+		counts.AddSorted(id, "typed_user", before(session.typedUsers))
 		counts.AddSorted(id, "assistant", before(session.assistants))
 	}
 	return ctx.Err()
@@ -173,6 +174,9 @@ func (b activityReportBackend) ActivityReportMessageCounts(
 		role := "assistant"
 		if message.user {
 			role = "user"
+			if message.typed {
+				role = "typed_user"
+			}
 		}
 		counts.Add(message.sessionID, role, time.UnixMicro(message.timestamp).UTC())
 	}
@@ -298,9 +302,9 @@ func (s *Store) BuildActivityReportArtifacts(
 
 // pgActivityCountedMessage lives only until this report finishes aggregation.
 type pgActivityCountedMessage struct {
-	sessionID string
-	timestamp int64
-	user      bool
+	sessionID   string
+	timestamp   int64
+	user, typed bool
 }
 
 // GetSessionUsageRows returns the backend-priced usage rows for the supplied

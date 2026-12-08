@@ -6,6 +6,7 @@ package parser
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -76,7 +77,9 @@ type claudeHeadSniff struct {
 	ok       bool
 	// forkParentID is the session a derived-from record ahead of the
 	// first chain entry names with via:"fork", independent of ok.
-	forkParentID string
+	forkParentID       string
+	markedReplay       bool
+	recordedTransition bool
 }
 
 type claudeSniffCacheEntry struct {
@@ -232,6 +235,7 @@ func claudeSniffHeadLines(
 	ctx context.Context, lr *lineReader,
 ) (claudeHeadSniff, int64, error) {
 	var forkParentID string
+	var recordedTransition bool
 	for range claudeLineageSniffMaxLines {
 		if err := ctx.Err(); err != nil {
 			return claudeHeadSniff{}, lr.bytesRead, err
@@ -251,26 +255,32 @@ func claudeSniffHeadLines(
 		uuid := gjson.GetBytes(lineBytes, "uuid").Str
 		if uuid == "" {
 			if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
-				if id := claudeDerivedFromForkParent(lineBytes); id != "" {
-					forkParentID = id
+				if version := gjson.GetBytes(lineBytes, "v").Raw; version != "1" {
+					return claudeHeadSniff{}, lr.bytesRead, fmt.Errorf("unsupported Claude derived-from version %q", version)
+				}
+				if id, found := claudeDerivedFromForkParent(lineBytes); found {
+					forkParentID, recordedTransition = id, true
 				}
 			}
 			continue
 		}
-		if id := gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str; id != "" {
-			forkParentID = strings.Clone(id)
+		marker := gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str
+		if !recordedTransition && marker != "" {
+			forkParentID = strings.Clone(marker)
 		}
 		// The first chain entry of a well-formed transcript (or of a
 		// replayed copy, which starts at the conversation root) has no
 		// parentUuid. Any other head shape is unexpected: fail open.
 		if gjson.GetBytes(lineBytes, "parentUuid").Str != "" {
-			return claudeHeadSniff{forkParentID: forkParentID}, lr.bytesRead, nil
+			return claudeHeadSniff{forkParentID: forkParentID, markedReplay: marker != "", recordedTransition: recordedTransition}, lr.bytesRead, nil
 		}
 		return claudeHeadSniff{
-			rootUUID:     uuid,
-			rootIsBG:     gjson.GetBytes(lineBytes, "sessionKind").Str == "bg",
-			ok:           true,
-			forkParentID: forkParentID,
+			markedReplay:       marker != "",
+			recordedTransition: recordedTransition,
+			rootUUID:           uuid,
+			rootIsBG:           gjson.GetBytes(lineBytes, "sessionKind").Str == "bg",
+			ok:                 true,
+			forkParentID:       forkParentID,
 		}, lr.bytesRead, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -285,21 +295,19 @@ func claudeSniffHeadLines(
 // ancestor, unless a later via:"clear" entry started unrelated work.
 // Other via values (compact, resume, subprocess) are not transitions
 // between conversations.
-func claudeDerivedFromForkParent(line []byte) string {
-	if gjson.GetBytes(line, "v").Raw != "1" {
-		return ""
-	}
+func claudeDerivedFromForkParent(line []byte) (string, bool) {
 	var parent string
+	var found bool
 	gjson.GetBytes(line, "sessions").ForEach(func(_, s gjson.Result) bool {
 		switch s.Get("via").Str {
-		case "fork":
-			parent = s.Get("id").Str
+		case "fork", "branch", "background":
+			parent, found = strings.Clone(s.Get("id").Str), true
 		case "clear":
-			parent = ""
+			parent, found = "", true
 		}
 		return true
 	})
-	return parent
+	return parent, found
 }
 
 // claudeDerivedFromLauncher returns the launcher recorded for this session.
@@ -400,7 +408,7 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		}
 		return nil, nil
 	}
-	if !self.ok || !self.rootIsBG {
+	if self.recordedTransition || !self.ok || !self.rootIsBG {
 		return nil, nil
 	}
 	dir := filepath.Dir(path)
@@ -451,9 +459,12 @@ func claudeResolveSiblingLineage(
 		return nil, err
 	}
 	if parentID := claudeRecordedForkParent(path, self); parentID != "" {
+		if self.markedReplay {
+			return &claudeLineagePlan{parentSessionID: parentID}, nil
+		}
 		return claudeResolveRecordedForkLineage(ctx, path, parentID)
 	}
-	if !self.ok || !self.rootIsBG {
+	if self.recordedTransition || !self.ok || !self.rootIsBG {
 		return nil, nil
 	}
 	dir := filepath.Dir(path)

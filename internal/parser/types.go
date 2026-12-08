@@ -1697,6 +1697,7 @@ type ParsedSession struct {
 	LaunchedRuns []string
 	// LauncherSessionID is a transcript-derived hint for the launching session.
 	LauncherSessionID string
+	LauncherHintKnown bool
 
 	// TerminationStatus describes how the session appears to have
 	// ended. Empty string = unknown (parser did not classify, or

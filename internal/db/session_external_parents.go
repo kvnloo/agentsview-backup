@@ -549,6 +549,16 @@ func storeExternalParent(
 	queryRow func(context.Context, string, ...any) rowScanner,
 	sessionID, parentID string, replace, hint bool,
 ) (bool, error) {
+	if hint {
+		var unchanged bool
+		if err := queryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_external_parents
+			WHERE session_id = ? AND (updated_at <> '' OR parent_session_id = ?))`, sessionID, parentID).Scan(&unchanged); err != nil {
+			return false, fmt.Errorf("checking transcript parent hint: %w", err)
+		}
+		if unchanged {
+			return false, nil
+		}
+	}
 	if err := rejectExternalParentCycle(ctx, queryRow, sessionID, parentID); err != nil {
 		return false, err
 	}
@@ -562,7 +572,8 @@ func storeExternalParent(
 	conflict := `DO UPDATE SET parent_session_id = excluded.parent_session_id,
 		updated_at = excluded.updated_at WHERE session_external_parents.updated_at = ''`
 	if hint {
-		conflict = "DO NOTHING"
+		conflict = `DO UPDATE SET parent_session_id = excluded.parent_session_id
+			WHERE session_external_parents.updated_at = '' AND session_external_parents.parent_session_id <> excluded.parent_session_id`
 	} else if replace {
 		conflict = `DO UPDATE SET
 			parent_session_id = excluded.parent_session_id,
@@ -580,6 +591,23 @@ func storeExternalParent(
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// removeTranscriptParentHint drops only a transcript-derived guess.
+func removeTranscriptParentHint(
+	ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), sessionID string,
+) (bool, error) {
+	res, err := exec(ctx, `DELETE FROM session_external_parents WHERE session_id = ? AND updated_at = ''`, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("removing transcript parent hint: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	_, err = exec(ctx, `UPDATE sessions SET spawn_linked = 0
+		WHERE id = ? AND NOT `+spawnEdgeExistsSQL("sessions"), sessionID)
+	return true, err
 }
 
 // saveLaunchedRuns links each run the session launched to it, keeping any

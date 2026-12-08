@@ -702,13 +702,18 @@ fixtures retain this field; missing identities remain source-local.
   `{"type":"derived-from","v":1,"sessionId":...,"sessions":[...]}` record
   whose entries list inherited links first; the last `via:"fork"` entry,
   `{"id":"<original>","via":"fork"}`, names the original, and launcher
-  (`subprocess`) entries can follow it. The parser takes the last `fork` entry
-  before the first chain entry as the parent, unless a later `clear` entry
-  started unrelated work. The first chain entry's `forkedFrom.sessionId` takes
-  precedence. The parser finds that parent's transcript under the same root
-  and skips the sibling election. A version 1 `subprocess` entry whose `started` field names
-  the current session identifies a launcher hint; entries inherited from an
-  earlier session do not. Reverified 2026-08-09 by fork-resuming a transcript
+  (`subprocess`) entries can follow it. The parser takes the last `fork`,
+  `branch`, or `background` transition before the first chain entry as the
+  parent; `clear` resets the transition. It uses the first chain entry's
+  `forkedFrom.sessionId` only when the record has no transition. Claude Code
+  2.1.337 retains inherited `forkedFrom` values when copying a branch (checked
+  2026-12-08). Marked entries remain readable and do not count toward Activity;
+  this requires no parent transcript. For unmarked recorded forks, the parser
+  compares the parent transcript under the same root and skips sibling election.
+  A version 1 `subprocess` entry whose `started` field names the current
+  session identifies a launcher hint; entries inherited from an earlier session
+  do not (checked 2026-12-08 against recorded transcripts). Reverified
+  2026-08-09 by fork-resuming a transcript
   containing a uuid-less `queued_command` attachment: only uuid-bearing chain
   entries are replayed into the fork; uuid-less records (queued commands,
   queue-operations, ai-title, mode) never appear in the replay region, so

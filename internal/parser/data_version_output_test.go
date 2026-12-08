@@ -42,6 +42,9 @@ func storedFields(v reflect.Value, root string) any {
 			if !field.IsExported() || field.Name == "FileMtime" || field.Name == "FileInode" || field.Name == "FileDevice" || field.Name == "FileHash" || field.Name == "RecordedProject" || field.Name == "ContentText" {
 				continue
 			}
+			if field.Name == "LauncherHintKnown" && !v.Field(i).Bool() {
+				continue
+			}
 			// Sessions without launched runs keep the digests recorded before the field existed.
 			if (field.Name == "LaunchedRuns" || field.Name == "LauncherSessionID") && v.Field(i).Len() == 0 {
 				continue

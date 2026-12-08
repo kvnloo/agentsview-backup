@@ -252,3 +252,49 @@ func TestClaudeSubprocessMissingAndRemoteLauncher(t *testing.T) {
 	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
 	assert.Equal(t, []string{"remote~child"}, childIDs(t, database, "remote~launcher"))
 }
+
+func TestClaudeSubprocessHintCorrection(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	require.NoError(t, os.MkdirAll(project, 0o700))
+	line := `{"type":"user","uuid":"u1","timestamp":"2026-10-01T10:00:00Z","message":{"role":"user","content":"Review"}}` + "\n"
+	for _, id := range []string{"a", "b"} {
+		require.NoError(t, os.WriteFile(filepath.Join(project, id+".jsonl"), []byte(line), 0o600))
+	}
+	path := filepath.Join(project, "child.jsonl")
+	write := func(parent string) {
+		t.Helper()
+		content := line
+		if parent != "" {
+			content = `{"type":"derived-from","v":1,"sessions":[{"id":"` + parent + `","via":"subprocess","started":"child"}]}` + "\n" + content
+		}
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	write("a")
+	database := dbtest.OpenTestDB(t)
+	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}}, Machine: "local"})
+	t.Cleanup(engine.Close)
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	assert.Equal(t, []string{"child"}, childIDs(t, database, "a"))
+	original, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, append(original, '\n'), 0o600))
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	session, err := database.GetSessionFull(t.Context(), "child")
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, new("a"), session.ParentSessionID)
+	assert.Nil(t, session.ParserParentSessionID)
+	write("b")
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	assert.Empty(t, childIDs(t, database, "a"))
+	assert.Equal(t, []string{"child"}, childIDs(t, database, "b"))
+	write("")
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	assert.Empty(t, childIDs(t, database, "b"))
+	_, err = database.SetSessionExternalParent(t.Context(), "child", "a")
+	require.NoError(t, err)
+	write("b")
+	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
+	assert.Equal(t, []string{"child"}, childIDs(t, database, "a"))
+}

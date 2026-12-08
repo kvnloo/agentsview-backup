@@ -1257,7 +1257,7 @@ func TestClaudeRecordedSubprocessAndForkedFrom(t *testing.T) {
 	dir := t.TempDir()
 	first := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "b", "", "first")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.jsonl"), []byte(first+"\n"), 0o600))
-	fork := `{"type":"derived-from","v":1,"sessions":[{"id":"a","via":"fork"},{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n" + strings.Replace(first, `"sessionId":"b"`, `"sessionId":"child","forkedFrom":{"sessionId":"b"}`, 1) + "\n" + lineageUserLine("u2", "u1", "2026-01-01T10:01:00Z", "child", "", "new") + "\n"
+	fork := `{"type":"derived-from","v":1,"sessions":[{"id":"b","via":"fork"},{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n" + strings.Replace(first, `"sessionId":"b"`, `"sessionId":"child","forkedFrom":{"sessionId":"b"}`, 1) + "\n" + lineageUserLine("u2", "u1", "2026-01-01T10:01:00Z", "child", "", "new") + "\n"
 	path := filepath.Join(dir, "child.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(fork), 0o600))
 	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
@@ -1266,6 +1266,46 @@ func TestClaudeRecordedSubprocessAndForkedFrom(t *testing.T) {
 	assert.Equal(t, "b", results[0].Session.ParentSessionID)
 	assert.Equal(t, "launcher", results[0].Session.LauncherSessionID)
 	assert.Equal(t, RelSubagent, results[0].Session.RelationshipType)
+	require.Len(t, results[0].Messages, 2)
+	assert.Equal(t, "first", results[0].Messages[0].Content)
+	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
+	assert.Equal(t, "new", results[0].Messages[1].Content)
+}
+
+func TestClaudeRecordedTransitionPrecedesInheritedForkMarker(t *testing.T) {
+	for _, via := range []string{"fork", "background"} {
+		t.Run(via, func(t *testing.T) {
+			first := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "b", "", "first")
+			second := lineageUserLine("u2", "u1", "2026-01-01T10:01:00Z", "b", "", "branch prompt")
+			copiedFirst := strings.Replace(first, `"sessionId":"b"`, `"sessionId":"c","forkedFrom":{"sessionId":"a"}`, 1)
+			copiedSecond := strings.Replace(second, `"sessionId":"b"`, `"sessionId":"c","forkedFrom":{"sessionId":"b"}`, 1)
+			_, path := writeLineageFixture(t, "b.jsonl", second+"\n", "c.jsonl", `{"type":"derived-from","v":1,"sessions":[{"id":"a","via":"branch"},{"id":"b","via":"`+via+`"}]}`+"\n"+copiedFirst+"\n"+copiedSecond+"\n"+lineageUserLine("u3", "u2", "2026-01-01T10:02:00Z", "c", "", "new")+"\n")
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, "b", results[0].Session.ParentSessionID)
+			require.Len(t, results[0].Messages, 3)
+			assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
+			assert.Equal(t, "fork_replay", results[0].Messages[1].SourceSubtype)
+			assert.Empty(t, results[0].Messages[2].SourceSubtype)
+		})
+	}
+}
+
+func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
+	_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", `{"type":"derived-from","v":2,"sessions":[]}`+"\n"+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n")
+	_, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.ErrorContains(t, err, "unsupported Claude derived-from version")
+}
+
+func TestClaudeClearPreventsInheritedForkFallback(t *testing.T) {
+	first := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "parent", "bg", "first")
+	child := strings.Replace(first, `"sessionId":"parent"`, `"sessionId":"child","forkedFrom":{"sessionId":"parent"}`, 1)
+	_, path := writeLineageFixture(t, "parent.jsonl", first+"\n", "child.jsonl", `{"type":"derived-from","v":1,"sessions":[{"id":"parent","via":"branch"},{"id":"parent","via":"clear"}]}`+"\n"+child+"\n")
+	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Empty(t, results[0].Session.ParentSessionID)
 	require.Len(t, results[0].Messages, 1)
-	assert.Equal(t, "new", results[0].Messages[0].Content)
+	assert.Empty(t, results[0].Messages[0].SourceSubtype)
 }

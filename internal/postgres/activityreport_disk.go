@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/agentsview/internal/stringutil"
 )
 
-const pgActivityDiskVersion = "pg-activity-inputs-2|"
+const pgActivityDiskVersion = "pg-activity-inputs-3|"
 
 type pgActivityDiskRow struct {
 	SessionID, UsageSource, Model, ProviderID, Agent                          string
@@ -22,14 +22,14 @@ type pgActivityDiskRow struct {
 }
 
 type pgActivityDiskPart struct {
-	Identity          string
-	Revision          int64
-	GapCap            float64
-	Runs              activity.SessionRunsWire
-	Users, Assistants []int64
-	Usage             []pgActivityDiskRow
-	Candidate         bool
-	Priced            *pgActivityDiskPriced
+	Identity                      string
+	Revision                      int64
+	GapCap                        float64
+	Runs                          activity.SessionRunsWire
+	Users, TypedUsers, Assistants []int64
+	Usage                         []pgActivityDiskRow
+	Candidate                     bool
+	Priced                        *pgActivityDiskPriced
 }
 
 type pgActivityDiskPriced struct {
@@ -89,7 +89,7 @@ func (s *Store) saveActivityInputs() {
 		rows := make([]kept.Part[pgActivityDiskPart], 0, len(input.sessions)+1)
 		rows = append(rows, kept.Part[pgActivityDiskPart]{Value: meta})
 		for id, session := range input.sessions {
-			rows = append(rows, kept.Part[pgActivityDiskPart]{ID: id, Value: pgActivityDiskPart{Runs: session.runs.Wire(), Users: session.users, Assistants: session.assistants, Candidate: input.candidates[id]}})
+			rows = append(rows, kept.Part[pgActivityDiskPart]{ID: id, Value: pgActivityDiskPart{Runs: session.runs.Wire(), Users: session.users, TypedUsers: session.typedUsers, Assistants: session.assistants, Candidate: input.candidates[id]}})
 		}
 		savePGActivityParts(&s.activityDisk, slot.Slot, pgActivityDiskVersion+slot.Version, rows)
 	}
@@ -99,7 +99,7 @@ func savePGActivityParts(disk *kept.Disk, slot, version string, rows []kept.Part
 	encode := func() ([]byte, error) {
 		return kept.EncodeRows(rows, 256<<20, func(part kept.Part[pgActivityDiskPart]) int64 {
 			size := int64(len(part.ID) + len(part.Value.Identity))
-			size += int64(len(part.Value.Users)+len(part.Value.Assistants)) * 8
+			size += int64(len(part.Value.Users)+len(part.Value.TypedUsers)+len(part.Value.Assistants)) * 8
 			size += int64(len(part.Value.Runs.Bounds)+len(part.Value.Runs.Trimmed)) * 8
 			for _, run := range part.Value.Runs.Runs {
 				size += int64(len(run.Model) + 8)
@@ -144,7 +144,7 @@ func (s *Store) loadActivityInputs(slot, version, identity string) (pgActivityIn
 		}
 		if part.Candidate {
 			input.candidates[row.ID] = true
-			input.sessions[row.ID] = pgActivitySession{runs: runs, users: part.Users, assistants: part.Assistants}
+			input.sessions[row.ID] = pgActivitySession{runs: runs, users: part.Users, typedUsers: part.TypedUsers, assistants: part.Assistants}
 		}
 	}
 	if p := meta.Value.Priced; p != nil {

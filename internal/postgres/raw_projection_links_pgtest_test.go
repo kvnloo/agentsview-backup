@@ -501,3 +501,44 @@ func TestHostedRawSpawnLinkReconcilesAutomatedWorker(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.RelationshipType, "permanently deleting launcher via EmptyTrash returns worker to Automated")
 }
+
+func TestHostedRawClaudeLauncherHint(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
+			f := newProjectionFixture(t)
+			parent, _ := f.acceptScoped(t, "device-a", "parent", "", parser.AgentClaude, "root-a", "parent.jsonl")
+			p := projectionOutcome("parent")
+			p.Outcome.Results[0].Result.Session.ID = "parent"
+			p.Outcome.Results[0].Result.Session.SourceSessionID = "parent"
+			p.Outcome.Results[0].Result.Session.Agent = parser.AgentClaude
+			require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, p))
+			child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentClaude, "root-a", "child.jsonl")
+			c := projectionOutcome("child")
+			c.Outcome.Results[0].Result.Session.ID = "child"
+			c.Outcome.Results[0].Result.Session.SourceSessionID = "child"
+			c.Outcome.Results[0].Result.Session.Agent = parser.AgentClaude
+			c.Outcome.Results[0].Result.Session.RelationshipType = parser.RelSubagent
+			c.Outcome.Results[0].Result.Session.LauncherSessionID = "parent"
+			if explicit {
+				c.Outcome.Results[0].Result.Session.ParentSessionID = "missing"
+			}
+			require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, c))
+			var target string
+			err := f.runtime.QueryRowContext(t.Context(), `SELECT target_alias FROM raw_session_links WHERE kind='parent'`).Scan(&target)
+			require.NoError(t, err)
+			if explicit {
+				assert.Equal(t, "missing", target)
+			} else {
+				assert.Equal(t, "parent", target)
+			}
+			if !explicit {
+				h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+				require.NoError(t, err)
+				got, err := h.GetSessionFull(t.Context(), "child")
+				require.NoError(t, err)
+				require.NotNil(t, got)
+				assert.Equal(t, new("parent"), got.ParentSessionID)
+			}
+		})
+	}
+}

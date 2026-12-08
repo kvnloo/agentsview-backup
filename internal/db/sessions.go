@@ -478,6 +478,7 @@ type Session struct {
 	// link unless the run already has one.
 	LaunchedRuns      []string `json:"-"`
 	LauncherSessionID string   `json:"-"`
+	LauncherHintKnown bool     `json:"-"`
 }
 
 // SessionCursor is the opaque pagination token. EndedAt carries the
@@ -1850,6 +1851,10 @@ func (s Session) SpawnLinked() bool {
 }
 
 func upsertSessionArgs(s Session) []any {
+	return upsertSessionArgsWithParent(s, s.ParentSessionID)
+}
+
+func upsertSessionArgsWithParent(s Session, effectiveParent *string) []any {
 	parserRel := ParserSessionRelationship(s)
 	inferred := SessionRelationshipInferred(s)
 	s.IsAutomated = sessionIsAutomated(s)
@@ -1858,7 +1863,7 @@ func upsertSessionArgs(s Session) []any {
 		s.ID, s.Project, s.Machine, s.Agent, s.FirstMessage, s.SessionName,
 		s.AgentLabel, s.Entrypoint, s.SessionKind,
 		s.StartedAt, s.EndedAt, s.MessageCount,
-		s.UserMessageCount, s.ParentSessionID, parserParentSessionID(s),
+		s.UserMessageCount, effectiveParent, parserParentSessionID(s),
 		s.RelationshipType,
 		s.TotalOutputTokens, s.PeakContextTokens,
 		s.HasTotalOutputTokens, s.HasPeakContextTokens,
@@ -2121,29 +2126,49 @@ func upsertSessionExec(
 	// up-to-date and starve the rewrite on the next sync.
 	// New rows are seeded with 0 (the default) and bumped to
 	// the current version once their messages land.
+	effectiveParent := s.ParentSessionID
+	if !result.inserted && s.LauncherHintKnown && s.LauncherSessionID != "" && effectiveParent == nil &&
+		(s.ParserParentSessionID == nil || *s.ParserParentSessionID == "") && previousParent.Valid && previousParent.String == s.LauncherSessionID && previousRelationship == s.RelationshipType {
+		var unchanged bool
+		if err := queryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_external_parents ep
+			JOIN sessions cur ON cur.id = ep.session_id
+			WHERE ep.session_id = ? AND ep.parent_session_id = ? AND ep.updated_at = ''
+			AND COALESCE(cur.parser_parent_session_id, '') = '' AND NOT `+spawnEdgeExistsSQL("cur")+`)`, s.ID, s.LauncherSessionID).Scan(&unchanged); err != nil {
+			return sessionUpsertResult{}, fmt.Errorf("checking effective transcript parent: %w", err)
+		}
+		if unchanged {
+			effectiveParent = new(previousParent.String)
+		}
+	}
 	query := upsertSessionBaseSQL
 	if reviveSourceMissing {
 		query = upsertSessionSQL
 	}
 	_, err = exec(ctx,
 		query,
-		upsertSessionArgs(s)...,
+		upsertSessionArgsWithParent(s, effectiveParent)...,
 	)
 	if err != nil {
 		return sessionUpsertResult{},
 			fmt.Errorf("upserting session %s: %w", s.ID, err)
 	}
-	if s.LauncherSessionID != "" && s.LauncherSessionID != s.ID {
-		_, err := storeExternalParent(ctx, exec, queryRow, s.ID, s.LauncherSessionID, false, true)
-		if err != nil && !errors.Is(err, ErrSessionExternalParentInvalid) {
-			return sessionUpsertResult{}, err
+	var hintChanged bool
+	if s.LauncherHintKnown {
+		var hintErr error
+		if s.LauncherSessionID == "" {
+			hintChanged, hintErr = removeTranscriptParentHint(ctx, exec, s.ID)
+		} else {
+			hintChanged, hintErr = storeExternalParent(ctx, exec, queryRow, s.ID, s.LauncherSessionID, false, true)
 		}
-		if _, err := applySessionExternalParentsFor(ctx, exec, queryRow, []string{s.ID}); err != nil {
-			return sessionUpsertResult{}, err
+		if hintErr != nil {
+			if !errors.Is(hintErr, ErrSessionExternalParentInvalid) {
+				return sessionUpsertResult{}, hintErr
+			}
+			log.Print("ignoring invalid or cyclic Claude launcher hint")
 		}
 	}
-	parentChanged := !nullableStringEqual(previousParent, s.ParentSessionID)
-	if result.inserted || parentChanged || previousRelationship != s.RelationshipType {
+	parentChanged := !nullableStringEqual(previousParent, effectiveParent)
+	if hintChanged || result.inserted || parentChanged || previousRelationship != s.RelationshipType {
 		if _, err := applySessionExternalParentsFor(ctx, exec, queryRow, []string{s.ID}); err != nil {
 			return sessionUpsertResult{}, err
 		}

@@ -152,6 +152,7 @@ func claudeParseFile(
 	attachmentParents := make(map[string]string)
 	var launcherSessionID string
 	var seenChainEntry bool
+	replayed := make(map[string]struct{})
 	var (
 		entries          = make([]dagEntry, 0)
 		savedOutputs     = newClaudeSavedOutputs()
@@ -219,9 +220,18 @@ func claudeParseFile(
 			if gjson.GetBytes(lineBytes, "uuid").Str != "" {
 				seenChainEntry = true
 			} else if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
+				if version := gjson.GetBytes(lineBytes, "v").Raw; version != "1" {
+					return nil, nil, fmt.Errorf("unsupported Claude derived-from version %q", version)
+				}
 				if id := claudeDerivedFromLauncher(lineBytes, sessionID); id != "" {
 					launcherSessionID = id
 				}
+			}
+		}
+
+		if lineage != nil && gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str != "" {
+			if id := gjson.GetBytes(lineBytes, "uuid").Str; id != "" {
+				replayed[strings.Clone(id)] = struct{}{}
 			}
 		}
 
@@ -607,6 +617,16 @@ func claudeParseFile(
 		results[0].Session.RelationshipType = RelContinuation
 	}
 
+	// Mark copied messages while retaining them in the transcript and search.
+	for i := range results {
+		for j := range results[i].Messages {
+			message := &results[i].Messages[j]
+			if _, copied := replayed[message.SourceUUID]; copied && message.SourceSubtype == "" {
+				message.SourceSubtype = "fork_replay"
+			}
+		}
+	}
+
 	// Classify termination status for each result. All forks
 	// from a single file share lastLineFailed because a
 	// truncated tail affects every branch. The stop_reason is
@@ -614,11 +634,12 @@ func claudeParseFile(
 	// "awaiting_user" can be distinguished from a generic clean
 	// termination.
 	for i := range results {
+		if opts.siblingLineage && results[i].Session.ID == sessionID {
+			results[i].Session.LauncherHintKnown = true
+			results[i].Session.LauncherSessionID = launcherSessionID
+		}
 		if launcherSessionID != "" {
 			results[i].Session.RelationshipType = RelSubagent
-			if results[i].Session.ID == sessionID {
-				results[i].Session.LauncherSessionID = launcherSessionID
-			}
 		}
 		results[i].Session.RelationshipType = PromoteParentlessWorker(
 			results[i].Session.ParentSessionID, results[i].Session.RelationshipType,

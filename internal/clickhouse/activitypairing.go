@@ -24,10 +24,10 @@ import (
 // DateTime64(6) columns they are read from. counted marks a message the
 // Activity message counts include: neither a system entry nor a tool result.
 type clickActivityMessage struct {
-	ordinal     int
-	us          int64
-	role, model unique.Handle[string]
-	counted     bool
+	ordinal        int
+	us             int64
+	role, model    unique.Handle[string]
+	counted, typed bool
 }
 
 // noTimestamp marks a message without a timestamp.
@@ -72,12 +72,12 @@ type activitySessionDerived struct {
 	runs        activity.SessionRuns
 	// users and assistants are the ascending Unix microsecond timestamps of
 	// the counted user and assistant messages.
-	users, assistants []int64
+	users, typedUsers, assistants []int64
 }
 
 func (d activitySessionDerived) bytes(id string) int64 {
 	// 48 bytes stand in for the map entry and the eviction order slot.
-	return int64(unsafe.Sizeof(d)) + d.runs.Bytes() + 8*int64(len(d.users)+len(d.assistants)) +
+	return int64(unsafe.Sizeof(d)) + d.runs.Bytes() + 8*int64(len(d.users)+len(d.typedUsers)+len(d.assistants)) +
 		int64(len(id)) + 48
 }
 
@@ -257,8 +257,8 @@ func (s *Store) readActivityMessages(ctx context.Context, ids []string) ([]activ
 	}
 	ctx = chdriver.Context(ctx, chdriver.WithExternalTable(table))
 	rows, err := s.bulk.Query(ctx, `SELECT session_id,ordinal,timestamp,role,model,
-		toBool(is_system = false AND source_subtype <> 'tool_result') FROM messages
-		WHERE session_id IN (SELECT id FROM activity_pairing_ids) ORDER BY session_id,ordinal`+activityPairingSettings)
+		toBool(is_system = false AND source_subtype NOT IN ('tool_result', 'fork_replay')), toBool(prompt_source = 'typed') FROM messages
+		WHERE session_id IN (SELECT id FROM activity_pairing_ids) AND source_subtype <> 'fork_replay' ORDER BY session_id,ordinal`+activityPairingSettings)
 	if err != nil {
 		return nil, fmt.Errorf("querying pairing messages: %w", err)
 	}
@@ -270,16 +270,16 @@ func (s *Store) readActivityMessages(ctx context.Context, ids []string) ([]activ
 	var id, role, model string
 	var ordinal int64
 	var ts *time.Time
-	var counted bool
+	var counted, typed bool
 	for rows.Next() {
-		if err := rows.Scan(&id, &ordinal, &ts, &role, &model, &counted); err != nil {
+		if err := rows.Scan(&id, &ordinal, &ts, &role, &model, &counted, &typed); err != nil {
 			return nil, fmt.Errorf("scanning pairing message: %w", err)
 		}
 		// Rows arrive grouped by session.
 		if len(out) == 0 || out[len(out)-1].id != id {
 			out = append(out, activitySessionMessages{id: id})
 		}
-		m := clickActivityMessage{ordinal: int(ordinal), us: noTimestamp, role: handles.Intern(role), model: handles.Intern(model), counted: counted}
+		m := clickActivityMessage{ordinal: int(ordinal), us: noTimestamp, role: handles.Intern(role), model: handles.Intern(model), counted: counted, typed: typed}
 		if ts != nil {
 			m.us = ts.UnixMicro()
 		}
@@ -566,14 +566,20 @@ func (d *activityDeriver) derive(id string, entry activitySessionInputs) activit
 		}
 		switch m.role {
 		case userRole:
-			derived.users = append(derived.users, m.us)
+			if m.typed {
+				derived.typedUsers = append(derived.typedUsers, m.us)
+			} else {
+				derived.users = append(derived.users, m.us)
+			}
 		case assistantRole:
 			derived.assistants = append(derived.assistants, m.us)
 		}
 	}
 	slices.Sort(derived.users)
+	slices.Sort(derived.typedUsers)
 	slices.Sort(derived.assistants)
 	derived.users = slices.Clip(derived.users)
+	derived.typedUsers = slices.Clip(derived.typedUsers)
 	derived.assistants = slices.Clip(derived.assistants)
 	return derived
 }

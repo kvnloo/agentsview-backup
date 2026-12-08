@@ -436,6 +436,7 @@ func (pairing *activityReportPairing) countMessages(
 	for _, id := range ids {
 		session := pairing.sessions[id]
 		counts.AddSorted(id, "user", from(session.users))
+		counts.AddSorted(id, "typed_user", from(session.typedUsers))
 		counts.AddSorted(id, "assistant", from(session.assistants))
 	}
 	return nil

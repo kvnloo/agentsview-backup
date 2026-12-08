@@ -421,3 +421,33 @@ func TestClickHouseGetActivityReportSubagentFallsBackToParentTitle(t *testing.T)
 	assert.Equal(t, "Audit auth handler: token checks", titles[childNamed.ID])
 	assert.Equal(t, want.BySession, got.BySession)
 }
+
+func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
+	store, syncer, local := newPushedStore(t)
+	ctx := t.Context()
+	for _, id := range []string{"fork", "helper"} {
+		sess := fixtureSession(id, "project-a", "prompt", "2026-10-01T10:00:00Z", 2)
+		sess.EndedAt = new("2026-10-01T10:04:00Z")
+		first := fixtureMessage(id, 0, "user", "copied", "2026-10-01T10:00:00Z")
+		second := fixtureMessage(id, 1, "user", "own", "2026-10-01T10:03:00Z")
+		if id == "fork" {
+			first.SourceSubtype = "fork_replay"
+		} else {
+			sess.RelationshipType = "subagent"
+			second.PromptSource = "typed"
+		}
+		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: []db.Message{first, second}, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
+		require.NoError(t, err)
+	}
+	_, err := syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+	q, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-10-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
+	require.NoError(t, err)
+	var users int
+	for _, bucket := range report.Buckets {
+		users += bucket.UserMessages
+	}
+	assert.Equal(t, 2, users)
+}

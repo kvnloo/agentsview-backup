@@ -3010,7 +3010,6 @@ func TestCodexSlashCommandUpgradeRetitlesInPlace(t *testing.T) {
 	assert.ElementsMatch(t,
 		[]parser.AgentType{parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 		scope)
-	version := db.CurrentDataVersion()
 	ctx := t.Context()
 	database := dbtest.OpenTestDB(t)
 	root := t.TempDir()
@@ -3033,17 +3032,18 @@ func TestCodexSlashCommandUpgradeRetitlesInPlace(t *testing.T) {
 	require.Equal(t, 1, engine.SyncAll(ctx, nil).Synced)
 	engine.Close()
 
-	// Model the archive the previous parser wrote: the same rows, with the
-	// envelope as the session title.
+	// Model the archive the previous parser wrote (data version 209): the same
+	// rows, with the envelope as the session title.
 	require.NoError(t, database.Update(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET first_message = ? WHERE id = ?", envelope, sessionID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("UPDATE sessions SET data_version=%d; PRAGMA user_version=%d", version-1, version-1))
+		_, err := tx.ExecContext(ctx, "UPDATE sessions SET data_version=209; PRAGMA user_version=209")
 		return err
 	}))
 	path := database.Path()
 	require.NoError(t, database.Close())
+	t.Cleanup(db.EmptyDataVersionScopesAfterForTest(210))
 	database, err := db.OpenIsolated(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, database.Close()) })

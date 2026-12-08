@@ -1397,12 +1397,27 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive} インタラクティブ / {subagentsLabel} サブエージェント / {automated} 自動化",
-        "subagentPlural=other": "{interactive} インタラクティブ / {subagentsLabel} サブエージェント / {automated} 自動化"
+        "subagentPlural=one": "{interactive}\u00a0インタラクティブ / {subagentsLabel}\u00a0サブエージェント / {automated}\u00a0自動化",
+        "subagentPlural=other": "{interactive}\u00a0インタラクティブ / {subagentsLabel}\u00a0サブエージェント / {automated}\u00a0自動化"
       }
     }
   ],
-  "activity_interactive_automated_split": "{interactive} インタラクティブ / {automated} 自動化",
+  "activity_interactive_subagent_split": [
+    {
+      "declarations": [
+        "input interactive",
+        "input subagents",
+        "input subagentsLabel",
+        "local subagentPlural = subagents: plural"
+      ],
+      "selectors": ["subagentPlural"],
+      "match": {
+        "subagentPlural=one": "{interactive}\u00a0インタラクティブ / {subagentsLabel}\u00a0サブエージェント",
+        "subagentPlural=other": "{interactive}\u00a0インタラクティブ / {subagentsLabel}\u00a0サブエージェント"
+      }
+    }
+  ],
+  "activity_interactive_automated_split": "{interactive}\u00a0インタラクティブ / {automated}\u00a0自動化",
   "activity_untimed_count": "{count} 件（時間情報なし）",
   "activity_peak_concurrency": "ピーク同時実行数",
   "activity_at_time": "{time}に",

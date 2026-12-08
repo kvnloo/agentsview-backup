@@ -14,7 +14,15 @@
   // Subagents are separate from interactive and automated conversation counts.
   function sessionsSub(t: Report["totals"]): string {
     const parts: string[] = [];
-    if (t.subagent_sessions > 0) {
+    if (t.subagent_sessions > 0 && t.automated_sessions === 0) {
+      parts.push(
+        m.activity_interactive_subagent_split({
+          interactive: formatCount(t.interactive_sessions),
+          subagents: t.subagent_sessions,
+          subagentsLabel: formatCount(t.subagent_sessions),
+        }),
+      );
+    } else if (t.subagent_sessions > 0) {
       parts.push(
         m.activity_session_kind_split({
           interactive: formatCount(t.interactive_sessions),

@@ -1426,12 +1426,27 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive} interactive / {subagentsLabel} subagent / {automated} automated",
-        "subagentPlural=other": "{interactive} interactive / {subagentsLabel} subagents / {automated} automated"
+        "subagentPlural=one": "{interactive}\u00a0interactive / {subagentsLabel}\u00a0subagent / {automated}\u00a0automated",
+        "subagentPlural=other": "{interactive}\u00a0interactive / {subagentsLabel}\u00a0subagents / {automated}\u00a0automated"
       }
     }
   ],
-  "activity_interactive_automated_split": "{interactive} interactive / {automated} automated",
+  "activity_interactive_subagent_split": [
+    {
+      "declarations": [
+        "input interactive",
+        "input subagents",
+        "input subagentsLabel",
+        "local subagentPlural = subagents: plural"
+      ],
+      "selectors": ["subagentPlural"],
+      "match": {
+        "subagentPlural=one": "{interactive}\u00a0interactive / {subagentsLabel}\u00a0subagent",
+        "subagentPlural=other": "{interactive}\u00a0interactive / {subagentsLabel}\u00a0subagents"
+      }
+    }
+  ],
+  "activity_interactive_automated_split": "{interactive}\u00a0interactive / {automated}\u00a0automated",
   "activity_untimed_count": "{count} untimed",
   "activity_peak_concurrency": "Peak Concurrency",
   "activity_at_time": "at {time}",

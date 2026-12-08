@@ -1334,12 +1334,27 @@
       ],
       "selectors": ["subagentPlural"],
       "match": {
-        "subagentPlural=one": "{interactive} 交互式 / {subagentsLabel} 子代理 / {automated} 自動化",
-        "subagentPlural=other": "{interactive} 交互式 / {subagentsLabel} 子代理 / {automated} 自動化"
+        "subagentPlural=one": "{interactive}\u00a0交互式 / {subagentsLabel}\u00a0子代理 / {automated}\u00a0自動化",
+        "subagentPlural=other": "{interactive}\u00a0交互式 / {subagentsLabel}\u00a0子代理 / {automated}\u00a0自動化"
       }
     }
   ],
-  "activity_interactive_automated_split": "{interactive} 交互式 / {automated} 自動化",
+  "activity_interactive_subagent_split": [
+    {
+      "declarations": [
+        "input interactive",
+        "input subagents",
+        "input subagentsLabel",
+        "local subagentPlural = subagents: plural"
+      ],
+      "selectors": ["subagentPlural"],
+      "match": {
+        "subagentPlural=one": "{interactive}\u00a0交互式 / {subagentsLabel}\u00a0子代理",
+        "subagentPlural=other": "{interactive}\u00a0交互式 / {subagentsLabel}\u00a0子代理"
+      }
+    }
+  ],
+  "activity_interactive_automated_split": "{interactive}\u00a0交互式 / {automated}\u00a0自動化",
   "activity_untimed_count": "{count} 個未計時",
   "activity_peak_concurrency": "尖峰並發",
   "activity_at_time": "於 {time}",

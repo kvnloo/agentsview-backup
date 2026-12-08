@@ -563,6 +563,14 @@ func IsTextExtension(stored, incoming string) bool {
 		strings.HasPrefix(incoming, stored)
 }
 
+// CompletesStoredText reports whether incoming extends stored text or
+// replaces an earlier rendering of the same source message.
+func CompletesStoredText(stored string, incoming Message) bool {
+	return IsTextExtension(stored, incoming.Content) ||
+		stored != "" && stored != incoming.Content &&
+			(stored == incoming.PriorContent || IsTextExtension(stored, incoming.PriorContent))
+}
+
 func messagePinIdentityStable(
 	old, incoming Message,
 	oldUUIDCounts, incomingUUIDCounts map[string]int,

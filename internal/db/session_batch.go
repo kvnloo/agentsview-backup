@@ -53,8 +53,10 @@ type SessionBatchWrite struct {
 	ReplaceIfStale bool
 	// KeepTrashedCopyOnlyOnPinLoss limits ReplaceSessionKeepingTrashedCopy to replacements that lose a pin or note.
 	KeepTrashedCopyOnlyOnPinLoss bool
-	// CompleteStoredRows lets an append write complete stored rows at stored ordinals: it sets results on stored calls that are still empty, replaces stored text with longer text that starts with it (IsTextExtension), and fills a missing model or source identity. Rows keep their IDs; other stored rows are untouched.
-	// Results come from ToolCall.ResultContent and ResultContentLength; result events are not written.
+	// CompleteStoredRows lets an append fill missing tool results, models,
+	// and source identities, or update text via CompletesStoredText, while
+	// preserving message IDs. Results come from ToolCall.ResultContent and
+	// ResultContentLength. Result events are omitted.
 	CompleteStoredRows bool
 	// RejectMessageCountDecrease prevents full replacement with fewer messages.
 	RejectMessageCountDecrease bool
@@ -950,7 +952,7 @@ func fillEmptyToolResultsTx(
 	return filled, nil
 }
 
-// completeStoredMessagesTx extends text and fills missing models and source identities at stored
+// completeStoredMessagesTx updates text and fills missing models and source identities at stored
 // ordinals up to maxOrd, preserving message IDs and unrelated fields.
 func completeStoredMessagesTx(
 	tx transactionQueries, sessionID string, msgs []Message, maxOrd int,
@@ -982,13 +984,13 @@ func completeStoredMessagesTx(
 				sessionID, m.Ordinal, err,
 			)
 		}
-		extended := IsTextExtension(stored, m.Content)
+		replaceText := CompletesStoredText(stored, m)
 		filledUUID := cmp.Or(sourceUUID, m.SourceUUID)
 		filledParentUUID := cmp.Or(sourceParentUUID, m.SourceParentUUID)
-		if !extended && model == cmp.Or(model, m.Model) && sourceUUID == filledUUID && sourceParentUUID == filledParentUUID {
+		if !replaceText && model == cmp.Or(model, m.Model) && sourceUUID == filledUUID && sourceParentUUID == filledParentUUID {
 			continue
 		}
-		if extended {
+		if replaceText {
 			stored, contentLength = m.Content, m.ContentLength
 			dialogue, dialogueIsContent = StoredDialogue(m.Content, thinking, m.DialogueText)
 		}

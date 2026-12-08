@@ -838,7 +838,14 @@ func demoteUnauthoredAntigravityCLINudges(
 	history *antigravityCLIUserHistory,
 	sessionWorkspace string,
 ) {
-	var candidates []int
+	if len(messages) == 0 {
+		return
+	}
+	type nudgeCandidate struct {
+		idx int
+		ts  time.Time
+	}
+	var candidates []nudgeCandidate
 	for i := range messages {
 		msg := &messages[i]
 		if !isAntigravityUserTurn(*msg) {
@@ -850,7 +857,7 @@ func demoteUnauthoredAntigravityCLINudges(
 		if history.hasNormalizedPrompt(msg.Content) {
 			continue
 		}
-		candidates = append(candidates, i)
+		candidates = append(candidates, nudgeCandidate{idx: i, ts: msg.Timestamp})
 	}
 	if len(candidates) == 0 {
 		return
@@ -862,16 +869,15 @@ func demoteUnauthoredAntigravityCLINudges(
 		diff    time.Duration
 	}
 	var pairs []nudgeMatch
-	for candPos, msgIdx := range candidates {
-		ts := messages[msgIdx].Timestamp
-		if ts.IsZero() {
+	for candPos, cand := range candidates {
+		if cand.ts.IsZero() {
 			continue
 		}
 		for rowIdx, row := range history.untaggedNudges {
 			if !sameAntigravityWorkspace(row.workspace, sessionWorkspace) {
 				continue
 			}
-			diff := row.timestamp.Sub(ts)
+			diff := row.timestamp.Sub(cand.ts)
 			if diff < 0 {
 				diff = -diff
 			}
@@ -903,12 +909,12 @@ func demoteUnauthoredAntigravityCLINudges(
 		matchedCand[pair.candPos] = true
 		usedRow[pair.rowIdx] = true
 	}
-	for candPos, msgIdx := range candidates {
+	for candPos, cand := range candidates {
 		if matchedCand[candPos] {
 			continue
 		}
-		messages[msgIdx].IsSystem = true
-		messages[msgIdx].DialogueText = nil
+		messages[cand.idx].IsSystem = true
+		messages[cand.idx].DialogueText = nil
 	}
 }
 

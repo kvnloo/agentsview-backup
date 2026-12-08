@@ -3565,8 +3565,11 @@ func copyLegacyVSCodePinsTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// copySplitCopilotPinsTx transfers pins saved on pre-split Copilot root
-// sessions onto matching messages across their split :agent: subagent families.
+// copySplitCopilotPinsTx transfers pins saved on Copilot root sessions during
+// ResyncAll. When root messages were removed or rewritten (e.g. a v212 upgrade
+// or late agentId split), pins resolve once across the root + :agent: family;
+// when the root's messages stayed intact (already-split archive), pins restore
+// directly onto the root so identical child replies cannot block them.
 func copySplitCopilotPinsTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.session_id
 		FROM old_db.pinned_messages p
@@ -3591,9 +3594,49 @@ func copySplitCopilotPinsTx(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if err := restoreCopilotFamilyPinsTx(tx, id, pins); err != nil {
+		oldMsgs, err := sessionPinIdentityMessagesTx(ctx, tx, "old_db", id)
+		if err != nil {
+			return err
+		}
+		newMsgs, err := sessionPinIdentityMessagesTx(ctx, tx, "main", id)
+		if err != nil {
+			return err
+		}
+		if copilotRootMessagesRemovedOrRewritten(oldMsgs, newMsgs) {
+			if err := restoreCopilotFamilyPinsTx(tx, id, pins); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := restorePinsTx(tx, id, pins); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func sessionPinIdentityMessagesTx(
+	ctx context.Context, tx *sql.Tx, schema, sessionID string,
+) ([]Message, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+		SELECT ordinal, role, content, COALESCE(timestamp, ''), is_system
+		FROM %s.messages
+		WHERE session_id = ?
+		ORDER BY ordinal`, schema), sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s messages for pin restore %s: %w", schema, sessionID, err)
+	}
+	defer rows.Close()
+	msgs := make([]Message, 0)
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.Ordinal, &m.Role, &m.Content, &m.Timestamp, &m.IsSystem); err != nil {
+			return nil, fmt.Errorf("scanning %s message for pin restore %s: %w", schema, sessionID, err)
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating %s messages for pin restore %s: %w", schema, sessionID, err)
+	}
+	return msgs, nil
 }

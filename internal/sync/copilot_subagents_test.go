@@ -2126,5 +2126,70 @@ INSERT INTO assistant_usage_events VALUES
 		childPins, err = archive.ListPinnedMessages(t.Context(), childID, "")
 		require.NoError(t, err)
 		assert.Empty(t, childPins)
+
+		// 3. Full ResyncAll rebuild on the already-split conversation must also
+		// preserve the parent pin despite the identical child message.
+		resyncStats := engine.ResyncAll(t.Context(), nil)
+		require.Zero(t, resyncStats.Failed)
+		require.False(t, resyncStats.Aborted)
+
+		parentPins, err = archive.ListPinnedMessages(t.Context(), parentID, "")
+		require.NoError(t, err)
+		require.Len(t, parentPins, 1, "ResyncAll on already-split conversation must preserve parent pin despite identical child message")
+		require.NotNil(t, parentPins[0].Note)
+		assert.Equal(t, note, *parentPins[0].Note)
+
+		childPins, err = archive.ListPinnedMessages(t.Context(), childID, "")
+		require.NoError(t, err)
+		assert.Empty(t, childPins)
+	})
+
+	t.Run("single-session refresh preserves archived machine label for Copilot subagent family", func(t *testing.T) {
+		root := t.TempDir()
+		const (
+			convID   = "machine-label"
+			parentID = "copilot:" + convID
+			childID  = parentID + ":agent:child-a"
+		)
+		path := filepath.Join(root, "session-state", convID, "events.jsonl")
+		transcript := strings.Join([]string{
+			`{"type":"session.start","timestamp":"2026-11-01T10:00:00Z","data":{"sessionId":"machine-label"}}`,
+			`{"type":"assistant.message","timestamp":"2026-11-01T10:00:01Z","data":{"content":"Main turn","model":"gpt-5.4","outputTokens":10,"toolRequests":[{"name":"task","toolCallId":"call-a"}]}}`,
+			`{"type":"subagent.started","agentId":"child-a","timestamp":"2026-11-01T10:00:02Z","data":{"toolCallId":"call-a","agentName":"explore","model":"gpt-5.4"}}`,
+			`{"type":"assistant.message","agentId":"child-a","timestamp":"2026-11-01T10:00:03Z","data":{"parentToolCallId":"call-a","content":"Child turn","outputTokens":20}}`,
+		}, "\n") + "\n"
+		dbtest.WriteTestFile(t, path, []byte(transcript))
+
+		archive := dbtest.OpenTestDB(t)
+		firstEngine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "machine-a",
+		})
+		t.Cleanup(firstEngine.Close)
+		require.Zero(t, firstEngine.SyncAll(t.Context(), nil).Failed)
+
+		// Append to the transcript and run SyncSingleSession with a new machine label.
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		require.NoError(t, err)
+		_, err = f.WriteString(`{"type":"assistant.message","timestamp":"2026-11-01T10:00:05Z","data":{"content":"Main follow-up","model":"gpt-5.4","outputTokens":5}}` + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		secondEngine := agentsync.NewEngine(t.Context(), archive, agentsync.EngineConfig{
+			AgentDirs: map[parser.AgentType][]string{parser.AgentCopilot: {root}},
+			Machine:   "machine-b",
+		})
+		t.Cleanup(secondEngine.Close)
+		require.NoError(t, secondEngine.SyncSingleSession(parentID))
+
+		parent, err := archive.GetSessionFull(t.Context(), parentID)
+		require.NoError(t, err)
+		require.NotNil(t, parent)
+		assert.Equal(t, "machine-a", parent.Machine, "single-session refresh must preserve archived parent machine label")
+
+		child, err := archive.GetSessionFull(t.Context(), childID)
+		require.NoError(t, err)
+		require.NotNil(t, child)
+		assert.Equal(t, "machine-a", child.Machine, "single-session refresh must preserve archived child machine label")
 	})
 }

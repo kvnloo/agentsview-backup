@@ -14959,7 +14959,7 @@ func (e *Engine) processAndWriteSessionFile(
 				)
 			}
 			repairQueued = true
-			batchOutcome := e.writeBatchBulkWithOutcomeContext(ctx, copilotBatch, res.forceReplace)
+			batchOutcome := e.writeBatchWithOutcomeContext(ctx, copilotBatch, syncWriteBulk, res.forceReplace)
 			queueErr := queueWrittenChildren(copilotResultIDs)
 			for idx, resultID := range copilotResultIDs {
 				if batchOutcome.written[idx] {

@@ -160,7 +160,7 @@ func sessionForStoragePolicy(
 	session.IsAutomated = sessionIsAutomated(session)
 	if !session.UsageAutomationProjected {
 		session.PreserveStoredAutomation = session.FirstMessage == nil &&
-			session.UserMessageCount <= 1
+			session.UserMessageCount <= 1 && !session.harnessDelivered
 		session.UsageAutomationProjected = true
 	}
 	session.FirstMessage = nil
@@ -574,8 +574,8 @@ func updateUsageOnlyAutomationTx(
 	var automated bool
 	var sessionKind, entrypoint string
 	err := tx.QueryRow(
-		`SELECT user_message_count, is_automated, session_kind, entrypoint
-		   FROM sessions WHERE id = ?`,
+		`SELECT `+AutomationTurnsSQL+`, is_automated, session_kind, entrypoint
+		   FROM sessions s WHERE id = ?`,
 		sessionID,
 	).Scan(&userMessageCount, &automated, &sessionKind, &entrypoint)
 	if err != nil {

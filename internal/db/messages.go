@@ -2843,14 +2843,14 @@ func sessionAutomationStateTx(
 			s.session_kind,
 			s.entrypoint,
 			s.first_message,
-			s.user_message_count,
+			`+AutomationTurnsSQL+`,
 			s.is_automated,
 			(
 				SELECT m.content
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype <> 'tool_result'
+				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal

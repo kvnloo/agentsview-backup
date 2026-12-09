@@ -135,12 +135,17 @@ func TestFilterMatrixUsage(t *testing.T) {
 			assert.Empty(t, b.Args())
 			b = NewQueryBuilder(d.dialect, 0)
 			preds := BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "human"}, b, "")
+			delivered := "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.source_subtype = 'harness_message')"
+			if d.name == "clickhouse" {
+				delivered = "s.id IN (SELECT m.session_id FROM messages m WHERE m.role = 'user' AND m.source_subtype = 'harness_message')"
+			}
+			multiTurn := "(s.user_message_count > 1 OR (s.user_message_count = 1 AND " + delivered + "))"
 			automated := "COALESCE(s.is_automated, " + d.falseSQL + ")"
-			assert.Equal(t, "s.user_message_count > 1 AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, multiTurn+" AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
 			assert.Empty(t, b.Args())
 			b = NewQueryBuilder(d.dialect, 0)
 			preds = BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "automated"}, b, "")
-			assert.Equal(t, "(s.user_message_count > 1 OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, "("+multiTurn+" OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
 		})
 	}
 }

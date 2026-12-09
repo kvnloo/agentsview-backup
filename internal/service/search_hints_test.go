@@ -439,6 +439,7 @@ type rowService struct {
 	service.SessionService
 	search          func(service.ContentSearchRequest) service.ContentSearchResult
 	rows            map[string]db.Session
+	delivered       map[string]bool
 	searches, lists int
 }
 
@@ -453,6 +454,10 @@ func (s *rowService) List(_ context.Context, f service.ListFilter) (*service.Ses
 	var list service.SessionList
 	for _, id := range f.IDs {
 		if row, ok := s.rows[id]; ok {
+			// The one-shot gate counts a delivery as a second turn.
+			if f.OneShotFilterSet && !f.IncludeOneShot && row.UserMessageCount <= 1 && !s.delivered[id] {
+				continue
+			}
 			list.Sessions = append(list.Sessions, row)
 		}
 	}
@@ -520,7 +525,8 @@ func TestSearchContentHintsFlatPageSkipsAncestors(t *testing.T) {
 	assert.Equal(t, []service.ContentSearchHint{
 		{Code: "excluded_one_shot", Message: "1 match is in one-shot sessions, hidden by default", RetryWith: map[string]any{"include_one_shot": true}},
 	}, hints)
-	assert.Equal(t, 1, svc.lists)
+	// One lookup reads the rows, and one asks which single-prompt rows hold a delivery.
+	assert.Equal(t, 2, svc.lists)
 }
 
 func TestSearchContentHintsMissingParentRow(t *testing.T) {
@@ -670,4 +676,24 @@ func TestSearchContentHintsExcludedSystem(t *testing.T) {
 			}}, hints)
 		})
 	}
+}
+
+func TestSearchContentHintsDeliveredSessionIsNotOneShot(t *testing.T) {
+	svc := &rowService{
+		search: expandedOnly(service.ContentSearchResult{Matches: []db.ContentMatch{{SessionID: "typed-only"}, {SessionID: "delivered"}}}),
+		rows: map[string]db.Session{
+			"typed-only": {ID: "typed-only", UserMessageCount: 1},
+			"delivered":  {ID: "delivered", UserMessageCount: 1},
+		},
+		delivered: map[string]bool{"delivered": true},
+	}
+	hints := service.SearchContentHints(t.Context(), svc, service.ContentSearchRequest{Pattern: "marker"}, &service.ContentSearchResult{}, false, nil)
+	messages := map[string]string{}
+	for _, h := range hints {
+		messages[h.Code] = h.Message
+	}
+	// Retrying with automated sessions still hides the typed-only session behind the
+	// one-shot gate, and the delivered session passes it.
+	assert.Equal(t, "1 match is in automated sessions, hidden by default", messages["excluded_automated"])
+	assert.Equal(t, "2 matches are in one-shot sessions, hidden by default", messages["excluded_one_shot"])
 }

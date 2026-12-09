@@ -66,6 +66,14 @@ var (
 	automatedSubstringBytes = automationPatternsAsBytes(automatedSubstrings)
 )
 
+// AutomationTurnsSQL counts a session's typed prompts, plus one when its one
+// typed prompt came with a harness delivery. It reads the sessions row aliased
+// s, and the automated classifier treats more than one turn as interactive.
+const AutomationTurnsSQL = `(s.user_message_count + CASE WHEN s.user_message_count = 1 AND EXISTS (
+	SELECT 1 FROM messages d
+	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
+) THEN 1 ELSE 0 END)`
+
 const userPatternMaxLen = 1024
 
 // AutomationEvidencePrefixBytes is the bounded prefix size used by backend
@@ -358,7 +366,7 @@ func IsAutomatedTranscript(
 	msgs []Message,
 	firstMessage *string,
 ) bool {
-	if userMessageCount > 1 {
+	if userMessageCount > 1 || userMessageCount == 1 && hasHarnessDelivery(msgs) {
 		return false
 	}
 	if firstUser, ok := FirstUserMessageContent(msgs); ok &&
@@ -368,11 +376,20 @@ func IsAutomatedTranscript(
 	return firstMessage != nil && IsAutomatedSession(*firstMessage)
 }
 
+func hasHarnessDelivery(msgs []Message) bool {
+	return slices.ContainsFunc(msgs, func(m Message) bool {
+		return parser.IsHarnessDelivery(parser.RoleType(m.Role), m.IsSystem, m.SourceSubtype)
+	})
+}
+
+// HasHarnessDelivery reports whether msgs hold a harness delivery.
+func HasHarnessDelivery(msgs []Message) bool { return hasHarnessDelivery(msgs) }
+
 // FirstUserMessageContent returns the content of the first non-system,
 // non-tool-result user message with non-whitespace text.
 func FirstUserMessageContent(msgs []Message) (string, bool) {
 	for _, m := range msgs {
-		if m.Role != "user" || m.IsSystem || m.SourceSubtype == parser.SourceSubtypeToolResult {
+		if m.Role != "user" || m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype) {
 			continue
 		}
 		if strings.TrimSpace(m.Content) == "" {

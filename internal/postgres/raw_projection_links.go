@@ -26,12 +26,10 @@ func writeRawLinks(ctx context.Context, tx *sql.Tx, branch string, p ingest.Prep
 		_, err := tx.ExecContext(ctx, `INSERT INTO raw_session_links(branch_id,kind,ordinal,call_index,event_index,target_alias) VALUES($1,$2,$3,$4,$5,$6)`, branch, kind, ordinal, call, event, target)
 		return err
 	}
-	parent := p.Session.LauncherSessionID
-	if p.Session.ParentSessionID != nil && *p.Session.ParentSessionID != "" {
-		parent = *p.Session.ParentSessionID
-	}
-	if err := add("parent", -1, -1, -1, parent); err != nil {
-		return err
+	if p.Session.ParentSessionID != nil {
+		if err := add("parent", -1, -1, -1, *p.Session.ParentSessionID); err != nil {
+			return err
+		}
 	}
 	// A usage root can be a grandparent or further up, which no parent
 	// edge reaches, so the root gets its own edge.

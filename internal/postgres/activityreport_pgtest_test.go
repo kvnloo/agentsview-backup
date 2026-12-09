@@ -939,7 +939,7 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 		('fork', 0, 'user', 'copied', '2026-06-16T10:00:00Z', 'fork_replay', 'typed'),
 		('fork', 1, 'user', 'own', '2026-06-16T10:02:00Z', '', ''),
 		('helper', 0, 'user', 'delegated', '2026-06-16T10:01:00Z', '', ''),
-		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', '', 'typed'),
+		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', 'human_prompt', 'typed'),
 		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'human_prompt', 'queued'),
 		('helper', 3, 'user', 'queued agent', '2026-06-16T10:04:30Z', 'queued_command', 'queued'),
 		('helper', 4, 'user', 'human SDK', '2026-06-16T10:04:40Z', 'human_prompt', 'sdk')`)

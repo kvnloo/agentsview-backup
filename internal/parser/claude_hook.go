@@ -150,7 +150,8 @@ func extractClaudeHookAttachment(line string, stopSummary bool) (claudeAttachmen
 	if !ok {
 		return claudeAttachment{}, false
 	}
-	// Clone known fields: gjson strings can retain the whole transcript row.
+	// gjson strings can share the input buffer. Retain only the known
+	// fields rather than the rest of a potentially large transcript row.
 	payload.subtype = strings.Clone(payload.subtype)
 	payload.hookName = strings.Clone(payload.hookName)
 	payload.hookEvent = strings.Clone(payload.hookEvent)

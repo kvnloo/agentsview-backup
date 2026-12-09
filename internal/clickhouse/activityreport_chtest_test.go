@@ -434,7 +434,7 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 			first.SourceSubtype, first.PromptSource = "fork_replay", "typed"
 		} else {
 			sess.RelationshipType = "subagent"
-			second.PromptSource = "typed"
+			second.SourceSubtype, second.PromptSource = "human_prompt", "typed"
 		}
 		messages := []db.Message{first, second}
 		if id == "helper" {

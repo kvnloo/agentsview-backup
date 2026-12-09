@@ -6,7 +6,6 @@ package parser
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -92,27 +91,26 @@ type claudeHeadLineage struct {
 	unsupported        bool
 }
 
-// add fails on a derived-from record of a version it cannot read.
-func (h *claudeHeadLineage) add(line []byte) error {
+// add marks a derived-from record of a version it cannot read as unsupported.
+func (h *claudeHeadLineage) add(line []byte) {
 	if gjson.GetBytes(line, "uuid").Str != "" {
 		marker := gjson.GetBytes(line, "forkedFrom.sessionId").Str
 		h.seenChainEntry, h.replayEnded = true, h.replayEnded || marker == ""
 		if !h.recordedTransition && !h.replayEnded {
 			h.parent = strings.Clone(marker)
 		}
-		return nil
+		return
 	}
 	if h.seenChainEntry || gjson.GetBytes(line, "type").Str != "derived-from" {
-		return nil
+		return
 	}
-	if version := gjson.GetBytes(line, "v").Raw; version != "1" {
+	if gjson.GetBytes(line, "v").Raw != "1" {
 		h.unsupported = true
-		return fmt.Errorf("unsupported Claude derived-from version %q", version)
+		return
 	}
 	if id, found := claudeDerivedFromForkParent(line); found {
 		h.parent, h.recordedTransition = id, true
 	}
-	return nil
 }
 
 type claudeSniffCacheEntry struct {
@@ -286,7 +284,7 @@ func claudeSniffHeadLines(
 		if !gjson.ValidBytes(lineBytes) {
 			continue
 		}
-		_ = head.add(lineBytes) // Unsupported metadata does not hide the chain.
+		head.add(lineBytes) // Unsupported metadata does not hide the chain.
 		if !head.seenChainEntry {
 			continue
 		}

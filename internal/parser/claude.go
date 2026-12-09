@@ -220,7 +220,7 @@ func claudeParseFile(
 		lastLineFailed = false
 
 		if recordedLineage && !head.replayEnded {
-			_ = head.add(lineBytes) // An unsupported record only loses its lineage.
+			head.add(lineBytes) // An unsupported record only loses its lineage.
 		}
 
 		// Drop the contiguous leading replay region of a background

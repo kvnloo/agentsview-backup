@@ -4774,7 +4774,7 @@ var messageSessionRoleIndexColumns = []string{
 
 var messageVelocityIndexColumns = []string{
 	"session_id", "ordinal", "role", "timestamp", "content_length",
-	"model", "is_system", "source_subtype", "source_type", "prompt_source",
+	"model", "is_system", "source_subtype", "source_type",
 }
 
 var usageSessionCoveringIndexColumns = []string{

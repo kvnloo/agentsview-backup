@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/service"
 )
 
@@ -437,10 +438,10 @@ func TestSearchContentHintsFullSemanticPage(t *testing.T) {
 // from fixed rows, the way a hosted read lists several parents.
 type rowService struct {
 	service.SessionService
-	search      func(service.ContentSearchRequest) service.ContentSearchResult
-	rows        map[string]db.Session
-	oneShotRows []string
-	searches    int
+	search            func(service.ContentSearchRequest) service.ContentSearchResult
+	rows              map[string]db.Session
+	oneShotFilterRows []string
+	searches          int
 }
 
 func (s *rowService) SearchContent(_ context.Context, req service.ContentSearchRequest) (*service.ContentSearchResult, error) {
@@ -452,8 +453,8 @@ func (s *rowService) SearchContent(_ context.Context, req service.ContentSearchR
 func (s *rowService) List(_ context.Context, f service.ListFilter) (*service.SessionList, error) {
 	var list service.SessionList
 	ids := f.IDs
-	if f.OneShotFilterSet && !f.IncludeOneShot {
-		ids = s.oneShotRows
+	if f.OneShotFilterSet {
+		ids = s.oneShotFilterRows
 	}
 	for _, id := range ids {
 		if row, ok := s.rows[id]; ok {
@@ -676,23 +677,29 @@ func TestSearchContentHintsExcludedSystem(t *testing.T) {
 }
 
 func TestSearchContentHintsDeliveredSessionIsNotOneShot(t *testing.T) {
-	// The child filter alone hides the match: the one-prompt parent has a
-	// harness delivery, so it passes the one-shot gate and the hint says child.
-	page := service.ContentSearchResult{Matches: []db.ContentMatch{{SessionID: "kid", ParentSessionID: "parent"}}}
-	svc := &rowService{
-		search: func(req service.ContentSearchRequest) service.ContentSearchResult {
-			if req.IncludeOneShot && req.IncludeAutomated && req.IncludeChildren {
-				return page
-			}
-			return service.ContentSearchResult{}
-		},
-		rows: map[string]db.Session{
-			"kid":    {ID: "kid", RelationshipType: "subagent", UserMessageCount: 2, ParentSessionIDs: []string{"parent"}},
-			"parent": {ID: "parent", UserMessageCount: 1},
-		},
-		oneShotRows: []string{"parent"},
-	}
-	hints := service.SearchContentHints(t.Context(), svc, service.ContentSearchRequest{Pattern: "marker"}, &service.ContentSearchResult{}, true, nil)
+	// Only the child match is hidden. Its parent has one typed prompt plus a
+	// delivery, so the real one-shot filter keeps the parent visible.
+	d := dbtest.OpenTestDB(t)
+	dbtest.SeedSession(t, d, "parent", "proj", func(s *db.Session) {
+		s.MessageCount, s.UserMessageCount = 3, 1
+	})
+	dbtest.SeedSession(t, d, "kid", "proj", func(s *db.Session) {
+		s.ParentSessionID = new("parent")
+		s.RelationshipType = "subagent"
+		s.MessageCount, s.UserMessageCount = 2, 2
+	})
+	require.NoError(t, d.InsertMessages(t.Context(), []db.Message{
+		dbtest.UserMsg("parent", 0, "typed prompt"),
+		{SessionID: "parent", Ordinal: 1, Role: "assistant", Content: "reply"},
+		{SessionID: "parent", Ordinal: 2, Role: "user", Content: "delivery", SourceSubtype: parser.SourceSubtypeHarnessMessage},
+		dbtest.UserMsg("kid", 0, "marker"),
+	}))
+	svc := service.NewDirectBackend(d, nil)
+	req := service.ContentSearchRequest{Pattern: "marker"}
+	res, err := svc.SearchContent(t.Context(), req)
+	require.NoError(t, err)
+	require.Empty(t, res.Matches)
+	hints := service.SearchContentHints(t.Context(), svc, req, res, true, nil)
 	assert.Equal(t, []service.ContentSearchHint{
 		{Code: "excluded_children", Message: "1 match is in child sessions, hidden by default", RetryWith: map[string]any{"include_children": true}},
 	}, hints)

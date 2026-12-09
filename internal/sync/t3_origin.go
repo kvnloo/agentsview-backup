@@ -144,6 +144,8 @@ func t3NativeThreadID(agent parser.AgentType, id, path string) string {
 	return id
 }
 
+// markT3Deliveries resolves commands against T3 state at parse time; later
+// attribution takes effect after a full transcript reparse.
 func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, id, path string, messages []parser.ParsedMessage) {
 	if agent != parser.AgentClaude && agent != parser.AgentCodex {
 		return

@@ -67,7 +67,7 @@ func TestUsageOnlyImportSkipsUnchangedTitledCodexThread(t *testing.T) {
 	}
 }
 
-func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion216(t *testing.T) {
+func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion217(t *testing.T) {
 	for _, policy := range []config.ArchiveContent{config.ArchiveContentFull, config.ArchiveContentUsage} {
 		t.Run(string(policy), func(t *testing.T) {
 			remote := newMirrorTestRemote(t)

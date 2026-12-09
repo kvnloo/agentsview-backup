@@ -366,7 +366,7 @@ func IsAutomatedTranscript(
 	msgs []Message,
 	firstMessage *string,
 ) bool {
-	if userMessageCount > 1 || userMessageCount == 1 && hasHarnessDelivery(msgs) {
+	if userMessageCount > 1 || userMessageCount == 1 && HasHarnessDelivery(msgs) {
 		return false
 	}
 	if firstUser, ok := FirstUserMessageContent(msgs); ok &&
@@ -376,14 +376,12 @@ func IsAutomatedTranscript(
 	return firstMessage != nil && IsAutomatedSession(*firstMessage)
 }
 
-func hasHarnessDelivery(msgs []Message) bool {
+// HasHarnessDelivery reports whether msgs hold a harness delivery.
+func HasHarnessDelivery(msgs []Message) bool {
 	return slices.ContainsFunc(msgs, func(m Message) bool {
 		return parser.IsHarnessDelivery(parser.RoleType(m.Role), m.IsSystem, m.SourceSubtype)
 	})
 }
-
-// HasHarnessDelivery reports whether msgs hold a harness delivery.
-func HasHarnessDelivery(msgs []Message) bool { return hasHarnessDelivery(msgs) }
 
 // FirstUserMessageContent returns the content of the first non-system,
 // non-tool-result user message with non-whitespace text.

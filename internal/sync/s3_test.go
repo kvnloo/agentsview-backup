@@ -11,10 +11,97 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/testjsonl"
 )
+
+func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
+	ctx := t.Context()
+	database := openTestDB(t)
+	const root = "s3://bucket/laptop/raw/claude/project/"
+	parent := `{"type":"user","uuid":"p1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"parent","message":{"role":"user","content":"parent prompt"}}` + "\n" +
+		`{"type":"assistant","uuid":"p2","parentUuid":"p1","timestamp":"2026-01-01T10:05:00Z","sessionId":"parent","message":{"role":"assistant","content":"parent response"}}` + "\n"
+	fork := `{"type":"derived-from","v":1,"sessions":[{"id":"parent","via":"fork"}]}` + "\n" +
+		strings.ReplaceAll(strings.ReplaceAll(parent, `"sessionId":"parent"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`), "parent response", "copied response") +
+		`{"type":"user","uuid":"f1","parentUuid":"p2","timestamp":"2026-01-01T10:06:00Z","sessionId":"fork","message":{"role":"user","content":"new prompt"}}` + "\n" +
+		`{"type":"assistant","uuid":"f2","parentUuid":"f1","timestamp":"2026-01-01T10:07:00Z","sessionId":"fork","message":{"role":"assistant","content":"new response"}}` + "\n"
+	helper := `{"type":"derived-from","v":1,"sessions":[{"id":"parent","via":"subprocess","started":"helper"}]}` + "\n" +
+		`{"type":"user","uuid":"h1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"helper","message":{"role":"user","content":"delegated"}}` + "\n" +
+		`{"type":"assistant","uuid":"h2","parentUuid":"h1","timestamp":"2026-01-01T10:01:00Z","sessionId":"helper","message":{"role":"assistant","content":"done"}}` + "\n"
+	objects := map[string]string{root + "parent.jsonl": parent, root + "fork.jsonl": fork, root + "helper.jsonl": helper}
+	oldFetch := fetchS3Object
+	t.Cleanup(func() { fetchS3Object = oldFetch })
+	fetchS3Object = func(path string) (io.ReadCloser, error) {
+		content, ok := objects[path]
+		if !ok {
+			return nil, missingS3ObjectError()
+		}
+		return io.NopCloser(strings.NewReader(content)), nil
+	}
+	e := &Engine{db: database, machine: "central", forceParse: true}
+	write := func(name string, old bool) {
+		t.Helper()
+		path := root + name + ".jsonl"
+		res := e.processFile(ctx, parser.DiscoveredFile{Agent: parser.AgentClaude, Path: path, Project: "project", Machine: "laptop", SourceSize: int64(len(objects[path])), SourceMtime: time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC).UnixNano()})
+		require.NoError(t, res.err)
+		require.Len(t, res.results, 1)
+		if res.retentionLease != nil {
+			defer res.retentionLease.Release()
+		}
+		result := res.results[0]
+		if old {
+			result.Session.ParentSessionID = ""
+			result.Session.RelationshipType = parser.RelNone
+			result.Session.LauncherSessionID = ""
+			result.Session.LauncherHintKnown = false
+			for i := range result.Messages {
+				result.Messages[i].SourceSubtype = ""
+			}
+		} else if name == "fork" {
+			require.Equal(t, "laptop~parent", result.Session.ParentSessionID)
+		} else if name == "helper" {
+			require.Equal(t, "laptop~parent", result.Session.LauncherSessionID)
+			require.Equal(t, parser.RelSubagent, result.Session.RelationshipType)
+		}
+		written, _, failed, _ := e.writeBatch([]pendingWrite{{sess: result.Session, msgs: result.Messages}}, syncWriteDefault, true)
+		require.Equal(t, 1, written)
+		require.Zero(t, failed)
+	}
+	for _, name := range []string{"parent", "fork", "helper"} {
+		write(name, true)
+	}
+	q, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-01-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	report := func() (int, int) {
+		t.Helper()
+		r, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
+		require.NoError(t, err)
+		users := 0
+		for _, bucket := range r.Buckets {
+			users += bucket.UserMessages
+		}
+		return users, r.InteractivePeak.Agents
+	}
+	users, peak := report()
+	assert.Equal(t, 4, users)
+	assert.Equal(t, 3, peak)
+	write("fork", false)
+	write("helper", false)
+	forkSession, err := database.GetSessionFull(ctx, "laptop~fork")
+	require.NoError(t, err)
+	require.NotNil(t, forkSession.ParentSessionID)
+	assert.Equal(t, "laptop~parent", *forkSession.ParentSessionID)
+	helperSession, err := database.GetSessionFull(ctx, "laptop~helper")
+	require.NoError(t, err)
+	require.NotNil(t, helperSession.ParentSessionID)
+	assert.Equal(t, "laptop~parent", *helperSession.ParentSessionID)
+	assert.Equal(t, "subagent", helperSession.RelationshipType)
+	users, peak = report()
+	assert.Equal(t, 2, users)
+	assert.Equal(t, 1, peak)
+}
 
 func TestProcessS3SessionNamespacesIDsBySourceMachine(t *testing.T) {
 	database := openTestDB(t)
@@ -845,10 +932,8 @@ func TestProcessS3CodexMissingSessionIndexUsesStoredSkip(t *testing.T) {
 func TestProcessS3ClaudeSubagentPreservesParentLayout(t *testing.T) {
 	database := openTestDB(t)
 	path := "s3://bucket/laptop/raw/claude/test-proj/parent-sess/subagents/agent-sub1.jsonl"
-	content := testjsonl.NewSessionBuilder().
-		AddClaudeUser("2024-01-01T00:00:00Z", "Do subtask").
-		AddClaudeAssistant("2024-01-01T00:00:05Z", "Done.").
-		String()
+	content := `{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2024-01-01T00:00:00Z","forkedFrom":{"sessionId":"inherited"},"message":{"role":"user","content":"Do subtask"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2024-01-01T00:00:05Z","message":{"role":"assistant","content":"Done."}}` + "\n"
 
 	oldFetch := fetchS3Object
 	t.Cleanup(func() { fetchS3Object = oldFetch })

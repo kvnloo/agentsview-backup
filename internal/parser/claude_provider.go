@@ -276,8 +276,10 @@ func (p *claudeProvider) Parse(
 			return req.StoredPathResolver(machine + ":" + path)
 		}
 	}
+	_, materialized := req.Source.Opaque.(MaterializedFileSource)
 	opts := claudeParseOptions{
 		siblingLineage:              claudeSourceIsProjectLevel(req.Source, path),
+		recordedLineage:             materialized,
 		persistedOutputPathResolver: persistedOutputPathResolver,
 		aiTitleFallback:             true,
 		subagentMetaTitle:           true,

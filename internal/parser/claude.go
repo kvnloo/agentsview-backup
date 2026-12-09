@@ -492,7 +492,7 @@ func claudeParseFile(
 		}
 	}
 
-	if opts.recordedLineage && !opts.siblingLineage && head.parent != "" && head.parent != sessionID {
+	if opts.recordedLineage && !opts.siblingLineage && parentSessionID == "" && head.parent != "" && head.parent != sessionID {
 		lineage = &claudeLineagePlan{parentSessionID: head.parent}
 		parentSessionID = head.parent
 	}

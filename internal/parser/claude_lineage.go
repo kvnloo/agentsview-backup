@@ -80,6 +80,7 @@ type claudeHeadSniff struct {
 	forkParentID       string
 	markedReplay       bool
 	recordedTransition bool
+	unsupported        bool
 }
 
 // claudeHeadLineage decodes lineage records and leading fork markers.
@@ -88,6 +89,7 @@ type claudeHeadLineage struct {
 	recordedTransition bool
 	seenChainEntry     bool
 	replayEnded        bool
+	unsupported        bool
 }
 
 // add fails on a derived-from record of a version it cannot read.
@@ -104,6 +106,7 @@ func (h *claudeHeadLineage) add(line []byte) error {
 		return nil
 	}
 	if version := gjson.GetBytes(line, "v").Raw; version != "1" {
+		h.unsupported = true
 		return fmt.Errorf("unsupported Claude derived-from version %q", version)
 	}
 	if id, found := claudeDerivedFromForkParent(line); found {
@@ -283,9 +286,7 @@ func claudeSniffHeadLines(
 		if !gjson.ValidBytes(lineBytes) {
 			continue
 		}
-		if err := head.add(lineBytes); err != nil {
-			return claudeHeadSniff{}, lr.bytesRead, nil //nolint:nilerr // An unsupported record yields no lineage hint.
-		}
+		_ = head.add(lineBytes) // Unsupported metadata does not hide the chain.
 		if !head.seenChainEntry {
 			continue
 		}
@@ -295,11 +296,12 @@ func claudeSniffHeadLines(
 		// replayed copy, which starts at the conversation root) has no
 		// parentUuid. Any other head shape is unexpected: fail open.
 		if gjson.GetBytes(lineBytes, "parentUuid").Str != "" {
-			return claudeHeadSniff{forkParentID: head.parent, markedReplay: marker != "", recordedTransition: head.recordedTransition}, lr.bytesRead, nil
+			return claudeHeadSniff{forkParentID: head.parent, markedReplay: marker != "", recordedTransition: head.recordedTransition, unsupported: head.unsupported}, lr.bytesRead, nil
 		}
 		return claudeHeadSniff{
 			markedReplay:       marker != "",
 			recordedTransition: head.recordedTransition,
+			unsupported:        head.unsupported,
 			rootUUID:           uuid,
 			rootIsBG:           gjson.GetBytes(lineBytes, "sessionKind").Str == "bg",
 			ok:                 true,
@@ -464,7 +466,7 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		// A sibling that records its fork parent was written by a newer
 		// Claude Code than this unrecorded fork, so it is a descendant,
 		// never an ancestor.
-		if sniff.ok && sniff.rootUUID == self.rootUUID && sniff.forkParentID == "" {
+		if sniff.ok && !sniff.unsupported && sniff.rootUUID == self.rootUUID && sniff.forkParentID == "" {
 			siblings = append(siblings, siblingPath)
 		}
 	}
@@ -519,7 +521,7 @@ func claudeResolveSiblingLineage(
 		if err != nil {
 			return nil, err
 		}
-		if !sibling.ok || sibling.rootUUID != self.rootUUID ||
+		if !sibling.ok || sibling.unsupported || sibling.rootUUID != self.rootUUID ||
 			sibling.forkParentID != "" {
 			continue
 		}

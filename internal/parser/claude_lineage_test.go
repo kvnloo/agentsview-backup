@@ -1329,7 +1329,8 @@ func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
 	_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", `{"type":"derived-from","v":2,"sessions":[]}`+"\n"+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n")
 	head, err := claudeSniffHead(t.Context(), path)
 	require.NoError(t, err)
-	assert.False(t, head.ok)
+	assert.True(t, head.ok)
+	assert.True(t, head.unsupported)
 	for _, opts := range []claudeParseOptions{{siblingLineage: true}, {recordedLineage: true}} {
 		results, _, err := claudeParseFile(t.Context(), path, "project", "local", opts)
 		require.NoError(t, err)

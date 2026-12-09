@@ -3,6 +3,8 @@ package db
 import (
 	"sort"
 	"time"
+
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 // Model-scoped analytics core. The matched-message reducer
@@ -112,7 +114,7 @@ func ScopeStats(rows []ScopedMessage) MessageStats {
 		s.Messages++
 		switch row.Role {
 		case "user":
-			if !row.IsSystem && row.SourceSubtype != "tool_result" {
+			if !row.IsSystem && parser.CountsAsPrompt(row.SourceSubtype) {
 				s.UserMessages++
 			}
 		case "assistant":

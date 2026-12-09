@@ -143,7 +143,7 @@ func postFilterCountsContext(
 		if err = ctx.Err(); err != nil {
 			return
 		}
-		if m.Role == "user" && !m.IsSystem && m.SourceSubtype != parser.SourceSubtypeToolResult {
+		if m.Role == "user" && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) {
 			user++
 		}
 	}
@@ -171,7 +171,7 @@ func chunkHasRealUserPrompt(agent parser.AgentType, msgs []parser.ParsedMessage)
 func countUserMsgs(msgs []parser.ParsedMessage) int {
 	n := 0
 	for _, m := range msgs {
-		if m.Role == parser.RoleUser && m.SourceSubtype != parser.SourceSubtypeToolResult {
+		if m.Role == parser.RoleUser && parser.CountsAsPrompt(m.SourceSubtype) {
 			n++
 		}
 	}

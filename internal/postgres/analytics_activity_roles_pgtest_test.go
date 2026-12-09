@@ -38,6 +38,7 @@ func TestAnalyticsActivityRoleSplitParity(t *testing.T) {
 			{Role: "user", Content: "question"},
 			{Role: "user", Content: "banner", IsSystem: true},
 			{Role: "user", Content: "result", SourceSubtype: "tool_result"},
+			{Role: "user", Content: "delivery", SourceSubtype: "harness_message"},
 			{Role: "assistant", Content: "answer"},
 		}},
 	}
@@ -72,7 +73,7 @@ func TestAnalyticsActivityRoleSplitParity(t *testing.T) {
 	}{
 		{"2026-02-01", 2, 0, 2, 0},
 		{"2026-02-02", 2, 0, 0, 2},
-		{"2026-02-03", 4, 1, 1, 2},
+		{"2026-02-03", 5, 1, 1, 3},
 	}
 	filter := db.AnalyticsFilter{From: "2026-02-01", To: "2026-02-03", Timezone: "UTC"}
 	for name, backend := range map[string]interface {

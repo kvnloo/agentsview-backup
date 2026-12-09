@@ -22,6 +22,11 @@ import (
 
 var claudeHookSubtypeSQL = "('" + strings.Join(parser.ClaudeHookSubtypes(), "', '") + "')"
 
+// CountsAsPromptSQL excludes rows that do not represent typed prompts.
+func CountsAsPromptSQL(subtypeColumn string) string {
+	return subtypeColumn + " NOT IN ('tool_result', 'harness_message')"
+}
+
 // ExcludeClaudeHooksSQL excludes imported hooks while retaining other system rows.
 // subtypeColumn is a trusted SQL column reference, optionally qualified.
 func ExcludeClaudeHooksSQL(subtypeColumn string) string {

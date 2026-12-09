@@ -1003,9 +1003,9 @@ func (s *Store) GetStats(
 	filter := pgRootSessionFilter
 	if excludeOneShot {
 		if !excludeAutomated {
-			filter += " AND (user_message_count > 1 OR is_automated = TRUE)"
+			filter += " AND (" + db.MultiTurnSQL(db.PostgresQueryDialect(), "") + " OR is_automated = TRUE)"
 		} else {
-			filter += " AND user_message_count > 1"
+			filter += " AND " + db.MultiTurnSQL(db.PostgresQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -1071,9 +1071,9 @@ func (s *Store) GetProjects(
 		  AND deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = TRUE)"
+			q += " AND (" + db.MultiTurnSQL(db.PostgresQueryDialect(), "") + " OR is_automated = TRUE)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + db.MultiTurnSQL(db.PostgresQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -1137,9 +1137,9 @@ func (s *Store) GetAgents(
 		  AND relationship_type NOT IN ('subagent', 'fork')`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = TRUE)"
+			q += " AND (" + db.MultiTurnSQL(db.PostgresQueryDialect(), "") + " OR is_automated = TRUE)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + db.MultiTurnSQL(db.PostgresQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -1173,9 +1173,9 @@ func machineVisibilitySQL(prefix string, excludeOneShot, excludeAutomated bool) 
 	var clauses string
 	if excludeOneShot {
 		if excludeAutomated {
-			clauses += " AND " + prefix + "user_message_count > 1"
+			clauses += " AND " + db.MultiTurnSQL(db.PostgresQueryDialect(), prefix)
 		} else {
-			clauses += " AND (" + prefix + "user_message_count > 1 OR " + prefix + "is_automated = TRUE)"
+			clauses += " AND (" + db.MultiTurnSQL(db.PostgresQueryDialect(), prefix) + " OR " + prefix + "is_automated = TRUE)"
 		}
 	}
 	if excludeAutomated {
@@ -1222,9 +1222,9 @@ func (s *Store) GetBranches(
 		  AND deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = TRUE)"
+			q += " AND (" + db.MultiTurnSQL(db.PostgresQueryDialect(), "") + " OR is_automated = TRUE)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + db.MultiTurnSQL(db.PostgresQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {

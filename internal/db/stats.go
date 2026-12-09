@@ -221,9 +221,9 @@ func (db *DB) GetStats(
 	filter := rootSessionFilter
 	if excludeOneShot {
 		if !excludeAutomated {
-			filter += " AND (user_message_count > 1 OR is_automated = 1)"
+			filter += " AND (" + MultiTurnSQL(SQLiteQueryDialect(), "") + " OR is_automated = 1)"
 		} else {
-			filter += " AND user_message_count > 1"
+			filter += " AND " + MultiTurnSQL(SQLiteQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {

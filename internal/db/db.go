@@ -778,9 +778,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (215: keep the cost OpenCode v2 assistant rows record and the usage of
 // completed v2 compactions. Re-parse OpenCode-family sources in place; source
 // and session identities are unchanged.)
+// (216: exclude harness-delivered messages from prompt counts; reparse affected
+// providers in place while preserving source and session identities.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 215
+	dataVersion                         = 216
 )
 
 const archiveOnlyVersionBase = 1 << 20

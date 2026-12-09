@@ -367,7 +367,7 @@ type sessionRow struct {
 	StartedAt        string      `json:"started_at"`
 	EndedAt          string      `json:"ended_at"`
 	MessageCount     int         `json:"message_count" jsonschema:"Total stored messages for the session across all roles, including system messages. get_messages always drops system messages, so no roles filter makes its returned count match this; reconcile instead via message_count = returned + filtered summed over a full get_messages pagination sweep."`
-	UserMessageCount int         `json:"user_message_count" jsonschema:"Stored user-role messages, excluding those flagged as system-injected."`
+	UserMessageCount int         `json:"user_message_count" jsonschema:"Typed prompts, excluding system messages and harness deliveries."`
 	OutputTokens     int64       `json:"output_tokens,omitempty"`
 	Outcome          string      `json:"outcome,omitempty"`
 	HealthGrade      string      `json:"health_grade,omitempty"`

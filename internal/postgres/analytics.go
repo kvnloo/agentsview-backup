@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/timeutil"
 )
 
@@ -995,7 +996,7 @@ func (s *Store) GetAnalyticsActivity(
 			entry.ByAgent[agent] += count
 			switch *role {
 			case "user":
-				if !sys && sourceSubtype != "tool_result" {
+				if !sys && parser.CountsAsPrompt(sourceSubtype) {
 					entry.UserMessages += count
 				}
 			case "assistant":
@@ -1683,7 +1684,7 @@ func (s *Store) queryAutonomyChunk(
 	ph := pgInPlaceholders(chunk, pb)
 	q := `SELECT session_id,
 		SUM(CASE WHEN role='user' AND is_system=false
-			AND source_subtype <> 'tool_result'
+			AND ` + db.CountsAsPromptSQL("source_subtype") + `
 			THEN 1 ELSE 0 END),
 		SUM(CASE WHEN role='assistant'
 			AND has_tool_use=true THEN 1 ELSE 0 END)

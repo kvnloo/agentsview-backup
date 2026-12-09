@@ -615,6 +615,12 @@ func (e *Engine) tryIncrementalJSONL(
 	if isCodexFormatAgent(agent) {
 		prepareCodexResultIdentities(newMsgs, toolCallUpdates)
 	}
+	// An appended command may be a T3 delivery, and T3 may now attribute an
+	// earlier copy of the same text differently. Reparse the whole transcript.
+	if e.t3AppendNeedsFullParse(ctx, agent, newMsgs) {
+		lease.Release()
+		return processResult{forceReplace: true, fullParseReason: "T3 command attribution"}, false
+	}
 	if len(toolCallUpdates) > 0 {
 		positions := make([]db.ToolCallPosition, len(toolCallUpdates))
 		for i, update := range toolCallUpdates {

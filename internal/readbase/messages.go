@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 func (s Sessions) GetMessages(ctx context.Context, sessionID string, from, limit int, asc bool) ([]db.Message, error) {
@@ -203,7 +204,7 @@ func (s Sessions) GetSessionActivity(ctx context.Context, sessionID string) (*db
 		row := populated[idx]
 		switch msg.role {
 		case "user":
-			if msg.sourceSubtype != "tool_result" {
+			if parser.CountsAsPrompt(msg.sourceSubtype) {
 				row.userCount++
 			}
 		case "assistant":

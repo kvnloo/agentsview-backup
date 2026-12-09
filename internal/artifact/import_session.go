@@ -240,7 +240,7 @@ func validateImportedClosureCounts(m manifest, messages []db.Message, checkCount
 			return errors.New("session closure has duplicate message ordinal")
 		}
 		ordinals[message.Ordinal] = struct{}{}
-		if message.Role == "user" && !message.IsSystem {
+		if message.Role == "user" && !message.IsSystem && parser.CountsAsPrompt(message.SourceSubtype) {
 			userMessageCount++
 		}
 	}

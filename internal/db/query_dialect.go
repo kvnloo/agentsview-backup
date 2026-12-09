@@ -858,7 +858,7 @@ func SessionTreeMemberPredicate(
 		pred += " AND " + scope
 	}
 	if f.OneShotFilterSet && f.ExcludeOneShot && f.HasAnnotationFilter() {
-		pred += " AND " + sessionAlias + ".user_message_count > 1"
+		pred += " AND " + MultiTurnSQL(dialect, sessionAlias+".")
 	}
 	return pred
 }
@@ -1099,7 +1099,7 @@ func appendSessionVisibilityPredicates(
 func oneShotPredicate(
 	f SessionFilter, b *QueryBuilder, q func(string) string, scope string,
 ) string {
-	conds := []string{q("user_message_count") + " > 1"}
+	conds := []string{b.dialect.multiTurnSQL(q, oneShotSessionID(q))}
 	if scope != "human" && (!f.OneShotFilterSet || !f.HasAnnotationFilter()) {
 		conds = append(conds,
 			q("is_automated")+" = "+b.dialect.trueLiteral)
@@ -1114,6 +1114,35 @@ func oneShotPredicate(
 		return conds[0]
 	}
 	return "(" + strings.Join(conds, " OR ") + ")"
+}
+
+func oneShotSessionID(q func(string) string) string {
+	if id := q("id"); id != "id" {
+		return id
+	}
+	return "sessions.id"
+}
+
+// MultiTurnSQL matches sessions that hold more than one typed prompt, or one
+// typed prompt plus a harness delivery. prefix is the session table alias with
+// its dot, or empty for an unaliased sessions table.
+func MultiTurnSQL(d QueryDialect, prefix string) string {
+	if prefix == "" {
+		prefix = "sessions."
+	}
+	return d.multiTurnSQL(func(col string) string { return prefix + col }, prefix+"id")
+}
+
+func (d QueryDialect) multiTurnSQL(q func(string) string, id string) string {
+	pred := "m.role = 'user' AND m.source_subtype = 'harness_message'"
+	var delivered string
+	if d.messageMembership != nil {
+		delivered = d.messageMembership(id, pred)
+	} else {
+		delivered = "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = " + id + " AND " + pred + ")"
+	}
+	count := q("user_message_count")
+	return "(" + count + " > 1 OR (" + count + " = 1 AND " + delivered + "))"
 }
 
 // buildSessionBaseFilter returns a WHERE clause and args containing the base

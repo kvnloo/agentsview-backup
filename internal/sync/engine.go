@@ -402,6 +402,7 @@ type Engine struct {
 	// goos mirrors runtime.GOOS so the gate is testable off-darwin.
 	scanProtectedPaths    bool
 	homeDir               string
+	t3Origins             t3OriginCache
 	goos                  string
 	warnedPermissionMu    gosync.Mutex
 	warnedPermissionRoots map[string]struct{}
@@ -12706,6 +12707,9 @@ func (e *Engine) prepareSessionNormalizedWithObserverContext(
 	touchObserver *batchTouchObserver,
 	recordAnomalies bool,
 ) (preparedSessionWrite, sessionWriteVerdict, error) {
+	if !pw.sourceIdentityUnverified && e.idPrefix == "" && e.pathRewriter == nil {
+		e.markT3Deliveries(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path, pw.msgs)
+	}
 	candidate, err := ingest.PrepareCandidate(ctx, parser.ParseResult{
 		Session: pw.sess, Messages: pw.msgs, UsageEvents: pw.usageEvents,
 	}, ingest.ContentOptions{

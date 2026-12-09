@@ -642,6 +642,9 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		ContentLength: len(content),
 		Model:         b.model,
 	}
+	if msgRole == RoleUser && isHarnessMessage(content) {
+		msg.SourceSubtype = SourceSubtypeHarnessMessage
+	}
 	if msgRole == RoleAssistant {
 		msg.ReasoningEffort = b.reasoningEffort
 		msg.ProviderID = b.serviceTierProviderID
@@ -2507,7 +2510,7 @@ func (p *codexProvider) parseCodexSessionSnapshotStreaming(
 		if err := contextErrEvery(ctx, i); err != nil {
 			return nil, nil, codexCursorState{}, false, nil, "", "", err
 		}
-		if m.Role == RoleUser && m.SourceSubtype != SourceSubtypeToolResult && m.Content != "" {
+		if m.Role == RoleUser && CountsAsPrompt(m.SourceSubtype) && m.Content != "" {
 			userCount++
 		}
 	}

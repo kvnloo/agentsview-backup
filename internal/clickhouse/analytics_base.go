@@ -128,7 +128,7 @@ func (s analyticsSQL) ActivityBucketsSQL(f db.AnalyticsFilter, granularity strin
 			SELECT ` + bucketExpr + ` AS bucket,
 				toInt64(COUNT(*)) AS messages,
 				toInt64(countIf(m.role = 'user' AND m.is_system = false
-					AND m.source_subtype != 'tool_result')) AS user_messages,
+					AND ` + db.CountsAsPromptSQL("m.source_subtype") + `)) AS user_messages,
 				toInt64(countIf(m.role = 'assistant')) AS assistant_messages,
 				toInt64(countIf(m.has_thinking = true)) AS thinking_messages
 			FROM filtered_sessions fs
@@ -203,7 +203,7 @@ func chActivityBucketsFromFactsSQL(where, localDate, bucketExpr string) string {
 			SELECT ` + bucketExpr + ` AS bucket,
 				toInt64(COUNT(*)) AS messages,
 				toInt64(countIf(m.role = 'user' AND m.is_system = false
-					AND m.source_subtype != 'tool_result')) AS user_messages,
+					AND ` + db.CountsAsPromptSQL("m.source_subtype") + `)) AS user_messages,
 				toInt64(countIf(m.role = 'assistant')) AS assistant_messages,
 				toInt64(countIf(m.has_thinking = true)) AS thinking_messages
 			FROM filtered_sessions fs

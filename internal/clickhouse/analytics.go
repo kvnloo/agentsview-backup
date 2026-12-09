@@ -205,7 +205,7 @@ func (s analyticsSQL) Autonomy(ctx context.Context, _ []string, f db.AnalyticsFi
 		UNION ALL
 		SELECT session_id,
 			toInt64(countIf(role = 'user' AND is_system = false
-				AND source_subtype != 'tool_result')) AS user_count,
+				AND `+db.CountsAsPromptSQL("source_subtype")+`)) AS user_count,
 			toInt64(countIf(role = 'assistant' AND has_tool_use = true)) AS tool_count
 		FROM messages
 		WHERE `+sessionIn+`

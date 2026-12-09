@@ -192,7 +192,7 @@ func ApplySessionMessageDerivedFieldsContext(
 				return err
 			}
 			if message.Role == "user" && !message.IsSystem &&
-				message.SourceSubtype != parser.SourceSubtypeToolResult {
+				parser.CountsAsPrompt(message.SourceSubtype) {
 				user++
 			}
 		}

@@ -143,7 +143,7 @@ func auditAutomatedFull(ctx context.Context,
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+				  AND `+CountsAsPromptSQL("m.source_subtype")+`
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -165,7 +165,7 @@ func auditAutomatedFull(ctx context.Context,
 	return setIDs, clearIDs, err
 }
 
-const auditAutomatedMatchingHashSQL = `SELECT
+var auditAutomatedMatchingHashSQL = `SELECT
 			s.id,
 			s.session_kind,
 			s.entrypoint,
@@ -191,7 +191,7 @@ const auditAutomatedMatchingHashSQL = `SELECT
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+				  AND ` + CountsAsPromptSQL("m.source_subtype") + `
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -283,7 +283,7 @@ func auditAutomatedMatchingHash(ctx context.Context,
 					FROM messages m
 					WHERE m.session_id = s.id
 					  AND m.role = 'user'
-					  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+					  AND `+CountsAsPromptSQL("m.source_subtype")+`
 					  AND m.is_system = 0
 					  AND TRIM(m.content) <> ''
 					ORDER BY m.ordinal

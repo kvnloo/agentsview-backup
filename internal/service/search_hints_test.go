@@ -692,8 +692,8 @@ func TestSearchContentHintsDeliveredSessionIsNotOneShot(t *testing.T) {
 	for _, h := range hints {
 		messages[h.Code] = h.Message
 	}
-	// Retrying with automated sessions still hides the typed-only session behind the
-	// one-shot gate, and the delivered session passes it.
-	assert.Equal(t, "1 match is in automated sessions, hidden by default", messages["excluded_automated"])
+	// The one-shot retry shows both matches. The automated retry keeps the one-shot
+	// gate, which only the delivered session passes, so it counts one.
 	assert.Equal(t, "2 matches are in one-shot sessions, hidden by default", messages["excluded_one_shot"])
+	assert.Equal(t, "1 match is in automated sessions, hidden by default", messages["excluded_automated"])
 }

@@ -2849,7 +2849,7 @@ func sessionAutomationStateTx(
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+				  AND `+CountsAsPromptSQL("m.source_subtype")+`
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal

@@ -17,7 +17,7 @@ type automatedAuditPGProgress struct {
 	RowsFullText   int
 }
 
-const fullAutomationCandidatesPG = `SELECT
+var fullAutomationCandidatesPG = `SELECT
 	s.id, s.%s::text,
 	s.session_kind,
 	s.entrypoint,
@@ -30,7 +30,7 @@ const fullAutomationCandidatesPG = `SELECT
 		FROM messages m
 		WHERE m.session_id = s.id
 		  AND m.role = 'user'
-		  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+		  AND ` + db.CountsAsPromptSQL("m.source_subtype") + `
 		  AND m.is_system = false
 		  AND btrim(m.content) <> ''
 		ORDER BY m.ordinal
@@ -330,7 +330,7 @@ func refreshSessionSignalsPG(
 			     FROM messages m
 			     WHERE m.session_id = s.id
 			       AND m.is_system = false
-			       AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+			       AND m.source_subtype <> 'tool_result'
 			     ORDER BY m.ordinal DESC
 			     LIMIT 1
 			 ) last_msg ON true
@@ -711,7 +711,7 @@ func auditAutomatedMatchingHashPG(
 			WHERE m.session_id = s.id
 			  AND `+db.AutomationTurnsSQL+` <= 1
 			  AND m.role = 'user'
-			  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
+			  AND `+db.CountsAsPromptSQL("m.source_subtype")+`
 			  AND m.is_system = false
 			  AND btrim(m.content) <> ''
 			ORDER BY m.ordinal

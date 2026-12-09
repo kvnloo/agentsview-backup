@@ -98,6 +98,6 @@ func TestHTTPSyncUpgradeReparsesUsageOnlyClaudeOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, stats.Failed)
 	assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-	// Version 215 reclassifies Claude harness deliveries, so unchanged sessions reparse.
-	assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v215")
+	// Version 216 reclassifies Claude harness deliveries, so unchanged sessions reparse.
+	assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v216")
 }

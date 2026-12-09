@@ -705,10 +705,10 @@ fixtures retain this field; missing identities remain source-local.
   `{"id":"<original>","via":"fork"}`, names the original, and launcher
   (`subprocess`) entries can follow it. The parser takes the last `fork`,
   `branch`, or `background` transition before the first chain entry as the
-  parent; `clear` resets the transition. It uses the last
-  `forkedFrom.sessionId` of the leading marked chain entries only when the
-  record has no transition. Claude Code
-  2.1.337 retains inherited `forkedFrom` values when copying a branch (checked
+  parent; `clear` resets the transition. Without a recorded transition, it
+  uses the last `forkedFrom.sessionId` before the first unmarked user entry,
+  scanning past unmarked assistant entries. Claude Code 2.1.337 retains
+  inherited `forkedFrom` values when copying a branch (checked
   2026-12-08). Marked entries remain readable and do not count toward Activity;
   this requires no parent transcript. For unmarked recorded forks, the parser
   compares the parent transcript under the same root and skips sibling election.

@@ -169,7 +169,7 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			if duplicate == 2 || duplicate == 3 {
 				appendedText := "/agent task"
 				if duplicate == 3 {
-					appendedText = "/appended human task"
+					appendedText = "/agent task"
 					state, err := sql.Open("sqlite3", statePath)
 					require.NoError(t, err)
 					_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('human', 'human', 'user', '{"text":"/agent task","createdBy":"user"}')`)

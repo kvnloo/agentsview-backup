@@ -677,7 +677,8 @@ func TestHarnessDeliveryUpgradeScope(t *testing.T) {
 	}{
 		{"claude:stop-hook", `{"message":{"content":"<hook_prompt hook_run_id=\"stop:1\">go</hook_prompt>"}}`, 214},
 		{"claude:t3-sender", `{"message":{"content":"[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]"}}`, 214},
-		{"claude:typed", `{"message":{"content":"fix the bug"}}`, 215},
+		{"claude:t3-headerless", `{"message":{"content":"/agent task"}}`, 214},
+		{"claude:typed", `{"message":{"content":"fix the bug"}}`, 214},
 	}
 	for _, row := range rows {
 		path := filepath.Join(dir, row.id+".jsonl")

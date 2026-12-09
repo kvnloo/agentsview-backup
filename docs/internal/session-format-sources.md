@@ -854,8 +854,9 @@ fixtures retain this field; missing identities remain source-local.
   marks complete stop-hook envelopes, sender notices, delegated-task reports,
   and pull-request watch notices as harness messages. Their text remains in
   transcripts and search, but they do not count as typed prompts. Data version
-  217 reparses Claude and Codex format sessions that contain a delivery header
-  in place. A command without a header is reclassified at its next full parse.
+  217 reparses every session from providers using the Claude or Codex parser,
+  including Cowork, Qoder, Icodemate, TraeX, Augure Code, and Interpreter, so
+  headerless commands can be reclassified in place.
   T3 Code omits sender notes on commands and skills. Sync reads its local
   `statev2.sqlite` run, message, and provider-thread projections to match the
   native thread and text to the sender. The run's `userMessageId` identifies

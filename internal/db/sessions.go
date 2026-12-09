@@ -336,7 +336,10 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 //
 //nolint:recvcheck // Value encoding and pointer decoding intentionally implement distinct interfaces.
 type Session struct {
-	RecordedProject bool `json:"-"`
+	// harnessDelivered says the transcript holds a harness delivery. It is
+	// set during ingestion and never stored.
+	harnessDelivered bool
+	RecordedProject  bool `json:"-"`
 	// WebURL is a client-derived browser link, never persisted.
 	WebURL  string `json:"web_url,omitempty"`
 	ID      string `json:"id"`
@@ -1802,7 +1805,7 @@ const upsertSessionSQL = upsertSessionBaseSQL + `,
 func sessionIsAutomated(s Session) bool {
 	return s.IsAutomated ||
 		IsAutomatedSessionMetadata(s.SessionKind, s.Entrypoint) ||
-		(s.UserMessageCount <= 1 &&
+		(s.UserMessageCount <= 1 && !(s.UserMessageCount == 1 && s.harnessDelivered) &&
 			s.FirstMessage != nil &&
 			IsAutomatedSession(*s.FirstMessage))
 }
@@ -1840,6 +1843,12 @@ func (s Session) RelationshipProvenance() (parserRel string, inferred bool, ok b
 func (s *Session) RestoreRelationshipProvenance(parserRel string, inferred bool) {
 	s.parserRelationshipType = &parserRel
 	s.relationshipInferred = &inferred
+}
+
+// RecordHarnessDelivery notes whether the session's transcript holds a harness
+// delivery, which makes a session with one typed prompt multi-turn.
+func (s *Session) RecordHarnessDelivery(delivered bool) {
+	s.harnessDelivered = delivered
 }
 
 // SpawnLinked reports whether a spawn edge or launcher link has given the

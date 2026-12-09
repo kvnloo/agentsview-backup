@@ -199,6 +199,7 @@ func ApplySessionMessageDerivedFieldsContext(
 		session.MessageCount = len(messages)
 		session.UserMessageCount = user
 	}
+	session.RecordHarnessDelivery(db.HasHarnessDelivery(messages))
 	session.IsAutomated = db.IsAutomatedSessionMetadata(
 		session.SessionKind, session.Entrypoint,
 	) || db.IsAutomatedTranscript(

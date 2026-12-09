@@ -187,8 +187,15 @@ func hintSessions(ctx context.Context, svc SessionService, lookups []hintLookup)
 			if err != nil {
 				return nil, fmt.Errorf("hint session lookup: %w", err)
 			}
+			var single []string
 			for _, s := range list.Sessions {
 				rows[s.ID] = s
+				if s.UserMessageCount == 1 {
+					single = append(single, s.ID)
+				}
+			}
+			if err := markDelivered(ctx, svc, single, rows); err != nil {
+				return nil, err
 			}
 		}
 		// Every queued session has been fetched by now, either in this
@@ -204,6 +211,29 @@ func hintSessions(ctx context.Context, svc SessionService, lookups []hintLookup)
 		}
 	}
 	return rows, nil
+}
+
+// markDelivered gives a session with one typed prompt and a harness delivery
+// the two turns the one-shot gate counts, by asking the list which of ids
+// passes that gate.
+func markDelivered(ctx context.Context, svc SessionService, ids []string, rows map[string]db.Session) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	list, err := svc.List(ctx, ListFilter{
+		IDs: ids, Limit: db.MaxSessionLimit, IncludeAutomated: true, AutomatedFilterSet: true,
+		OneShotFilterSet: true, IncludeChildren: true, Flat: true,
+	})
+	if err != nil {
+		return fmt.Errorf("hint session lookup: %w", err)
+	}
+	for _, s := range list.Sessions {
+		if row, ok := rows[s.ID]; ok {
+			row.UserMessageCount = 2
+			rows[s.ID] = row
+		}
+	}
+	return nil
 }
 
 // SearchContentHints explains an empty first page by searching once more

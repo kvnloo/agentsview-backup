@@ -136,14 +136,14 @@ func auditAutomatedFull(ctx context.Context,
 			s.session_kind,
 			s.entrypoint,
 			s.first_message,
-			s.user_message_count,
+			`+AutomationTurnsSQL+`,
 			s.is_automated,
 			(
 				SELECT m.content
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype <> 'tool_result'
+				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -169,29 +169,29 @@ const auditAutomatedMatchingHashSQL = `SELECT
 			s.id,
 			s.session_kind,
 			s.entrypoint,
-			s.user_message_count,
+			` + AutomationTurnsSQL + `,
 			s.is_automated,
 			substr(CAST(first_user.content AS BLOB), 1, ?)
 				AS first_user_prefix,
 			octet_length(first_user.content) AS first_user_length,
 			CASE
-				WHEN s.user_message_count <= 1
+				WHEN ` + AutomationTurnsSQL + ` <= 1
 				 AND s.first_message IS NOT NULL
 				THEN substr(CAST(s.first_message AS BLOB), 1, ?)
 			END AS first_message_prefix,
 			CASE
-				WHEN s.user_message_count <= 1
+				WHEN ` + AutomationTurnsSQL + ` <= 1
 				 AND s.first_message IS NOT NULL
 				THEN octet_length(s.first_message)
 			END AS first_message_length
 		 FROM sessions s
 		 LEFT JOIN messages first_user ON first_user.id =
-			CASE WHEN s.user_message_count <= 1 THEN (
+			CASE WHEN ` + AutomationTurnsSQL + ` <= 1 THEN (
 				SELECT m.id
 				FROM messages m
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
-				  AND m.source_subtype <> 'tool_result'
+				  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -276,14 +276,14 @@ func auditAutomatedMatchingHash(ctx context.Context,
 				s.session_kind,
 				s.entrypoint,
 				s.first_message,
-				s.user_message_count,
+				`+AutomationTurnsSQL+`,
 				s.is_automated,
 				(
 					SELECT m.content
 					FROM messages m
 					WHERE m.session_id = s.id
 					  AND m.role = 'user'
-					  AND m.source_subtype <> 'tool_result'
+					  AND m.source_subtype NOT IN ('tool_result', 'harness_message')
 					  AND m.is_system = 0
 					  AND TRIM(m.content) <> ''
 					ORDER BY m.ordinal

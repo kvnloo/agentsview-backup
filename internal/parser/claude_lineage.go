@@ -82,26 +82,25 @@ type claudeHeadSniff struct {
 	recordedTransition bool
 }
 
-// claudeHeadLineage decodes lineage records through the first chain entry.
+// claudeHeadLineage decodes lineage records and leading fork markers.
 type claudeHeadLineage struct {
 	parent             string
 	recordedTransition bool
 	seenChainEntry     bool
+	replayEnded        bool
 }
 
 // add returns whether line is a supported derived-from record.
 func (h *claudeHeadLineage) add(line []byte) (bool, error) {
-	if h.seenChainEntry {
-		return false, nil
-	}
 	if gjson.GetBytes(line, "uuid").Str != "" {
-		h.seenChainEntry = true
-		if !h.recordedTransition {
-			h.parent = strings.Clone(gjson.GetBytes(line, "forkedFrom.sessionId").Str)
+		marker := gjson.GetBytes(line, "forkedFrom.sessionId").Str
+		h.seenChainEntry, h.replayEnded = true, h.replayEnded || marker == ""
+		if !h.recordedTransition && !h.replayEnded {
+			h.parent = strings.Clone(marker)
 		}
 		return false, nil
 	}
-	if gjson.GetBytes(line, "type").Str != "derived-from" {
+	if h.seenChainEntry || gjson.GetBytes(line, "type").Str != "derived-from" {
 		return false, nil
 	}
 	if version := gjson.GetBytes(line, "v").Raw; version != "1" {

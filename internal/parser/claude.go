@@ -219,7 +219,7 @@ func claudeParseFile(
 		}
 		lastLineFailed = false
 
-		if recordedLineage && !head.seenChainEntry {
+		if recordedLineage && !head.replayEnded {
 			isRecord, err := head.add(lineBytes)
 			if err != nil {
 				return nil, nil, err
@@ -492,7 +492,7 @@ func claudeParseFile(
 		}
 	}
 
-	if opts.recordedLineage && !opts.siblingLineage && parentSessionID == "" && head.parent != "" && head.parent != sessionID {
+	if head.parent != "" && head.parent != sessionID && (lineage != nil || !opts.siblingLineage && parentSessionID == "") {
 		lineage = &claudeLineagePlan{parentSessionID: head.parent}
 		parentSessionID = head.parent
 	}

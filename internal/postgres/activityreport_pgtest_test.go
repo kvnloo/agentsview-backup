@@ -932,8 +932,8 @@ func TestPGActivityForkReplayAndTypedHelper(t *testing.T) {
 	_, store := prepareUsageSchema(t, usageTestSchema)
 	ctx := t.Context()
 	_, err := store.DB().ExecContext(ctx, `INSERT INTO sessions (id, machine, project, agent, started_at, ended_at, message_count, user_message_count, relationship_type) VALUES
-		('fork', 'test-machine', 'project-a', 'claude', '2026-06-16T10:00:00Z', '2026-06-16T10:04:00Z', 2, 2, ''),
-		('helper', 'test-machine', 'project-a', 'claude', '2026-06-16T10:01:00Z', '2026-06-16T10:04:00Z', 2, 2, 'subagent')`)
+		('fork', 'test-machine', 'fork-project', 'claude', '2026-06-16T10:00:00Z', '2026-06-16T10:04:00Z', 2, 2, ''),
+		('helper', 'test-machine', 'helper-project', 'claude', '2026-06-16T10:01:00Z', '2026-06-16T10:04:00Z', 2, 2, 'subagent')`)
 	require.NoError(t, err)
 	_, err = store.DB().ExecContext(ctx, `INSERT INTO messages (session_id, ordinal, role, content, timestamp, source_subtype, prompt_source) VALUES
 		('fork', 0, 'user', 'copied', '2026-06-16T10:00:00Z', 'fork_replay', 'typed'),
@@ -941,11 +941,19 @@ func TestPGActivityForkReplayAndTypedHelper(t *testing.T) {
 		('helper', 0, 'user', 'delegated', '2026-06-16T10:01:00Z', '', ''),
 		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', 'human_prompt', 'typed')`)
 	require.NoError(t, err)
-	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
-	require.NoError(t, err)
-	var users int
-	for _, bucket := range report.Buckets {
-		users += bucket.UserMessages
+	for _, tc := range []struct {
+		project string
+		want    int
+	}{
+		{project: "fork-project", want: 1},
+		{project: "helper-project", want: 1},
+	} {
+		report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC", Project: tc.project}, pgDayQuery(t, "2026-06-16", "UTC"))
+		require.NoError(t, err)
+		var users int
+		for _, bucket := range report.Buckets {
+			users += bucket.UserMessages
+		}
+		assert.Equal(t, tc.want, users, tc.project)
 	}
-	assert.Equal(t, 2, users, "the fork's own prompt and the helper's typed prompt")
 }

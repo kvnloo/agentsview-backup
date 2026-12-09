@@ -144,6 +144,7 @@ func auditAutomatedFull(ctx context.Context,
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
 				  AND m.source_subtype <> 'tool_result'
+				  AND m.source_subtype <> 'fork_replay'
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -192,6 +193,7 @@ const auditAutomatedMatchingHashSQL = `SELECT
 				WHERE m.session_id = s.id
 				  AND m.role = 'user'
 				  AND m.source_subtype <> 'tool_result'
+				  AND m.source_subtype <> 'fork_replay'
 				  AND m.is_system = 0
 				  AND TRIM(m.content) <> ''
 				ORDER BY m.ordinal
@@ -284,6 +286,7 @@ func auditAutomatedMatchingHash(ctx context.Context,
 					WHERE m.session_id = s.id
 					  AND m.role = 'user'
 					  AND m.source_subtype <> 'tool_result'
+					  AND m.source_subtype <> 'fork_replay'
 					  AND m.is_system = 0
 					  AND TRIM(m.content) <> ''
 					ORDER BY m.ordinal

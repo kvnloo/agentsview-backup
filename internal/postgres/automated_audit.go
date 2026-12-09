@@ -31,6 +31,7 @@ const fullAutomationCandidatesPG = `SELECT
 		WHERE m.session_id = s.id
 		  AND m.role = 'user'
 		  AND m.source_subtype <> 'tool_result'
+		  AND m.source_subtype <> 'fork_replay'
 		  AND m.is_system = false
 		  AND btrim(m.content) <> ''
 		ORDER BY m.ordinal
@@ -712,6 +713,7 @@ func auditAutomatedMatchingHashPG(
 			  AND s.user_message_count <= 1
 			  AND m.role = 'user'
 			  AND m.source_subtype <> 'tool_result'
+			  AND m.source_subtype <> 'fork_replay'
 			  AND m.is_system = false
 			  AND btrim(m.content) <> ''
 			ORDER BY m.ordinal

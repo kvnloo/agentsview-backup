@@ -1433,12 +1433,12 @@ func TestReportingExportReportedCostByMachine(t *testing.T) {
 
 func TestActivityReportSkipsForkReplayAndCountsTypedHelperPrompts(t *testing.T) {
 	d := testDB(t)
-	insertSession(t, d, "fork", "proj", func(s *Session) {
+	insertSession(t, d, "fork", "fork-project", func(s *Session) {
 		s.StartedAt = Ptr("2026-07-28T10:00:00Z")
 		s.EndedAt = Ptr("2026-07-28T10:04:00Z")
 		s.UserMessageCount = 2
 	})
-	insertSession(t, d, "helper", "proj", func(s *Session) {
+	insertSession(t, d, "helper", "helper-project", func(s *Session) {
 		s.RelationshipType = "subagent"
 		s.StartedAt = Ptr("2026-07-28T10:01:00Z")
 		s.EndedAt = Ptr("2026-07-28T10:04:00Z")
@@ -1451,13 +1451,21 @@ func TestActivityReportSkipsForkReplayAndCountsTypedHelperPrompts(t *testing.T) 
 		Message{SessionID: "helper", Ordinal: 0, Role: "user", Content: "delegated", Timestamp: "2026-07-28T10:01:00Z"},
 		Message{SessionID: "helper", Ordinal: 1, Role: "user", Content: "typed", Timestamp: "2026-07-28T10:03:00Z", SourceSubtype: "human_prompt", PromptSource: "typed"},
 	)
-	report, err := d.GetActivityReport(t.Context(), AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-07-28", "UTC"))
-	require.NoError(t, err)
-	var users int
-	for _, bucket := range report.Buckets {
-		users += bucket.UserMessages
+	for _, tc := range []struct {
+		project string
+		want    int
+	}{
+		{project: "fork-project", want: 1},
+		{project: "helper-project", want: 1},
+	} {
+		report, err := d.GetActivityReport(t.Context(), AnalyticsFilter{Timezone: "UTC", Project: tc.project}, dayQuery(t, "2026-07-28", "UTC"))
+		require.NoError(t, err)
+		var users int
+		for _, bucket := range report.Buckets {
+			users += bucket.UserMessages
+		}
+		assert.Equal(t, tc.want, users, tc.project)
 	}
-	assert.Equal(t, 2, users, "the fork's own prompt and the helper's typed prompt")
 	events, err := d.activityReportActivityFrom(t.Context(), d.getReader(), []string{"fork"})
 	require.NoError(t, err)
 	require.Len(t, events, 1)

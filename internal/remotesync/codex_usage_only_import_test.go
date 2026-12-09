@@ -91,7 +91,7 @@ func TestHTTPSyncUpgradeReparsesClaudeLineage(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, stats.SessionsSynced)
 
-			// Version 217 reparses Claude lineage in both archive policies.
+			// Version 218 reparses Claude lineage in both archive policies.
 			require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 216))
 			require.NoError(t, database.SetSessionDataVersion(t.Context(), "devbox~s1", 216))
 			remote.archiveRequests = nil
@@ -100,7 +100,7 @@ func TestHTTPSyncUpgradeReparsesClaudeLineage(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, stats.Failed)
 			assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-			assert.Equal(t, 1, stats.SessionsSynced, "unchanged Claude sessions must reparse on v217")
+			assert.Equal(t, 1, stats.SessionsSynced, "unchanged Claude sessions must reparse on v218")
 		})
 	}
 }

@@ -1513,3 +1513,56 @@ func TestLauncherHintKeepsSDKSubagentWhenLauncherMissing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "subagent", got.RelationshipType)
 }
+
+func TestForkReplayPromptDoesNotDriveAutomation(t *testing.T) {
+	t.Cleanup(resetUserAutomationPatterns)
+	SetUserAutomationPrefixes([]string{"You are a code reviewer."})
+
+	for _, audit := range []string{"message write", "full audit", "matching-hash audit"} {
+		t.Run(audit, func(t *testing.T) {
+			d := testDB(t)
+			ctx := t.Context()
+			ownPrompt := "Explain this function."
+			s := Session{
+				ID: "fork", Project: "project-a", Machine: defaultMachine, Agent: "claude",
+				FirstMessage: &ownPrompt, StartedAt: Ptr("2026-07-28T10:00:00Z"),
+				EndedAt: Ptr("2026-07-28T10:04:00Z"), MessageCount: 2,
+				UserMessageCount: 1, RelationshipType: "fork",
+			}
+			msgs := []Message{
+				{SessionID: s.ID, Ordinal: 0, Role: "user", Content: "You are a code reviewer. Review this diff.", Timestamp: "2026-07-28T10:00:00Z", SourceSubtype: parser.SourceForkReplay},
+				{SessionID: s.ID, Ordinal: 1, Role: "user", Content: ownPrompt, Timestamp: "2026-07-28T10:02:00Z"},
+			}
+			require.NoError(t, d.UpsertSessionWithMessages(ctx, s, msgs))
+
+			if audit != "message write" {
+				_, err := d.getWriter().Exec(ctx, `UPDATE sessions SET is_automated = 1, automation_audit = 1 WHERE id = ?`, s.ID)
+				require.NoError(t, err)
+				if audit == "full audit" {
+					_, err = d.getWriter().Exec(ctx, `DELETE FROM stats WHERE key = ?`, ClassifierHashKey)
+				} else {
+					_, err = d.getWriter().Exec(ctx, `INSERT INTO stats (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, ClassifierHashKey, ClassifierHash())
+				}
+				require.NoError(t, err)
+				d.mu.Lock()
+				err = d.backfillIsAutomatedLocked(ctx, d.getWriter())
+				d.mu.Unlock()
+				require.NoError(t, err)
+			}
+
+			got, err := d.GetSession(ctx, s.ID)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.False(t, got.IsAutomated)
+
+			report, err := d.GetActivityReport(ctx, AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-07-28", "UTC"))
+			require.NoError(t, err)
+			var userMessages int
+			for _, bucket := range report.Buckets {
+				userMessages += bucket.UserMessages
+			}
+			assert.Equal(t, 1, userMessages)
+			assert.Equal(t, 1, report.Totals.InteractiveSessions)
+		})
+	}
+}

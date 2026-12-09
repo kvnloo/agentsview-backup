@@ -108,6 +108,35 @@ func TestBackfillIsAutomatedPGUsesBoundedEvidence(t *testing.T) {
 	}
 }
 
+func TestBackfillIsAutomatedPGIgnoresForkReplayPrompt(t *testing.T) {
+	t.Cleanup(func() { db.SetUserAutomationPrefixes(nil) })
+	db.SetUserAutomationPrefixes([]string{"You are a code reviewer."})
+	pgURL := testPGSchemaURL(t, "agentsview")
+	local := testDB(t)
+	ps, err := New(t.Context(), pgURL, "agentsview", local, "fork-replay-audit", true, storage.PusherOptions{})
+	require.NoError(t, err)
+	defer ps.Close()
+	require.NoError(t, ps.EnsureSchema(t.Context()))
+
+	_, err = ps.DB().ExecContext(t.Context(), `INSERT INTO sessions (
+		id, machine, project, agent, first_message, user_message_count, is_automated
+	) VALUES ('fork', 'host', 'project-a', 'claude', 'Explain this function.', 1, true)`)
+	require.NoError(t, err)
+	_, err = ps.DB().ExecContext(t.Context(), `INSERT INTO messages (
+		session_id, ordinal, role, content, source_subtype
+	) VALUES
+		('fork', 0, 'user', 'You are a code reviewer. Review this diff.', 'fork_replay'),
+		('fork', 1, 'user', 'Explain this function.', '')`)
+	require.NoError(t, err)
+
+	require.NoError(t, backfillIsAutomatedPG(t.Context(), ps.DB()))
+	var automated bool
+	require.NoError(t, ps.DB().QueryRowContext(t.Context(),
+		`SELECT is_automated FROM sessions WHERE id = 'fork'`,
+	).Scan(&automated))
+	assert.False(t, automated)
+}
+
 func TestHeadlessClassificationRepairPG(t *testing.T) {
 	t.Parallel()
 	pgURL := testPGSchemaURL(t, "agentsview")

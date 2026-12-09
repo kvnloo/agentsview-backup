@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1233,4 +1234,230 @@ func TestClaudeBackgroundForkIgnoresRecordedDescendant(t *testing.T) {
 	siblings, err := claudeLineageCaptureSiblings(t.Context(), forkPath)
 	require.NoError(t, err)
 	assert.Equal(t, []string{origPath}, siblings)
+}
+
+func TestClaudeLaunchedChildListsLauncher(t *testing.T) {
+	t.Parallel()
+	record := `{"type":"derived-from","v":%d,"sessions":[{"id":"launcher","via":"subprocess","started":"%s"}]}` + "\n"
+	for _, tt := range []struct {
+		name, prefix, suffix, launcher string
+		known                          bool
+	}{
+		{"leading record", fmt.Sprintf(record, 1, "child"), "", "launcher", true},
+		{"appended record", "", fmt.Sprintf(record, 1, "child"), "launcher", true},
+		{"another session's record", fmt.Sprintf(record, 1, "other"), "", "", true},
+		{"unsupported version", fmt.Sprintf(record, 2, "child"), "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", tt.prefix+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n"+tt.suffix)
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.launcher, results[0].Session.LauncherSessionID)
+			assert.Equal(t, tt.launcher != "", results[0].Session.RelationshipType == RelSubagent)
+			assert.Equal(t, tt.known, results[0].Session.LauncherHintKnown)
+		})
+	}
+}
+
+func TestClaudeLauncherHintDoesNotReclassifyInFileFork(t *testing.T) {
+	t.Parallel()
+	record := `{"type":"derived-from","v":1,"sessionId":"child","sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}`
+	lines := []string{
+		record,
+		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "root"),
+		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "child", "", "m1", "root reply", 1),
+		lineageUserLine("u2", "a1", "2026-01-01T10:01:00Z", "child", "", "main one"),
+		lineageAssistantLine("a2", "u2", "2026-01-01T10:01:05Z", "child", "", "m2", "main reply one", 1),
+		lineageUserLine("u3", "a2", "2026-01-01T10:02:00Z", "child", "", "main two"),
+		lineageAssistantLine("a3", "u3", "2026-01-01T10:02:05Z", "child", "", "m3", "main reply two", 1),
+		lineageUserLine("u4", "a3", "2026-01-01T10:03:00Z", "child", "", "main three"),
+		lineageAssistantLine("a4", "u4", "2026-01-01T10:03:05Z", "child", "", "m4", "main reply three", 1),
+		lineageUserLine("u5", "a4", "2026-01-01T10:04:00Z", "child", "", "main four"),
+		lineageUserLine("b1", "a1", "2026-01-01T10:05:00Z", "child", "", "branch prompt"),
+		lineageAssistantLine("b2", "b1", "2026-01-01T10:05:05Z", "child", "", "mb", "branch reply", 1),
+	}
+	_, path := writeLineageFixture(t, "unused.jsonl", "", "child.jsonl", strings.Join(lines, "\n")+"\n")
+	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	assert.Equal(t, RelSubagent, results[0].Session.RelationshipType)
+	assert.Equal(t, "launcher", results[0].Session.LauncherSessionID)
+	assert.Equal(t, RelFork, results[1].Session.RelationshipType)
+	assert.Equal(t, "child", results[1].Session.ParentSessionID)
+}
+
+func TestClaudeMarkedForkTagsCopiesWithoutParentTranscript(t *testing.T) {
+	copied := func(line string) string {
+		return strings.Replace(line, `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`, 1)
+	}
+	launch := func(uuid, parent, id, command string, input, output int) string {
+		return fmt.Sprintf(`{"type":"assistant","uuid":%q,"parentUuid":%q,"timestamp":"2026-01-01T10:00:05Z","sessionId":"fork","message":{"id":"m-%s","content":[{"type":"tool_use","id":%q,"name":"Bash","input":{"command":%q}}],"usage":{"input_tokens":%d,"output_tokens":%d}}}`, uuid, parent, uuid, id, command, input, output)
+	}
+	result := func(uuid, parent, id, session string) string {
+		return fmt.Sprintf(`{"type":"user","uuid":%q,"parentUuid":%q,"timestamp":"2026-01-01T10:00:06Z","sessionId":"fork","message":{"content":[{"type":"tool_result","tool_use_id":%q,"content":%q}]}}`, uuid, parent, id, `{"type":"result","session_id":"`+session+`"}`)
+	}
+	content := strings.Join([]string{
+		copied(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork", "", "<ide_opened_file>README</ide_opened_file> copied prompt")),
+		copied(`{"type":"attachment","uuid":"h1","parentUuid":"u1","timestamp":"2026-01-01T10:00:01Z","sessionId":"fork","attachment":{"type":"hook_success","stdout":"copied hook"}}`),
+		copied(launch("a1", "h1", "c1", "claude -p 'old'", 500, 20)),
+		copied(result("r1", "a1", "c1", "77777777-7777-4777-8777-777777777777")),
+		lineageUserLine("u2", "r1", "2026-01-01T10:01:00Z", "fork", "", "own prompt"),
+		launch("a2", "u2", "c2", "claude -p 'new'", 10, 7),
+		result("r2", "a2", "c2", "88888888-8888-4888-8888-888888888888"),
+	}, "\n") + "\n"
+	_, path := writeLineageFixture(t, "unused.jsonl", "", "fork.jsonl", content)
+	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, "parent", results[0].Session.ParentSessionID)
+	assert.Equal(t, []string{"88888888-8888-4888-8888-888888888888"}, results[0].Session.LaunchedRuns)
+	var untagged, tagged []string
+	for _, m := range results[0].Messages {
+		if m.SourceType == "fork_replay" || m.SourceSubtype == "fork_replay" {
+			tagged = append(tagged, m.Content)
+		} else {
+			untagged = append(untagged, m.Content)
+		}
+	}
+	assert.Contains(t, strings.Join(tagged, "|"), "copied prompt")
+	assert.Contains(t, strings.Join(tagged, "|"), "copied hook")
+	assert.Equal(t, "own prompt", untagged[0])
+	assert.NotContains(t, strings.Join(untagged, "|"), "copied")
+	assert.Len(t, tagged, 5)
+	assert.Equal(t, "own prompt", results[0].Session.FirstMessage)
+	assert.Equal(t, 7, results[0].Session.TotalOutputTokens)
+	assert.Equal(t, 10, results[0].Session.PeakContextTokens)
+}
+
+func TestClaudeMarkedForkMetaRowDoesNotEndCopiedRun(t *testing.T) {
+	mark := func(line string) string {
+		return strings.Replace(line, `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`, 1)
+	}
+	meta := `{"type":"user","uuid":"meta1","parentUuid":"a1","timestamp":"2026-01-01T10:00:06Z","sessionId":"fork","isMeta":true,"message":{"content":"copied metadata"}}`
+	content := strings.Join([]string{
+		mark(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork", "", "copied prompt one")),
+		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "fork", "", "m1", "copied reply", 1),
+		meta,
+		mark(lineageUserLine("u2", "meta1", "2026-01-01T10:00:07Z", "fork", "", "copied prompt two")),
+		lineageUserLine("u3", "u2", "2026-01-01T10:01:00Z", "fork", "", "own prompt"),
+	}, "\n") + "\n"
+	_, path := writeLineageFixture(t, "unused.jsonl", "", "fork.jsonl", content)
+	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	byUUID := make(map[string]ParsedMessage, len(results[0].Messages))
+	for _, message := range results[0].Messages {
+		byUUID[message.SourceUUID] = message
+	}
+	assert.Equal(t, "fork_replay", byUUID["u2"].SourceSubtype)
+}
+
+func TestClaudeMarkedForkRunEndsAtOwnEntry(t *testing.T) {
+	t.Parallel()
+	mark := func(line, parent string) string {
+		return strings.Replace(line, `"sessionId":"c"`, `"sessionId":"c","forkedFrom":{"sessionId":"`+parent+`"}`, 1)
+	}
+	toolUse := `{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-01-01T10:00:05Z","sessionId":"c","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`
+	toolResult := `{"type":"user","uuid":"r1","parentUuid":"a1","timestamp":"2026-01-01T10:00:06Z","sessionId":"c","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`
+	for _, tt := range []struct {
+		name   string
+		parent string
+		lines  []string
+		own    []string
+	}{
+		{"unmarked assistant between markers", "b", []string{
+			mark(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "first"), "a"),
+			lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "c", "", "m1", "answer", 1),
+			mark(lineageUserLine("u2", "a1", "2026-01-01T10:01:00Z", "c", "", "second"), "b"),
+			lineageUserLine("u3", "u2", "2026-01-01T10:02:00Z", "c", "", "third"),
+		}, []string{"third"}},
+		{"unmarked tool result", "parent", []string{
+			mark(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "first"), "grandparent"),
+			mark(toolUse, "grandparent"),
+			toolResult,
+			mark(lineageUserLine("u2", "r1", "2026-01-01T10:01:00Z", "c", "", "second"), "parent"),
+			lineageUserLine("u3", "u2", "2026-01-01T10:02:00Z", "c", "", "third"),
+		}, []string{"third"}},
+		{"queued prompt ends the run", "parent", []string{
+			mark(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "copied prompt"), "parent"),
+			mark(lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "c", "", "m1", "copied answer", 1), "parent"),
+			lineageQueuedCommandLine("2026-01-01T10:01:00Z", "c", "queued prompt"),
+			lineageAssistantLine("a2", "a1", "2026-01-01T10:01:05Z", "c", "", "m2", "own answer", 1),
+		}, []string{"queued prompt", "own answer"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, path := writeLineageFixture(t, "unused.jsonl", "", "c.jsonl", strings.Join(tt.lines, "\n")+"\n")
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.parent, results[0].Session.ParentSessionID)
+			for _, m := range results[0].Messages {
+				tagged := m.SourceSubtype == "fork_replay" || m.SourceType == "fork_replay"
+				assert.Equal(t, !slices.Contains(tt.own, m.Content), tagged, m.Content)
+			}
+		})
+	}
+}
+func TestClaudeAppendedForkLineageForcesFullParse(t *testing.T) {
+	t.Parallel()
+	initial := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "first") + "\n"
+	for _, tt := range []struct {
+		name, line string
+		fullParse  bool
+	}{
+		{"forkedFrom marker", `{"type":"user","uuid":"u3","parentUuid":"u1","timestamp":"2026-01-01T10:01:00Z","sessionId":"c","forkedFrom":{"sessionId":"parent"},"message":{"content":"copied"}}`, true},
+		{"derived-from record", `{"type":"derived-from","v":1,"sessions":[]}`, true},
+		{"plain turn", lineageUserLine("u3", "u1", "2026-01-01T10:01:00Z", "c", "", "own"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, path := writeLineageFixture(t, "unused.jsonl", "", "c.jsonl", initial+tt.line+"\n")
+			_, _, _, _, err := claudeParseSessionFrom(t.Context(), path, int64(len(initial)), claudeIncrementalScan{
+				startOrdinal:  1,
+				lastEntryUUID: "u1",
+				stored:        claudeStoredIdentity{agentLabel: "a", entrypoint: "e", sessionKind: "k"},
+			})
+			if tt.fullParse {
+				assert.ErrorIs(t, err, ErrClaudeIncrementalNeedsFullParse)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestClaudeRecordedForkWithBranchesTagsCopiedPrefixWhenTrimFailsOpen(t *testing.T) {
+	t.Parallel()
+	parent := strings.Join([]string{
+		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "orig-1111", "", "<ide_opened_file>README</ide_opened_file>first question"),
+		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "orig-1111", "", "msg_01", "first answer", 20),
+	}, "\n") + "\n"
+	// Two own branches hang off the copied prefix, so the trim fails open.
+	fork := strings.Join([]string{
+		lineageDerivedFromLine("fork-2222", "fork:orig-1111"),
+		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork-2222", "", "<ide_opened_file>README</ide_opened_file>first question"),
+		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "fork-2222", "", "msg_01", "first answer", 20),
+		lineageUserLine("u2", "a1", "2026-01-01T11:00:00Z", "fork-2222", "", "branch one"),
+		lineageUserLine("u3", "a1", "2026-01-01T11:30:00Z", "fork-2222", "", "branch two"),
+	}, "\n") + "\n"
+	_, forkPath := writeLineageFixture(t, "orig-1111.jsonl", parent, "fork-2222.jsonl", fork)
+
+	results, _, err := claudeParseFile(t.Context(), forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
+	got := map[string]string{}
+	gotSourceType := map[string]string{}
+	for _, m := range results[0].Messages {
+		got[m.Content] = m.SourceSubtype
+		gotSourceType[m.SourceUUID] = m.SourceType
+	}
+	assert.Equal(t, "fork_replay", got["first question"])
+	assert.Equal(t, "fork_replay", got["first answer"])
+	assert.Equal(t, SourceForkReplay, gotSourceType["u1:ide-context"])
+	assert.Empty(t, got["branch one"])
+	assert.Empty(t, got["branch two"])
 }

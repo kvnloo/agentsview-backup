@@ -40,10 +40,10 @@ func (a *MessageAccumulator) Add(sessionID, role string, timestamp time.Time) {
 	}
 	bucket := &a.artifacts.Report.Buckets[index]
 	switch role {
-	case "user":
+	case "user", "typed_user":
 		// User messages measure human prompts, excluding instructions generated
 		// by automation or delegated into subagent sessions.
-		if !a.interactive[sessionID] {
+		if role != "typed_user" && !a.interactive[sessionID] {
 			return
 		}
 		bucket.UserMessages++
@@ -64,8 +64,8 @@ func (a *MessageAccumulator) Add(sessionID, role string, timestamp time.Time) {
 // Unix microsecond timestamps, as Add counts each of them.
 func (a *MessageAccumulator) AddSorted(sessionID, role string, micros []int64) {
 	switch role {
-	case "user":
-		if !a.interactive[sessionID] {
+	case "user", "typed_user":
+		if role != "typed_user" && !a.interactive[sessionID] {
 			return
 		}
 	case "assistant":
@@ -89,7 +89,7 @@ func (a *MessageAccumulator) AddSorted(sessionID, role string, micros []int64) {
 			continue
 		}
 		bucket := &a.artifacts.Report.Buckets[window]
-		if role == "user" {
+		if role == "user" || role == "typed_user" {
 			bucket.UserMessages++
 		} else {
 			bucket.AssistantMessages++

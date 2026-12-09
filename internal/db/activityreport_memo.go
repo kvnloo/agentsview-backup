@@ -45,8 +45,8 @@ func (e activityMemoEntry) bytes() int64 {
 // the same messages as the report range does. Every other message keeps its
 // stored timestamp.
 type activityMemoCounted struct {
-	users, assistants []int64
-	other             []activityCountedMessage
+	users, typedUsers, assistants []int64
+	other                         []activityCountedMessage
 }
 
 func (c *activityMemoCounted) add(m activityCountedMessage) {
@@ -60,7 +60,9 @@ func (c *activityMemoCounted) add(m activityCountedMessage) {
 		c.other = append(c.other, m)
 		return
 	}
-	if m.user {
+	if m.user && m.typed {
+		c.typedUsers = append(c.typedUsers, at.UnixMicro())
+	} else if m.user {
 		c.users = append(c.users, at.UnixMicro())
 	} else {
 		c.assistants = append(c.assistants, at.UnixMicro())
@@ -69,14 +71,15 @@ func (c *activityMemoCounted) add(m activityCountedMessage) {
 
 func (c *activityMemoCounted) finish() activityMemoCounted {
 	slices.Sort(c.users)
+	slices.Sort(c.typedUsers)
 	slices.Sort(c.assistants)
 	return activityMemoCounted{
-		users: slices.Clip(c.users), assistants: slices.Clip(c.assistants), other: slices.Clip(c.other),
+		users: slices.Clip(c.users), typedUsers: slices.Clip(c.typedUsers), assistants: slices.Clip(c.assistants), other: slices.Clip(c.other),
 	}
 }
 
 func (c *activityMemoCounted) bytes() int64 {
-	n := 8 * int64(len(c.users)+len(c.assistants))
+	n := 8 * int64(len(c.users)+len(c.typedUsers)+len(c.assistants))
 	for _, m := range c.other {
 		n += int64(unsafe.Sizeof(m)) + int64(len(m.timestamp))
 	}

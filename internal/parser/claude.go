@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -87,6 +88,7 @@ type dagEntry struct {
 type claudeAttachment struct {
 	prompt       string
 	promptSource string
+	humanOrigin  bool
 	timestamp    time.Time
 	// hook holds the decoded hook_success payload. It is nil for every
 	// other attachment kind.
@@ -128,9 +130,9 @@ func claudeParseFile(
 
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 
-	// Background-fork lineage: when the transcript records the session
-	// it forked from, or is a bg-marked fork that replays a sibling,
-	// drop the replayed prefix and link the fork to its parent.
+	// A fork whose transcript marks its copies (forkedFrom) keeps them,
+	// tagged fork_replay. Recorded and sibling-elected forks without
+	// markers trim their replayed prefix as before. All link to their parent.
 	// Whether the fork is still an exact copy of the parent is decided
 	// after parsing: uuid-less fork-own records (a prompt queued at
 	// handoff) can carry the fork's only message.
@@ -150,6 +152,10 @@ func claudeParseFile(
 
 	// First pass: collect all valid lines with metadata.
 	attachmentParents := make(map[string]string)
+	var launcherSessionID string
+	var head claudeHeadLineage
+	var lineageRecords [][]byte
+	recordedLineage := opts.siblingLineage || opts.recordedLineage
 	var (
 		entries          = make([]dagEntry, 0)
 		savedOutputs     = newClaudeSavedOutputs()
@@ -213,10 +219,14 @@ func claudeParseFile(
 		}
 		lastLineFailed = false
 
+		if recordedLineage && !head.replayEnded {
+			head.add(lineBytes) // An unsupported record only loses its lineage.
+		}
+
 		// Drop the contiguous leading replay region of a background
 		// fork before any metadata, timestamp, or attachment
 		// collection: replayed records belong to the parent session.
-		if lineage != nil &&
+		if lineage != nil && !lineage.retainReplay &&
 			gjson.GetBytes(lineBytes, "uuid").Str != "" {
 			ordinal := uuidLineOrdinal
 			uuidLineOrdinal++
@@ -226,6 +236,9 @@ func claudeParseFile(
 		}
 
 		entryType := gjson.GetBytes(lineBytes, "type").Str
+		if recordedLineage && entryType == "derived-from" {
+			lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
+		}
 		if opts.compatibleTitleEvents || opts.aiTitleFallback {
 			if opts.compatibleTitleEvents && compatibleName == "" {
 				compatibleName = strings.Clone(strings.TrimSpace(
@@ -435,7 +448,7 @@ func claudeParseFile(
 
 		uuid := strings.Clone(gjson.Get(line, "uuid").Str)
 		parentUuid := strings.Clone(gjson.Get(line, "parentUuid").Str)
-		if lineage != nil && parentUuid != "" {
+		if lineage != nil && !lineage.retainReplay && parentUuid != "" {
 			if _, dropped := lineage.dropUUIDs[parentUuid]; dropped {
 				// The replay boundary entry references a dropped
 				// record; re-root it so DAG processing still sees a
@@ -473,6 +486,30 @@ func claudeParseFile(
 		sessionID = uploadSessionID
 		if parentSessionID == sessionID {
 			parentSessionID = ""
+		}
+	}
+
+	if head.parent != "" && head.parent != sessionID && (lineage != nil || !opts.siblingLineage && parentSessionID == "") {
+		if lineage == nil {
+			lineage = &claudeLineagePlan{}
+		}
+		lineage.parentSessionID = head.parent
+		parentSessionID = head.parent
+	}
+	if lineage != nil && lineage.dropCount == 0 && len(head.copiedPrefix) > 0 {
+		lineage.retainReplay = true
+		if lineage.dropUUIDs == nil {
+			lineage.dropUUIDs = make(map[string]struct{}, len(head.copiedPrefix))
+		}
+		maps.Copy(lineage.dropUUIDs, head.copiedPrefix)
+	}
+	launcherHintKnown := true
+	for _, record := range lineageRecords {
+		if gjson.GetBytes(record, "v").Raw != "1" {
+			launcherHintKnown = false // A newer format may name a launcher this reader can't see.
+		}
+		if id := claudeDerivedFromLauncher(record, sessionID); id != "" {
+			launcherSessionID = id
 		}
 	}
 
@@ -592,7 +629,7 @@ func claudeParseFile(
 	// parent transcript. In-file DAG forks (results[1:]) keep their
 	// fork relationship to the main branch.
 	if lineage != nil && len(results) > 0 {
-		results[0].Session.RelationshipType = RelContinuation
+		lineage.applyToResults(results)
 	}
 
 	// Classify termination status for each result. All forks
@@ -602,6 +639,13 @@ func claudeParseFile(
 	// "awaiting_user" can be distinguished from a generic clean
 	// termination.
 	for i := range results {
+		if recordedLineage && results[i].Session.ID == sessionID {
+			results[i].Session.LauncherHintKnown = launcherHintKnown
+			results[i].Session.LauncherSessionID = launcherSessionID
+		}
+		if launcherSessionID != "" && results[i].Session.ID == sessionID {
+			results[i].Session.RelationshipType = RelSubagent
+		}
 		results[i].Session.RelationshipType = PromoteParentlessWorker(
 			results[i].Session.ParentSessionID, results[i].Session.RelationshipType,
 			claudeWorkerMessages(results[i].Session.Entrypoint, results[i].Session.SessionKind, results[i].Messages),
@@ -1318,13 +1362,17 @@ func claudeParseSessionFrom(
 	return msgs, links, endedAt, consumed, nil
 }
 
-// claudeSessionIdentityUpdate reports whether an appended line carries an
-// identity value that could change the stored session. Identity is
-// first-non-empty-wins, so a field whose stored value is already set can
+// claudeSessionIdentityUpdate reports whether an appended line carries a
+// lineage record, a copy marker, or an identity value that could change the
+// stored session. Identity is first-non-empty-wins, so a field whose stored value is already set can
 // never be changed by an append; gating on the stored values keeps routine
 // appends incremental even though real CLI transcripts carry a top-level
 // entrypoint on most message lines.
 func claudeSessionIdentityUpdate(line string, stored claudeStoredIdentity) bool {
+	if gjson.Get(line, "type").Str == "derived-from" ||
+		gjson.Get(line, "forkedFrom.sessionId").Str != "" {
+		return true
+	}
 	if stored.agentLabel == "" &&
 		strings.TrimSpace(gjson.Get(line, "agentSetting").Str) != "" {
 		return true
@@ -1341,6 +1389,22 @@ func isHiddenClaudeMeta(line string) bool {
 	origin := gjson.Get(line, "origin.kind").Str
 	return gjson.Get(line, "isMeta").Bool() &&
 		origin != "channel" && origin != "peer"
+}
+
+// claudeHumanPrompt records explicit human origin without altering promptSource.
+func claudeHumanPrompt(line string) bool {
+	origin := gjson.Get(line, "attachment.origin.kind").Str
+	if origin == "" {
+		origin = gjson.Get(line, "origin.kind").Str
+	}
+	return gjson.Get(line, "promptSource").Str == "typed" || origin == "human" || (origin == "" && gjson.Get(line, "turnOrigin").Str == "human")
+}
+
+func claudeMessageSubtype(line string) string {
+	if claudeHumanPrompt(line) {
+		return "human_prompt"
+	}
+	return ""
 }
 
 func claudeSDKPrompt(line string) bool {
@@ -1680,6 +1744,7 @@ func extractMessagesFrom(
 			ToolCalls:          tcs,
 			ToolResults:        trs,
 			SourceType:         e.entryType,
+			SourceSubtype:      claudeMessageSubtype(e.line),
 			SourceUUID:         e.uuid,
 			SourceParentUUID:   e.parentUuid,
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
@@ -2118,6 +2183,7 @@ func extractQueuedCommand(line string) (claudeAttachment, bool) {
 	return claudeAttachment{
 		prompt:       strings.Clone(prompt),
 		promptSource: strings.Clone(gjson.Get(line, "promptSource").Str),
+		humanOrigin:  claudeHumanPrompt(line),
 		timestamp:    extractTimestamp(line),
 	}, true
 }
@@ -2315,13 +2381,17 @@ func queuedCommandMessage(
 			PromptSource:  q.promptSource,
 		}
 	}
+	subtype := "queued_command"
+	if q.humanOrigin {
+		subtype = "human_prompt"
+	}
 	return ParsedMessage{
 		Role:          RoleUser,
 		Content:       q.prompt,
 		Timestamp:     q.timestamp,
 		ContentLength: len(q.prompt),
 		SourceType:    "user",
-		SourceSubtype: "queued_command",
+		SourceSubtype: subtype,
 		PromptSource:  q.promptSource,
 	}
 }
@@ -3174,6 +3244,7 @@ func extractMessagesContext(
 			ToolCalls:          tcs,
 			ToolResults:        trs,
 			SourceType:         e.entryType,
+			SourceSubtype:      claudeMessageSubtype(e.line),
 			SourceUUID:         e.uuid,
 			SourceParentUUID:   e.parentUuid,
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
@@ -3761,7 +3832,14 @@ func claudeIDEEnvelopeSourceUUID(entryUUID string) string {
 	if entryUUID == "" {
 		return ""
 	}
-	return entryUUID + ":ide-context"
+	return entryUUID + claudeIDEContextSuffix
+}
+
+const claudeIDEContextSuffix = ":ide-context"
+
+// claudeEntryUUID returns the transcript entry uuid a source UUID derives from.
+func claudeEntryUUID(sourceUUID string) string {
+	return strings.TrimSuffix(sourceUUID, claudeIDEContextSuffix)
 }
 
 // splitLeadingClaudeIDEEnvelope detects a well-formed IDE-context

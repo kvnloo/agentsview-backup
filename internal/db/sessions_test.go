@@ -36,6 +36,29 @@ func TestDeleteSession_LargeSessionFTSDelete(t *testing.T) {
 		"neighbor pins count")
 }
 
+func TestIncrementalReplacementExcludesForkReplayFromUserCount(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	require.NoError(t, d.UpsertSession(t.Context(), Session{
+		ID: "fork", Project: "project", Agent: "claude",
+		MessageCount: 2, UserMessageCount: 1,
+	}))
+	require.NoError(t, d.InsertMessages(t.Context(), []Message{
+		{SessionID: "fork", Ordinal: 0, Role: "user", Content: "copied", SourceSubtype: "fork_replay"},
+		{SessionID: "fork", Ordinal: 1, Role: "user", Content: "own prompt"},
+	}))
+	from := 0
+	_, err := d.WriteSessionIncremental(t.Context(), "fork", []Message{{
+		SessionID: "fork", Ordinal: 0, Role: "user", Content: "own prompt",
+	}}, IncrementalSessionUpdate{
+		ReplaceFromOrdinal: &from, MsgCount: 1, UserMsgCount: 1, NextOrdinal: 1,
+	})
+	require.NoError(t, err)
+	fork, err := d.GetSession(t.Context(), "fork")
+	require.NoError(t, err)
+	assert.Equal(t, 1, fork.UserMessageCount)
+}
+
 func BenchmarkDeleteSessionLargeFTS(b *testing.B) {
 	routeDBBenchLogs(b)
 	parentDir := b.TempDir()

@@ -177,6 +177,7 @@ func (b activityReportBackend) ActivityReportMessageCounts(
 	for _, id := range ids {
 		session := b.counted.sessions[id]
 		counts.AddSorted(id, "user", session.users)
+		counts.AddSorted(id, "typed_user", session.typedUsers)
 		counts.AddSorted(id, "assistant", session.assistants)
 		for _, message := range session.other {
 			add(id, message)
@@ -332,6 +333,9 @@ func newActivityMessageCounter(
 		role := "assistant"
 		if m.user {
 			role = "user"
+			if m.typed {
+				role = "typed_user"
+			}
 		}
 		if parsed, err := parseTimestamp(m.timestamp); err == nil {
 			counts.Add(sessionID, role, parsed)
@@ -732,6 +736,7 @@ func (db *DB) activityReportActivityFrom(
 		WHERE session_id IN ` + ph + `
 			AND timestamp IS NOT NULL
 			AND timestamp != ''
+			AND 'fork_replay' NOT IN (source_type, source_subtype)
 		ORDER BY session_id, ordinal`
 
 		rows, err := q.QueryContext(ctx, query, args...)
@@ -799,17 +804,17 @@ func (db *DB) activityReportCandidates(
 // pair through a Go callback. The last column marks messages that message
 // counts include.
 const activityReportMessagesSQL = `SELECT session_id, ordinal, role, timestamp, model,
-	is_system = 0 AND source_subtype <> 'tool_result'
+	is_system = 0 AND source_subtype <> 'tool_result', source_subtype = 'human_prompt'
 FROM messages INDEXED BY idx_messages_velocity
 WHERE session_id IN (SELECT value FROM json_each(?))
-	AND timestamp IS NOT NULL AND timestamp != ''
+	AND timestamp IS NOT NULL AND timestamp != '' AND 'fork_replay' NOT IN (source_type, source_subtype)
 ORDER BY session_id, ordinal`
 
 // activityCountedMessage is a user or assistant message that Activity message
 // counts include, kept with its stored timestamp.
 type activityCountedMessage struct {
-	timestamp string
-	user      bool
+	timestamp   string
+	user, typed bool
 }
 
 const activityReportTerminalCandidatesSQL = `WITH
@@ -1071,13 +1076,13 @@ func (db *DB) readActivityMessagePairs(
 	// so per-row variables would each escape to the heap.
 	var id, timestamp string
 	var m activity.TranscriptMessage
-	var countable bool
+	var countable, typed bool
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if err := rows.Scan(
-			&id, &m.Ordinal, &m.Role, &timestamp, &m.Model, &countable,
+			&id, &m.Ordinal, &m.Role, &timestamp, &m.Model, &countable, &typed,
 		); err != nil {
 			return nil, fmt.Errorf("scanning activity report message: %w", err)
 		}
@@ -1093,7 +1098,7 @@ func (db *DB) readActivityMessagePairs(
 		if counted != nil && countable &&
 			(m.Role == "user" || m.Role == "assistant") &&
 			!m.At.Before(lowerTime) && m.At.Before(upperTime) {
-			counted(id, activityCountedMessage{timestamp, m.Role == "user"})
+			counted(id, activityCountedMessage{timestamp: timestamp, user: m.Role == "user", typed: typed})
 		}
 		us := m.At.UnixMicro()
 		m.Starts = us >= lower && us < upper &&

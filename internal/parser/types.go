@@ -1580,6 +1580,10 @@ const (
 // tool output can recognize them.
 const SourceSubtypeToolResult = "tool_result"
 
+// SourceForkReplay marks a transcript row copied into a fork. Parsers use it
+// as a source type for system rows and as a subtype for other rows.
+const SourceForkReplay = "fork_replay"
+
 // Transcript fidelity values for ParsedSession.TranscriptFidelity. Empty
 // is treated as full (no degradation signalled).
 const (
@@ -1695,6 +1699,9 @@ type ParsedSession struct {
 	// LaunchedRuns lists the stored IDs of the codex exec and claude -p runs
 	// whose starting shell call in this transcript shows the run's own ID.
 	LaunchedRuns []string
+	// LauncherSessionID is a transcript-derived hint for the launching session.
+	LauncherSessionID string
+	LauncherHintKnown bool
 
 	// TerminationStatus describes how the session appears to have
 	// ended. Empty string = unknown (parser did not classify, or

@@ -663,7 +663,8 @@ fixtures retain this field; missing identities remain source-local.
   `attachment.type=queued_command` are written mid-stream, in file order
   between consecutive `assistant` records that share one `message.id`, so a
   queued command can fall inside a streaming run that straddles an incremental
-  sync boundary. Reverified 2026-07-23 against the transcript shape reported
+  sync boundary. Queued attachments with `attachment.origin.kind=human` retain
+  that origin as `human_prompt` for Activity message counts. Reverified 2026-07-23 against the transcript shape reported
   in [#1238](https://github.com/kenn-io/agentsview/issues/1238): Claude Code
   for VS Code writes standalone `user` records wrapped in `ide_opened_file` or
   `ide_selection` tags for editor context rather than operator prompts.
@@ -706,7 +707,15 @@ fixtures retain this field; missing identities remain source-local.
   in a version 1 record before the first chain entry as the parent, unless a
   later `clear` entry started unrelated work, finds its transcript in the
   fork's project directory or another one under the same root, and skips the
-  sibling election. Reverified 2026-08-09 by fork-resuming a transcript
+  sibling election. A fork whose own entries carry `forkedFrom.sessionId`
+  needs none of that: the leading run of marked entries, up to the first
+  unmarked user entry, is copied history, and the last marker in it names the
+  parent when no record does. Copied rows stay readable and searchable, are
+  tagged `fork_replay`, and do not count toward Activity or launch detection;
+  Claude Code 2.1.337 keeps inherited markers when copying a branch (checked
+  2026-12-08). A version 1 `subprocess` entry whose `started` field names the
+  current session identifies its launcher; entries inherited from an earlier
+  session do not. Reverified 2026-08-09 by fork-resuming a transcript
   containing a uuid-less `queued_command` attachment: only uuid-bearing chain
   entries are replayed into the fork; uuid-less records (queued commands,
   queue-operations, ai-title, mode) never appear in the replay region, so

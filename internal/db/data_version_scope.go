@@ -113,6 +113,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	215:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
 	216:                    {parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf, parser.AgentTrae},
 	217:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
+	218:                    {parser.AgentClaude},
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions
@@ -235,7 +236,7 @@ func decodeASCIIUnicodeEscapes(data []byte) []byte {
 var transcriptDependencyMarkers = map[parser.AgentType][][]byte{
 	parser.AgentCodex:  {[]byte(`"forked_from_id"`), []byte(`"parent_thread_id"`)},
 	parser.AgentPi:     {[]byte(`"parentSession"`), []byte(`"branchedFrom"`)},
-	parser.AgentClaude: {[]byte(`"sessionKind"`), []byte(`"derived-from"`), []byte(`persisted-output`), []byte(`persistedOutputPath`)},
+	parser.AgentClaude: {[]byte(`"sessionKind"`), []byte(`"derived-from"`), []byte(`"forkedFrom"`), []byte(`persisted-output`), []byte(`persistedOutputPath`)},
 }
 
 var plainTranscripts = map[parser.AgentType][]string{

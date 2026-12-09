@@ -394,11 +394,18 @@ func usageOnlyMessages(messages []Message, keepBoundaries, keepCodexType bool) [
 }
 
 const usageReplyBoundarySource = "usage_reply_boundary"
+const usageOnlyHumanPromptSubtype = "human_prompt"
+const usageOnlyReplaySourceType = parser.SourceForkReplay
+
+var usageOnlyRetainedSubtypes = [...]string{
+	usageOnlyHumanPromptSubtype,
+	parser.SourceForkReplay,
+}
 
 // usageOnlyMessage retains only content-free reply boundaries and usage facts.
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
 	if keepBoundaries && message.Role == "user" && !message.IsSystem && message.SourceSubtype != "tool_result" {
-		return Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp, SourceType: usageReplyBoundarySource}, true
+		return Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp, SourceType: usageReplyBoundarySource, SourceSubtype: usageOnlySubtype(message.SourceSubtype)}, true
 	}
 	if !usageOnlyMessageRequired(message) {
 		return Message{}, false
@@ -414,13 +421,32 @@ func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Mess
 		message.IsSystem = false
 	}
 	message.ContentLength = 0
-	message.SourceType = ""
-	message.SourceSubtype = ""
+	message.SourceType = usageOnlySourceType(message.SourceType)
+	message.SourceSubtype = usageOnlySubtype(message.SourceSubtype)
 	message.PromptSource = ""
 	message.SourceParentUUID = ""
 	message.IsSidechain = false
 	message.IsCompactBoundary = false
 	return message, true
+}
+
+// usageOnlySubtype keeps the content-free classifications Activity counts by.
+func usageOnlySubtype(subtype string) string {
+	if slices.Contains(usageOnlyRetainedSubtypes[:], subtype) {
+		return subtype
+	}
+	return ""
+}
+
+func usageOnlySourceType(sourceType string) string {
+	if sourceType == usageOnlyReplaySourceType {
+		return sourceType
+	}
+	return ""
+}
+
+func usageOnlySubtypeSQL() string {
+	return "'" + strings.Join(usageOnlyRetainedSubtypes[:], "','") + "'"
 }
 
 func isUsageReplyBoundary(message Message) bool {
@@ -891,7 +917,9 @@ func compactCopiedSessionsForUsageTx(
 			    has_tool_use = CASE WHEN session_id IN (` + codexSessions + `) THEN has_tool_use ELSE EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.message_id = messages.id) END,
 			    content_length = 0, is_system = CASE WHEN session_id IN (` + codexSessions + `) THEN is_system ELSE 0 END,
 			    source_uuid = CASE WHEN role='user' THEN '' ELSE source_uuid END,
-			    source_type = CASE WHEN role='user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `) THEN 'usage_reply_boundary' ELSE '' END, source_subtype = '', prompt_source = '',
+			    source_type = CASE WHEN role='user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `) THEN 'usage_reply_boundary'
+			        WHEN source_type='` + usageOnlyReplaySourceType + `' THEN source_type ELSE '' END,
+			    source_subtype = CASE WHEN source_subtype IN (` + usageOnlySubtypeSQL() + `) THEN source_subtype ELSE '' END, prompt_source = '',
 			    source_parent_uuid = '', is_sidechain = 0,
 			    is_compact_boundary = 0
 			WHERE session_id` + inCopied},

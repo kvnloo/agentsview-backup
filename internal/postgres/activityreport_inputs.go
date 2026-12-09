@@ -70,8 +70,8 @@ type pgActivityPricedRow struct {
 // the ascending Unix microsecond times of its counted user and assistant
 // messages. None of it depends on the report range.
 type pgActivitySession struct {
-	runs              activity.SessionRuns
-	users, assistants []int64
+	runs                          activity.SessionRuns
+	users, typedUsers, assistants []int64
 }
 
 type pgActivityUsageRow struct {
@@ -107,7 +107,7 @@ func pgActivityInputBytes(e pgActivityInputs) int64 {
 	shared := map[unique.Handle[string]]struct{}{}
 	for id, session := range e.sessions {
 		size += int64(len(id)) + 80 + int64(unsafe.Sizeof(session)) + session.runs.Bytes() +
-			8*int64(cap(session.users)+cap(session.assistants))
+			8*int64(cap(session.users)+cap(session.typedUsers)+cap(session.assistants))
 	}
 	size += int64(cap(e.usage)) * int64(unsafe.Sizeof(pgActivityUsageRow{}))
 	for _, r := range e.usage {
@@ -205,8 +205,8 @@ func (s *Store) activityTranscriptSource(ctx context.Context, ids []string, yiel
 	}
 	rows, err := s.pg.QueryContext(ctx, `SELECT session_id, ordinal, role, timestamp, model,
  role IN ('user', 'assistant') AND is_system = false
- AND source_subtype <> 'tool_result'
- FROM messages WHERE session_id = ANY($1) AND timestamp IS NOT NULL
+ AND source_subtype <> 'tool_result', source_subtype = 'human_prompt'
+ FROM messages WHERE session_id = ANY($1) AND timestamp IS NOT NULL AND 'fork_replay' NOT IN (source_type, source_subtype)
  ORDER BY session_id, ordinal`, pgx.QueryExecModeDescribeExec, ids)
 	if err != nil {
 		return fmt.Errorf("querying pg activity report candidates: %w", err)
@@ -225,7 +225,7 @@ func (s *Store) activityTranscriptSource(ctx context.Context, ids []string, yiel
 		}
 		var next string
 		var m activity.TranscriptMessage
-		if err := rows.Scan(&next, &m.Ordinal, &m.Role, &m.At, &m.Model, &m.Counted); err != nil {
+		if err := rows.Scan(&next, &m.Ordinal, &m.Role, &m.At, &m.Model, &m.Counted, &m.Typed); err != nil {
 			return fmt.Errorf("scanning pg activity report message: %w", err)
 		}
 		if id != next {
@@ -285,7 +285,9 @@ func (s *Store) activityReportRuns(
 		}
 		for _, m := range counted {
 			if i, ok := index[m.sessionID]; ok {
-				if m.user {
+				if m.user && m.typed {
+					sessions[i].typedUsers = append(sessions[i].typedUsers, m.timestamp)
+				} else if m.user {
 					sessions[i].users = append(sessions[i].users, m.timestamp)
 				} else {
 					sessions[i].assistants = append(sessions[i].assistants, m.timestamp)
@@ -295,8 +297,9 @@ func (s *Store) activityReportRuns(
 		for i, id := range missing {
 			session := sessions[i]
 			slices.Sort(session.users)
+			slices.Sort(session.typedUsers)
 			slices.Sort(session.assistants)
-			session.users, session.assistants = slices.Clip(session.users), slices.Clip(session.assistants)
+			session.users, session.typedUsers, session.assistants = slices.Clip(session.users), slices.Clip(session.typedUsers), slices.Clip(session.assistants)
 			inputs.sessions[id] = session
 		}
 	}
@@ -445,7 +448,7 @@ func (s *Store) readActivityMessagePairs(
 		for i := range session {
 			us := session[i].At.UnixMicro()
 			if withCounts && session[i].Counted && us >= countLowerMicro && us < upperMicro {
-				counted = append(counted, pgActivityCountedMessage{id, us, session[i].Role == "user"})
+				counted = append(counted, pgActivityCountedMessage{id, us, session[i].Role == "user", session[i].Typed})
 			}
 			session[i].Starts = us >= lowerMicro && us < upperMicro
 		}

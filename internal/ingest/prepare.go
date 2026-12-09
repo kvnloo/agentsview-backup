@@ -192,7 +192,9 @@ func ApplySessionMessageDerivedFieldsContext(
 				return err
 			}
 			if message.Role == "user" && !message.IsSystem &&
-				message.SourceSubtype != parser.SourceSubtypeToolResult {
+				message.SourceSubtype != parser.SourceSubtypeToolResult &&
+				message.SourceType != parser.SourceForkReplay &&
+				message.SourceSubtype != parser.SourceForkReplay {
 				user++
 			}
 		}

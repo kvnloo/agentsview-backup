@@ -369,10 +369,10 @@ func IsAutomatedTranscript(
 }
 
 // FirstUserMessageContent returns the content of the first non-system,
-// non-tool-result user message with non-whitespace text.
+// non-tool-result, non-copied user message with non-whitespace text.
 func FirstUserMessageContent(msgs []Message) (string, bool) {
 	for _, m := range msgs {
-		if m.Role != "user" || m.IsSystem || m.SourceSubtype == parser.SourceSubtypeToolResult {
+		if m.Role != "user" || m.IsSystem || m.SourceSubtype == parser.SourceSubtypeToolResult || m.SourceSubtype == "fork_replay" {
 			continue
 		}
 		if strings.TrimSpace(m.Content) == "" {

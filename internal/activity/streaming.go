@@ -714,6 +714,7 @@ type TranscriptMessage struct {
 	Starts      bool
 	// Counted is storage eligibility, independent of the report window.
 	Counted bool
+	Typed   bool
 }
 
 // AppendTranscriptPairs pairs each window message of one session with

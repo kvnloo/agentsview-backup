@@ -785,9 +785,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (217: populate thinking_text on OpenCode v1 and v2 reasoning parts while
 // keeping inline [Thinking] markers unchanged. Re-parse OpenCode-family
 // sources in place; source and session identities are unchanged.)
+// (218: resolve Claude subprocess and fork lineage; reparse Claude in place.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 217
+	dataVersion                         = 218
 )
 
 const archiveOnlyVersionBase = 1 << 20
@@ -4780,7 +4781,7 @@ var messageSessionRoleIndexColumns = []string{
 
 var messageVelocityIndexColumns = []string{
 	"session_id", "ordinal", "role", "timestamp", "content_length",
-	"model", "is_system", "source_subtype",
+	"model", "is_system", "source_subtype", "source_type",
 }
 
 var usageSessionCoveringIndexColumns = []string{

@@ -1430,3 +1430,36 @@ func TestReportingExportReportedCostByMachine(t *testing.T) {
 		assert.Zero(t, day.Hours[1].Machines[testLocalInstallation].Usage.Totals.Cost.Microdollars)
 	}
 }
+
+func TestActivityReportSkipsForkReplayAndCountsTypedHelperPrompts(t *testing.T) {
+	d := testDB(t)
+	insertSession(t, d, "fork", "proj", func(s *Session) {
+		s.StartedAt = Ptr("2026-07-28T10:00:00Z")
+		s.EndedAt = Ptr("2026-07-28T10:04:00Z")
+		s.UserMessageCount = 2
+	})
+	insertSession(t, d, "helper", "proj", func(s *Session) {
+		s.RelationshipType = "subagent"
+		s.StartedAt = Ptr("2026-07-28T10:01:00Z")
+		s.EndedAt = Ptr("2026-07-28T10:04:00Z")
+		s.UserMessageCount = 2
+	})
+	insertMessages(t, d,
+		Message{SessionID: "fork", Ordinal: 0, Role: "user", Content: "copied", Timestamp: "2026-07-28T10:00:00Z", SourceSubtype: "fork_replay", PromptSource: "typed"},
+		Message{SessionID: "fork", Ordinal: 1, Role: "system", IsSystem: true, Content: "copied hook", Timestamp: "2026-07-28T10:00:06Z", SourceType: "fork_replay", SourceSubtype: "hook_success"},
+		Message{SessionID: "fork", Ordinal: 2, Role: "user", Content: "own", Timestamp: "2026-07-28T10:02:00Z"},
+		Message{SessionID: "helper", Ordinal: 0, Role: "user", Content: "delegated", Timestamp: "2026-07-28T10:01:00Z"},
+		Message{SessionID: "helper", Ordinal: 1, Role: "user", Content: "typed", Timestamp: "2026-07-28T10:03:00Z", SourceSubtype: "human_prompt", PromptSource: "typed"},
+	)
+	report, err := d.GetActivityReport(t.Context(), AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-07-28", "UTC"))
+	require.NoError(t, err)
+	var users int
+	for _, bucket := range report.Buckets {
+		users += bucket.UserMessages
+	}
+	assert.Equal(t, 2, users, "the fork's own prompt and the helper's typed prompt")
+	events, err := d.activityReportActivityFrom(t.Context(), d.getReader(), []string{"fork"})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, 2, events[0].Ordinal)
+}

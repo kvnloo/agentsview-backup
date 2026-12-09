@@ -1501,3 +1501,15 @@ func TestAutomatedBackfillSignalRefreshFailureRollsBackAndRetries(t *testing.T) 
 	assert.Nil(t, after.HealthScore)
 	assert.Nil(t, after.HealthGrade)
 }
+
+func TestLauncherHintKeepsSDKSubagentWhenLauncherMissing(t *testing.T) {
+	d := testDB(t)
+	insertSession(t, d, "explicit", "project-a", func(s *Session) {
+		s.Entrypoint, s.RelationshipType, s.UserMessageCount = "sdk-cli", "subagent", 1
+		s.FirstMessage = Ptr("You are a code reviewer. Review this change.")
+		s.LauncherHintKnown, s.LauncherSessionID = true, "launcher-not-synced"
+	})
+	got, err := d.GetSession(t.Context(), "explicit")
+	require.NoError(t, err)
+	assert.Equal(t, "subagent", got.RelationshipType)
+}

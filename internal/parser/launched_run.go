@@ -212,6 +212,9 @@ func launchedRuns(messages []ParsedMessage) []string {
 	var calls []*ParsedToolCall
 	outputs := map[string]string{}
 	for i := range messages {
+		if messages[i].SourceType == SourceForkReplay || messages[i].SourceSubtype == SourceForkReplay {
+			continue // A fork's copied history shows its parent's launches.
+		}
 		for j := range messages[i].ToolCalls {
 			call := &messages[i].ToolCalls[j]
 			if call.Category == "Bash" && call.ToolUseID != "" && mentionsLauncher(call.InputJSON) {

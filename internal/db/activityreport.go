@@ -806,7 +806,7 @@ const activityReportMessagesSQL = `SELECT session_id, ordinal, role, timestamp, 
 	is_system = 0 AND source_subtype <> 'tool_result', (prompt_source = 'typed' OR source_subtype = 'human_prompt')
 FROM messages INDEXED BY idx_messages_velocity
 WHERE session_id IN (SELECT value FROM json_each(?))
-	AND timestamp IS NOT NULL AND timestamp != '' AND source_subtype <> 'fork_replay'
+	AND timestamp IS NOT NULL AND timestamp != '' AND 'fork_replay' NOT IN (source_type, source_subtype)
 ORDER BY session_id, ordinal`
 
 // activityCountedMessage is a user or assistant message that Activity message

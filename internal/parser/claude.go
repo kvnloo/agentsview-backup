@@ -1386,8 +1386,21 @@ func claudeHumanPrompt(line string) bool {
 	return gjson.Get(line, "promptSource").Str == "typed" || origin == "human" || (origin == "" && gjson.Get(line, "turnOrigin").Str == "human")
 }
 
+func claudeForkCopied(line string) bool {
+	return gjson.Get(line, "forkedFrom.sessionId").Str != ""
+}
+
+// claudeSourceType marks a copied hidden or system row, whose subtype the
+// transcript still needs to render it.
+func claudeSourceType(copied bool, sourceType string) string {
+	if copied {
+		return "fork_replay"
+	}
+	return sourceType
+}
+
 func claudeMessageSubtype(line string) string {
-	if gjson.Get(line, "forkedFrom.sessionId").Str != "" {
+	if claudeForkCopied(line) {
 		return "fork_replay"
 	}
 	if claudeHumanPrompt(line) {
@@ -1622,7 +1635,7 @@ func extractMessagesFrom(
 				Timestamp:         e.timestamp,
 				IsSystem:          true,
 				ContentLength:     len(summary),
-				SourceType:        "system",
+				SourceType:        claudeSourceType(claudeForkCopied(e.line), "system"),
 				SourceSubtype:     "compact_boundary",
 				SourceUUID:        e.uuid,
 				SourceParentUUID:  e.parentUuid,
@@ -1678,7 +1691,7 @@ func extractMessagesFrom(
 					Timestamp:        e.timestamp,
 					IsSystem:         true,
 					ContentLength:    len(text),
-					SourceType:       "system",
+					SourceType:       claudeSourceType(claudeForkCopied(e.line), "system"),
 					SourceSubtype:    subtype,
 					ToolResults:      trs,
 					SourceUUID:       e.uuid,
@@ -2173,7 +2186,7 @@ func extractQueuedCommand(line string) (claudeAttachment, bool) {
 		prompt:       strings.Clone(prompt),
 		promptSource: strings.Clone(gjson.Get(line, "promptSource").Str),
 		humanOrigin:  claudeHumanPrompt(line),
-		forkReplay:   gjson.Get(line, "forkedFrom.sessionId").Str != "",
+		forkReplay:   claudeForkCopied(line),
 		timestamp:    extractTimestamp(line),
 	}, true
 }
@@ -2366,7 +2379,7 @@ func queuedCommandMessage(
 			Timestamp:     q.timestamp,
 			IsSystem:      true,
 			ContentLength: len(q.prompt),
-			SourceType:    "system",
+			SourceType:    claudeSourceType(q.forkReplay, "system"),
 			SourceSubtype: subtype,
 			PromptSource:  q.promptSource,
 		}
@@ -3126,7 +3139,7 @@ func extractMessagesContext(
 				Timestamp:         e.timestamp,
 				IsSystem:          true,
 				ContentLength:     len(summary),
-				SourceType:        "system",
+				SourceType:        claudeSourceType(claudeForkCopied(e.line), "system"),
 				SourceSubtype:     "compact_boundary",
 				SourceUUID:        e.uuid,
 				SourceParentUUID:  e.parentUuid,
@@ -3183,7 +3196,7 @@ func extractMessagesContext(
 					Timestamp:        e.timestamp,
 					IsSystem:         true,
 					ContentLength:    len(text),
-					SourceType:       "system",
+					SourceType:       claudeSourceType(claudeForkCopied(e.line), "system"),
 					SourceSubtype:    subtype,
 					ToolResults:      trs,
 					SourceUUID:       e.uuid,
@@ -3283,7 +3296,7 @@ func claudeBlankUsageMessage(e dagEntry, ordinal int) (ParsedMessage, bool) {
 		Role:               RoleAssistant,
 		Timestamp:          e.timestamp,
 		IsSystem:           true,
-		SourceType:         e.entryType,
+		SourceType:         claudeSourceType(claudeForkCopied(e.line), e.entryType),
 		SourceUUID:         e.uuid,
 		SourceParentUUID:   e.parentUuid,
 		IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
@@ -3871,7 +3884,7 @@ func claudeIDEEnvelopeMessage(
 		Timestamp:        e.timestamp,
 		IsSystem:         true,
 		ContentLength:    len(envelope),
-		SourceType:       "system",
+		SourceType:       claudeSourceType(claudeForkCopied(e.line), "system"),
 		SourceSubtype:    subtype,
 		SourceUUID:       claudeIDEEnvelopeSourceUUID(e.uuid),
 		SourceParentUUID: e.parentUuid,

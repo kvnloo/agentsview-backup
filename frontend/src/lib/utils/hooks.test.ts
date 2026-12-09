@@ -7,7 +7,7 @@ import { ALL_BLOCK_TYPES } from "../stores/ui.svelte.js";
 import { projectSessionScope } from "../search/session-scope.js";
 import { hasVisibleSegments } from "./content-parser.js";
 import { buildDisplayItems } from "./display-items.js";
-import { isHookSuccessMessage, isSystemMessage } from "./messages.js";
+import { isHookSuccessMessage, isSystemMessage, systemBoundarySubtype } from "./messages.js";
 import { filterDisplayItemsByTranscriptMode } from "./transcript-mode.js";
 
 const hookSubtypes = [
@@ -64,6 +64,26 @@ describe.each(hookSubtypes)("%s output", (subtype) => {
           ? "Hook cancelled"
           : "Hook output",
     );
+  });
+
+  it("renders replayed hook output as the same card", () => {
+    const replayed = { ...hook(subtype), source_type: "fork_replay" };
+    expect(systemBoundarySubtype(replayed)).toBe(systemBoundarySubtype(hook(subtype)));
+    expect(isHookSuccessMessage(replayed)).toBe(true);
+  });
+
+  it("filters replayed hook output with Hooks", () => {
+    const replayed = { ...hook(subtype), source_type: "fork_replay" };
+    expect(hasVisibleSegments(replayed, (t) => t === "hook")).toBe(true);
+    expect(hasVisibleSegments(replayed, (t) => t !== "hook")).toBe(false);
+    const withoutHooks = new Set(ALL_BLOCK_TYPES);
+    withoutHooks.delete("hook");
+    const hidden = projectSessionScope({
+      messages: [replayed],
+      visibleBlocks: withoutHooks,
+      hasBlockFilters: true,
+    });
+    expect(hidden.messages).toEqual([]);
   });
 });
 

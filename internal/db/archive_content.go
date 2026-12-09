@@ -401,17 +401,17 @@ const usageReplyBoundarySource = "usage_reply_boundary"
 
 // usageOnlyMessage retains only content-free reply boundaries and usage facts.
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
-	if !keepBoundaries && parser.IsHarnessDelivery(parser.RoleType(message.Role), message.IsSystem, message.SourceSubtype) {
-		// Providers without reply boundaries still keep the content-free
-		// delivery marker the one-shot filter reads.
-		return Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp, SourceSubtype: message.SourceSubtype}, true
-	}
-	if keepBoundaries && message.Role == "user" && !message.IsSystem && message.SourceSubtype != "tool_result" {
-		subtype := ""
-		if message.SourceSubtype == parser.SourceSubtypeHarnessMessage {
-			subtype = message.SourceSubtype
+	// Every provider keeps a content-free delivery marker for the one-shot filter.
+	delivered := parser.IsHarnessDelivery(parser.RoleType(message.Role), message.IsSystem, message.SourceSubtype)
+	if delivered || keepBoundaries && message.Role == "user" && !message.IsSystem && message.SourceSubtype != "tool_result" {
+		boundary := Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp}
+		if keepBoundaries {
+			boundary.SourceType = usageReplyBoundarySource
 		}
-		return Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp, SourceType: usageReplyBoundarySource, SourceSubtype: subtype}, true
+		if delivered {
+			boundary.SourceSubtype = parser.SourceSubtypeHarnessMessage
+		}
+		return boundary, true
 	}
 	if !usageOnlyMessageRequired(message) {
 		return Message{}, false

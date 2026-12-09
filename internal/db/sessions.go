@@ -336,10 +336,7 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 //
 //nolint:recvcheck // Value encoding and pointer decoding intentionally implement distinct interfaces.
 type Session struct {
-	// harnessDelivered says the transcript holds a harness delivery. It is
-	// set during ingestion and never stored.
-	harnessDelivered bool
-	RecordedProject  bool `json:"-"`
+	RecordedProject bool `json:"-"`
 	// WebURL is a client-derived browser link, never persisted.
 	WebURL  string `json:"web_url,omitempty"`
 	ID      string `json:"id"`
@@ -369,6 +366,7 @@ type Session struct {
 	relationshipInferred         *bool
 	storedParserRelationshipType *string
 	spawnLinked                  bool
+	harnessDelivered             bool   // set during ingestion when the transcript holds a harness delivery
 	RelationshipType             string `json:"relationship_type,omitempty"`
 	TotalOutputTokens            int    `json:"total_output_tokens"`
 	PeakContextTokens            int    `json:"peak_context_tokens"`

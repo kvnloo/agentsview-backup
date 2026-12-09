@@ -45,23 +45,21 @@ func (v usageSourceVersion) Equal(other usageSourceVersion) bool {
 }
 
 type usageQuerySession struct {
-	ID               string
-	GroupKey         string
-	SessionName      string
-	Project          string
-	Machine          string
-	Agent            string
-	GitBranch        string
-	CreatedAt        string
-	StartedAt        string
-	EndedAt          string
-	DisplayName      string
-	StartedAtMillis  *int64
-	StartedAtNanos   *int64
-	UserMessageCount int
-	// HarnessDelivered says the transcript holds a harness delivery, which
-	// makes one typed prompt count as a turn for the one-shot filter only.
-	HarnessDelivered  bool
+	ID                string
+	GroupKey          string
+	SessionName       string
+	Project           string
+	Machine           string
+	Agent             string
+	GitBranch         string
+	CreatedAt         string
+	StartedAt         string
+	EndedAt           string
+	DisplayName       string
+	StartedAtMillis   *int64
+	StartedAtNanos    *int64
+	UserMessageCount  int
+	HarnessDelivered  bool // one typed prompt plus a harness delivery; a turn for the one-shot filter only
 	TotalOutputTokens int
 	PeakContextTokens int
 	HasTotalOutput    bool

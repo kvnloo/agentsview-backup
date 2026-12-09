@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/signals"
 	"go.kenn.io/agentsview/internal/stringutil"
 )
@@ -107,7 +108,7 @@ type AnalyticsFilter struct {
 	DayOfWeek        *int   // nil = all, 0=Mon, 6=Sun (ISO)
 	Hour             *int   // nil = all, 0-23
 	MinUserMessages  int    // user_message_count >= N
-	ExcludeOneShot   bool   // exclude sessions with user_message_count <= 1
+	ExcludeOneShot   bool   // exclude sessions with at most one user turn
 	ExcludeAutomated bool   // exclude automated (roborev) sessions
 	// ExcludeInteractive is the mirror of ExcludeAutomated: it keeps only
 	// automated sessions. The two are never set together (that would match
@@ -1443,7 +1444,7 @@ func (db *DB) getAnalyticsActivityFilteredByModelTime(
 }
 
 func activityMessageCounts(role string, thinking, system bool, subtype string, count int) (user, assistant, thought int) {
-	if role == "user" && !system && subtype != "tool_result" {
+	if role == "user" && !system && parser.CountsAsPrompt(subtype) {
 		user = count
 	}
 	if role == "assistant" {
@@ -2520,7 +2521,7 @@ func (db *DB) GetAnalyticsSessionShape(
 func autonomyChunkSQL(placeholders string) string {
 	return `SELECT session_id,
 		SUM(CASE WHEN role='user' AND is_system=0
-			AND source_subtype <> 'tool_result'
+			AND ` + CountsAsPromptSQL("source_subtype") + `
 			THEN 1 ELSE 0 END),
 		SUM(CASE WHEN role='assistant'
 			AND has_tool_use=1 THEN 1 ELSE 0 END)

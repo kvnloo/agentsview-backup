@@ -46,3 +46,18 @@ func TestActivityPairingWithReversedMessageTimes(t *testing.T) {
 		{SessionID: "pair-order", StartOrdinal: 1, EndOrdinal: 2, Start: at(10), End: at(3), ClosingRole: "assistant", ClosingModel: "backwards-model", PriorModel: "future-model"},
 	}, got)
 }
+
+func TestActivityPairingHarnessMessageCount(t *testing.T) {
+	t.Parallel()
+	store, _, _ := newPushedStore(t)
+	_, err := store.DB().ExecContext(t.Context(), `INSERT INTO messages (session_id,ordinal,timestamp,role,source_subtype,push_version) VALUES
+		('harness-count',0,'2026-01-10 12:00:00','user','',1),
+		('harness-count',1,'2026-01-10 12:01:00','user','harness_message',1)`)
+	require.NoError(t, err)
+	rows, err := store.readActivityMessages(t.Context(), []string{"harness-count"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0].messages, 2)
+	require.True(t, rows[0].messages[0].counted)
+	require.False(t, rows[0].messages[1].counted)
+}

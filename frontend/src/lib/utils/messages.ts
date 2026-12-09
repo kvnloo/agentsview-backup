@@ -225,7 +225,7 @@ const SHELL_OUTPUT_START_RE = /^\s*<bash-(?:stdout|stderr)>/;
  */
 export function isPromptMessage(m: Message): boolean {
   if (m.role !== "user" || m.is_compact_boundary || m.is_system) return false;
-  if (m.source_subtype === "tool_result") return false;
+  if (m.source_subtype === "tool_result" || m.source_subtype === "harness_message") return false;
   if (SHELL_OUTPUT_START_RE.test(stripLeadingReminderEnvelopes(m.content))) return false;
   return !isSystemMessage(m);
 }

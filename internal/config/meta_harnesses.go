@@ -42,21 +42,25 @@ var defaultMetaHarnessRoots = []metaHarnessRoot{
 	},
 }
 
+func metaHarnessBase(envVar, home, homeRelBase string) string {
+	if value := os.Getenv(envVar); value != "" && filepath.IsAbs(value) {
+		return value
+	}
+	return filepath.Join(home, filepath.FromSlash(homeRelBase))
+}
+
+// T3Home returns the configured T3 Code data root.
+func T3Home(home string) string {
+	return metaHarnessBase("T3CODE_HOME", home, ".t3")
+}
+
 func resolveMetaHarnessDefaultDirs(agent parser.AgentType, home string) []string {
 	var dirs []string
 	for _, entry := range defaultMetaHarnessRoots {
 		if entry.Agent != agent {
 			continue
 		}
-		base := ""
-		if entry.EnvVar != "" {
-			if envVal := os.Getenv(entry.EnvVar); envVal != "" && filepath.IsAbs(envVal) {
-				base = envVal
-			}
-		}
-		if base == "" {
-			base = filepath.Join(home, filepath.FromSlash(entry.HomeRelBase))
-		}
+		base := metaHarnessBase(entry.EnvVar, home, entry.HomeRelBase)
 		dir := filepath.Join(base, filepath.FromSlash(entry.Subpath))
 		if !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)

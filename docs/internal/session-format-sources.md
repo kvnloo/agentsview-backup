@@ -849,6 +849,26 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Codex (`codex`)
 
+- **Harness deliveries (checked 2026-12-08):** Stop hooks and orchestration
+  tools can deliver user-role text that the person did not type. The parser
+  marks complete stop-hook envelopes, sender notices, delegated-task reports,
+  and pull-request watch notices as harness messages. Their text remains in
+  transcripts and search, but they do not count as typed prompts. Data version
+  215 reparses Claude and Codex format sessions that contain a delivery header
+  in place. A command without a header is reclassified at its next full parse.
+  T3 Code omits sender notes on commands and skills. Sync reads its local
+  `statev2.sqlite` run, message, and provider-thread projections to match the
+  native thread and text to the sender. The run's `userMessageId` identifies
+  the prompt, and the provider thread's `nativeThreadRef.nativeId` identifies
+  the transcript. For Codex, the run's root node links to the provider turn's
+  native ID, which matches the transcript's turn ID. Claude messages with
+  repeated command text or both human and agent origins remain typed prompts.
+  When the database is unavailable, or a Codex command has no unambiguous
+  turn match and its text is repeated or has mixed origins, it remains typed.
+  An appended command makes sync reparse the whole transcript, so earlier
+  copies of the same text are classified again. Sessions with a one-prompt count
+  stay in default lists and search when they hold a harness delivery.
+
 - **Code-mode tool paths (checked 2026-12-08):** Local Codex code-mode rollouts
   record `exec` `custom_tool_call` inputs as JavaScript scripts calling
   `tools.exec_command({...})`, `tools.apply_patch(...)`, and

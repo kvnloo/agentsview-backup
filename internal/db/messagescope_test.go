@@ -37,11 +37,12 @@ func TestScopeStats(t *testing.T) {
 	rows := []ScopedMessage{
 		{Role: "user"},
 		{Role: "user", IsSystem: true},
+		{Role: "user", SourceSubtype: "harness_message"},
 		{Role: "assistant", HasToolUse: true, HasThinking: true, HasOutputTokens: true, OutputTokens: 10},
 		{Role: "assistant", HasOutputTokens: true, OutputTokens: 5},
 	}
 	s := ScopeStats(rows)
-	assert.Equal(t, 4, s.Messages)
+	assert.Equal(t, 5, s.Messages)
 	assert.Equal(t, 1, s.UserMessages) // system user not counted
 	assert.Equal(t, 2, s.AssistantMessages)
 	assert.Equal(t, 1, s.ToolUseMessages)

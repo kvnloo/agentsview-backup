@@ -170,6 +170,7 @@ func TestActivityReportMessageCounts(t *testing.T) {
 		{Role: "assistant", Timestamp: "2026-06-14T10:10:30.500Z"},
 		{Role: "user"},
 		{Role: "user", Timestamp: "2026-06-14T10:01:00Z", SourceSubtype: "tool_result"},
+		{Role: "user", Timestamp: "2026-06-14T10:01:00Z", SourceSubtype: "harness_message"},
 		{Role: "assistant", Timestamp: "2026-06-14T10:02:00Z", IsSystem: true},
 		{Role: "user", Timestamp: "2026-06-14T10:03:00Z", IsSystem: true},
 		{Role: "tool", Timestamp: "2026-06-14T10:04:00Z"},

@@ -45,6 +45,11 @@ func TestFilterMatrixAnalytics(t *testing.T) {
 			if d.name == "clickhouse" {
 				model = "s.id IN (SELECT m.session_id FROM messages m WHERE m.model IN (?,?))"
 			}
+			delivered := "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.source_subtype = 'harness_message')"
+			if d.name == "clickhouse" {
+				delivered = "s.id IN (SELECT m.session_id FROM messages m WHERE m.role = 'user' AND m.source_subtype = 'harness_message')"
+			}
+			multiTurn := "(s.user_message_count > 1 OR (s.user_message_count = 1 AND " + delivered + "))"
 			cases := []struct {
 				name string
 				f    AnalyticsFilter
@@ -64,9 +69,9 @@ func TestFilterMatrixAnalytics(t *testing.T) {
 				{"all-overrides-legacy", AnalyticsFilter{AutomatedScope: "all", ExcludeAutomated: true}, base, []any{}},
 				{"human", AnalyticsFilter{AutomatedScope: "human"}, base + " AND s.is_automated = " + d.falseSQL, []any{}},
 				{"automated", AnalyticsFilter{AutomatedScope: "automated"}, base + " AND s.is_automated = " + d.trueSQL, []any{}},
-				{"human-one-shot", AnalyticsFilter{ExcludeAutomated: true, ExcludeOneShot: true}, base + " AND s.user_message_count > 1 AND s.is_automated = " + d.falseSQL, []any{}},
-				{"automated-one-shot", AnalyticsFilter{AutomatedScope: "automated", ExcludeOneShot: true}, base + " AND (s.user_message_count > 1 OR s.is_automated = " + d.trueSQL + ") AND s.is_automated = " + d.trueSQL, []any{}},
-				{"subagents-one-shot", AnalyticsFilter{IncludeSubagents: true, ExcludeOneShot: true}, "s.message_count > 0 AND s.relationship_type NOT IN ('fork') AND s.deleted_at IS NULL AND ((s.user_message_count > 1 OR s.is_automated = " + d.trueSQL + ") OR s.relationship_type = 'subagent')", []any{}},
+				{"human-one-shot", AnalyticsFilter{ExcludeAutomated: true, ExcludeOneShot: true}, base + " AND " + multiTurn + " AND s.is_automated = " + d.falseSQL, []any{}},
+				{"automated-one-shot", AnalyticsFilter{AutomatedScope: "automated", ExcludeOneShot: true}, base + " AND (" + multiTurn + " OR s.is_automated = " + d.trueSQL + ") AND s.is_automated = " + d.trueSQL, []any{}},
+				{"subagents-one-shot", AnalyticsFilter{IncludeSubagents: true, ExcludeOneShot: true}, "s.message_count > 0 AND s.relationship_type NOT IN ('fork') AND s.deleted_at IS NULL AND ((" + multiTurn + " OR s.is_automated = " + d.trueSQL + ") OR s.relationship_type = 'subagent')", []any{}},
 				{"interactive", AnalyticsFilter{ExcludeInteractive: true}, base + " AND s.is_automated = " + d.trueSQL, []any{}},
 			}
 			for _, c := range cases {
@@ -93,7 +98,7 @@ func TestFilterMatrixAnalytics(t *testing.T) {
 			if d.name == "clickhouse" {
 				modelSQL = "s.id IN (SELECT m.session_id FROM messages m WHERE m.model IN (?,?))"
 			}
-			want := "s.message_count > 0 AND 1=1 AND s.deleted_at IS NULL AND s.started_at >= ? AND s.started_at <= ? AND s.machine IN (?,?) AND s.project = ? AND ((s.project = ? AND s.git_branch = ?) OR (s.project = ? AND s.git_branch = ?)) AND s.agent IN (?,?) AND " + modelSQL + " AND s.user_message_count >= ? AND ((s.user_message_count > 1 OR s.is_automated = " + d.trueSQL + ") OR s.relationship_type = 'subagent') AND " + d.activity + " AND " + term
+			want := "s.message_count > 0 AND 1=1 AND s.deleted_at IS NULL AND s.started_at >= ? AND s.started_at <= ? AND s.machine IN (?,?) AND s.project = ? AND ((s.project = ? AND s.git_branch = ?) OR (s.project = ? AND s.git_branch = ?)) AND s.agent IN (?,?) AND " + modelSQL + " AND s.user_message_count >= ? AND ((" + multiTurn + " OR s.is_automated = " + d.trueSQL + ") OR s.relationship_type = 'subagent') AND " + d.activity + " AND " + term
 			assert.Equal(t, matrixSQL(d, want, 2), BuildAnalyticsWhere(f, b, "s.", "", dates))
 			assert.Equal(t, []any{"from", "to", "laptop", "server", "team,tools", "team,tools", "main", "other", "topic", "codex", "claude", "model-a", "model-b", 2, f.ActiveSince}, b.Args())
 		})

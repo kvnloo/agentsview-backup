@@ -4444,7 +4444,7 @@ func TestActivityExcludesSystemUserMessages(t *testing.T) {
 		s.Agent = "zencoder"
 		s.StartedAt = new(tsMidYear)
 		s.EndedAt = new(tsMidYear)
-		s.MessageCount = 3
+		s.MessageCount = 4
 	})
 
 	msgs := []Message{
@@ -4464,6 +4464,7 @@ func TestActivityExcludesSystemUserMessages(t *testing.T) {
 			Timestamp: tsMidYear,
 		},
 	}
+	msgs = append(msgs, Message{SessionID: "s1", Ordinal: 3, Role: "user", Content: "delivery", Timestamp: tsMidYear, SourceSubtype: "harness_message"})
 	insertMessages(t, d, msgs...)
 
 	resp, err := d.GetAnalyticsActivity(
@@ -4477,8 +4478,8 @@ func TestActivityExcludesSystemUserMessages(t *testing.T) {
 
 	require.Len(t, resp.Series, 1, "len")
 	entry := resp.Series[0]
-	// 3 total messages but only 1 real user message
-	assert.Equal(t, 3, entry.Messages, "Messages")
+	// 4 total messages but only 1 real user message
+	assert.Equal(t, 4, entry.Messages, "Messages")
 	assert.Equal(t, 1, entry.UserMessages, "UserMessages")
 	assert.Equal(t, 1, entry.AssistantMessages, "AssistantMessages")
 }

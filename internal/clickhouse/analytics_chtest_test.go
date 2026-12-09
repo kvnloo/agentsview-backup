@@ -196,6 +196,7 @@ func TestAnalyticsActivityRoleSplitMatchesSQLite(t *testing.T) {
 			{role: "user"},
 			{role: "user", system: true},
 			{role: "user", subtype: "tool_result"},
+			{role: "user", subtype: "harness_message"},
 			{role: "assistant"},
 		}},
 	}

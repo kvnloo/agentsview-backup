@@ -35,8 +35,10 @@ func TestGetSessionActivityCountsVisibleMessages(t *testing.T) {
 	}}
 	toolResult := msg(2, "user", "edited", "2026-01-01T10:00:40Z")
 	toolResult.SourceSubtype = "tool_result"
+	delivery := msg(8, "user", "delivery", "2026-01-01T10:00:45Z")
+	delivery.SourceSubtype = "harness_message"
 	_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{
-		Session: fixtureSession(sessionID, "alpha", "start", "2026-01-01T10:00:00Z", 8),
+		Session: fixtureSession(sessionID, "alpha", "start", "2026-01-01T10:00:00Z", 9),
 		Messages: []db.Message{
 			msg(0, "user", "start", "2026-01-01T10:00:00Z"),
 			withTool,
@@ -46,6 +48,7 @@ func TestGetSessionActivityCountsVisibleMessages(t *testing.T) {
 			msg(5, "assistant", "no clock", ""),
 			msg(6, "user", "next", "2026-01-01T10:02:00Z"),
 			msg(7, "assistant", "done", "2026-01-01T10:02:10Z"),
+			delivery,
 		},
 	}})
 	require.NoError(t, err)
@@ -59,7 +62,7 @@ func TestGetSessionActivityCountsVisibleMessages(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &db.SessionActivityResponse{
 		IntervalSeconds: 60,
-		TotalMessages:   8,
+		TotalMessages:   9,
 		Buckets: []db.SessionActivityBucket{
 			{
 				StartTime: "2026-01-01T10:00:00Z", EndTime: "2026-01-01T10:01:00Z",

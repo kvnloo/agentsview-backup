@@ -29,6 +29,7 @@ func TestGetSessionActivity(t *testing.T) {
 		{SessionID: sid, Ordinal: 5, Role: "assistant", Content: "wb", Timestamp: "2026-03-26T10:29:00Z", ContentLength: 2},
 		// Tool results retain a user role but are not user prompts.
 		{SessionID: sid, Ordinal: 7, Role: "user", SourceSubtype: "tool_result", Content: "[1 tool result(s)]", Timestamp: "2026-03-26T10:00:15Z"},
+		{SessionID: sid, Ordinal: 8, Role: "user", SourceSubtype: "harness_message", Content: "delivery", Timestamp: "2026-03-26T10:00:20Z"},
 		// System message — should be excluded from counts.
 		{SessionID: sid, Ordinal: 6, Role: "user", Content: "This session is being continued from a previous conversation.", Timestamp: "2026-03-26T10:29:30Z", ContentLength: 60, IsSystem: true},
 	}
@@ -41,7 +42,7 @@ func TestGetSessionActivity(t *testing.T) {
 	assert.Equal(t, int64(60), resp.IntervalSeconds, "interval")
 
 	// System and tool-result rows still count toward total messages.
-	assert.Equal(t, 8, resp.TotalMessages, "total")
+	assert.Equal(t, 9, resp.TotalMessages, "total")
 
 	// Should have 30 buckets (min 0 to min 29).
 	assert.GreaterOrEqual(t, len(resp.Buckets), 28, "bucket count")

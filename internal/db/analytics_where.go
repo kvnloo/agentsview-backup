@@ -34,7 +34,7 @@ func BuildAnalyticsWhere(f AnalyticsFilter, b *QueryBuilder, prefix, sessionID s
 	}
 	scope := NormalizeAutomatedScope(f.AutomatedScope, f.ExcludeAutomated)
 	if f.ExcludeOneShot {
-		pred := q("user_message_count") + " > 1"
+		pred := b.dialect.multiTurnSQL(q, sessionID)
 		if scope != "human" {
 			pred = "(" + pred + " OR " + q("is_automated") + " = " + b.dialect.trueLiteral + ")"
 		}

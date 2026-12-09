@@ -113,6 +113,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	215:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
 	216:                    {parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf, parser.AgentTrae},
 	217:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
+	218:                    {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions
@@ -122,6 +123,14 @@ var dataVersionScopes = map[int][]parser.AgentType{
 var dataVersionSessionScopes = map[int]string{
 	209: transcriptContains("token_usage_record"),
 	212: "(id LIKE 'antigravity-cli:implicit-%' OR id LIKE '%~antigravity-cli:implicit-%') AND message_count = 0",
+	// Harness deliveries carry a header; T3 commands without one are found when their session next parses in full.
+	216: "(" + strings.Join([]string{
+		transcriptContains("<hook_prompt hook_run_id="),
+		transcriptContains("[T3 Code: "),
+		transcriptContains("node:delegated-task:"),
+		transcriptContains("T3 Code is watching for you"),
+		transcriptContains("T3 Code stopped watching"),
+	}, " OR ") + ")",
 }
 
 // dataVersionUsageOnlyScopes limits projection upgrades to usage-only archives.

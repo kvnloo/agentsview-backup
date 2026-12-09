@@ -158,6 +158,7 @@ func TestScopedDataVersionProviders(t *testing.T) {
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentAntigravityCLI}, ScopedDataVersionProviders(213, 214))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate}, ScopedDataVersionProviders(214, 215))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate}, ScopedDataVersionProviders(216, 217))
+	assert.ElementsMatch(t, []parser.AgentType{parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter}, ScopedDataVersionProviders(217, 218))
 	t.Cleanup(InstallDataVersionScopesForTest(map[int][]parser.AgentType{
 		131: {parser.AgentHermes},
 		132: {parser.AgentAugureDesktop},
@@ -212,7 +213,7 @@ func TestUsageKeyCompatibilityVersion(t *testing.T) {
 	const legacyVersion = 204
 	path := filepath.Join(t.TempDir(), "archive.db")
 	d := testDBAtPath(t, path, "usage key compatibility")
-	insertSession(t, d, "complete", "project")
+	insertSession(t, d, "complete", "project", func(s *Session) { s.Agent = "gemini" })
 	require.NoError(t, d.SetSessionDataVersion(t.Context(), "complete", legacyVersion))
 	require.NoError(t, d.Update(t.Context(), func(tx *sql.Tx) error {
 		return writeUserVersion(t.Context(), tx, legacyVersion)
@@ -664,5 +665,37 @@ func TestRepositoryTouchReadOnlyUpgradeScope(t *testing.T) {
 			assert.Equal(t, 212, d.GetSessionDataVersion(ctx, string(parser.AgentAntigravityCLI)))
 			assert.Equal(t, 213, d.GetSessionDataVersion(ctx, string(parser.AgentCursor)))
 		})
+	}
+}
+
+func TestHarnessDeliveryUpgradeScope(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	rows := []struct {
+		id, text    string
+		wantVersion int
+	}{
+		{"claude:stop-hook", `{"message":{"content":"<hook_prompt hook_run_id=\"stop:1\">go</hook_prompt>"}}`, 214},
+		{"claude:t3-sender", `{"message":{"content":"[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]"}}`, 214},
+		{"claude:typed", `{"message":{"content":"fix the bug"}}`, 215},
+	}
+	for _, row := range rows {
+		path := filepath.Join(dir, row.id+".jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(row.text+"\n"), 0o600))
+		insertSession(t, d, row.id, "example", func(s *Session) {
+			s.Agent = string(parser.AgentClaude)
+			s.FilePath = &path
+		})
+		require.NoError(t, d.SetSessionDataVersion(ctx, row.id, 214))
+	}
+	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+		if err := writeUserVersion(ctx, tx, 214); err != nil {
+			return err
+		}
+		return advanceDataVersionForArchive(ctx, tx, 215, false)
+	}))
+	for _, row := range rows {
+		assert.Equal(t, row.wantVersion, d.GetSessionDataVersion(ctx, row.id), row.id)
 	}
 }

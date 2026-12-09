@@ -100,11 +100,8 @@ func TestHTTPSyncUpgradeReparsesUsageOnlyClaudeOnly(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, stats.Failed)
 			assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-			if policy == config.ArchiveContentUsage {
-				assert.Equal(t, 1, stats.SessionsSynced, "usage-only mirror must reparse unchanged Claude sessions on v213")
-			} else {
-				assert.Zero(t, stats.SessionsSynced, "full mirror must skip unchanged Claude sessions on v213")
-			}
+			// Version 215 reclassifies Claude harness deliveries, so both policies reparse.
+			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v215")
 		})
 	}
 }

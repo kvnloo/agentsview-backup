@@ -328,9 +328,9 @@ func rootSessionWhere(excludeOneShot, excludeAutomated bool) string {
 		AND deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
-			filter += " AND (user_message_count > 1 OR is_automated = true)"
+			filter += " AND (" + db.MultiTurnSQL(db.ClickHouseQueryDialect(), "") + " OR is_automated = true)"
 		} else {
-			filter += " AND user_message_count > 1"
+			filter += " AND " + db.MultiTurnSQL(db.ClickHouseQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {

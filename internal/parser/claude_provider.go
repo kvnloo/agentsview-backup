@@ -1063,7 +1063,7 @@ func errorsIsClaudeDAG(err error) bool {
 func claudeProviderUserMessageCount(msgs []ParsedMessage) int {
 	count := 0
 	for _, msg := range msgs {
-		if msg.Role == RoleUser && !msg.IsSystem && len(msg.ToolResults) == 0 {
+		if msg.Role == RoleUser && !msg.IsSystem && len(msg.ToolResults) == 0 && CountsAsPrompt(msg.SourceSubtype) {
 			count++
 		}
 	}

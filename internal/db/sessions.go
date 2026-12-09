@@ -618,7 +618,7 @@ type SessionFilter struct {
 	MinMessages        int    // message_count >= N (0 = no filter)
 	MaxMessages        int    // message_count <= N (0 = no filter)
 	MinUserMessages    int    // user_message_count >= N (0 = no filter)
-	ExcludeOneShot     bool   // exclude sessions with user_message_count <= 1
+	ExcludeOneShot     bool   // exclude sessions with at most one typed prompt and no delivery
 	OneShotFilterSet   bool   // preserve an explicit one-shot exclusion with annotation filters
 	AutomatedFilterSet bool   // preserve an explicit automated exclusion with annotation filters
 	// ExcludeActiveSince keeps sessions whose last activity is at or before
@@ -3803,7 +3803,7 @@ func messageRangeTotalsTx(ctx context.Context,
 	err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*),
 			COALESCE(SUM(role = 'user' AND is_system = 0
-				AND source_subtype <> 'tool_result'), 0),
+				AND `+CountsAsPromptSQL("source_subtype")+`), 0),
 			COALESCE(SUM(CASE WHEN has_output_tokens != 0
 				THEN output_tokens ELSE 0 END), 0),
 			COALESCE(MAX(has_output_tokens != 0), 0),
@@ -6403,9 +6403,9 @@ func (db *DB) GetProjects(
 		  AND deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = 1)"
+			q += " AND (" + MultiTurnSQL(SQLiteQueryDialect(), "") + " OR is_automated = 1)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + MultiTurnSQL(SQLiteQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -6472,9 +6472,9 @@ func (db *DB) GetAgents(
 		  AND relationship_type NOT IN ('subagent', 'fork')`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = 1)"
+			q += " AND (" + MultiTurnSQL(SQLiteQueryDialect(), "") + " OR is_automated = 1)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + MultiTurnSQL(SQLiteQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -6512,9 +6512,9 @@ func (db *DB) GetMachines(
 	q := "SELECT DISTINCT machine FROM sessions WHERE deleted_at IS NULL"
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = 1)"
+			q += " AND (" + MultiTurnSQL(SQLiteQueryDialect(), "") + " OR is_automated = 1)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + MultiTurnSQL(SQLiteQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {
@@ -6561,9 +6561,9 @@ func (db *DB) GetBranches(
 		  AND deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
-			q += " AND (user_message_count > 1 OR is_automated = 1)"
+			q += " AND (" + MultiTurnSQL(SQLiteQueryDialect(), "") + " OR is_automated = 1)"
 		} else {
-			q += " AND user_message_count > 1"
+			q += " AND " + MultiTurnSQL(SQLiteQueryDialect(), "")
 		}
 	}
 	if excludeAutomated {

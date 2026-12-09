@@ -59,6 +59,8 @@ func TestDashboardFactsMatchMessageScans(t *testing.T) {
 		msg("facts-rich", 7, "assistant", "done", "",
 			db.ToolCall{ToolName: "Skill", Category: "Skill", SkillName: "review", ToolUseID: "s2", InputJSON: `{}`}),
 	}
+	rich = append(rich, msg("facts-rich", 8, "user", "delivery", "2026-03-02T15:03:00Z"))
+	rich[8].SourceSubtype = parser.SourceSubtypeHarnessMessage
 	rich[1].SourceSubtype = hook
 	rich[1].IsSystem = true
 	rich[2].HasThinking = true
@@ -158,7 +160,7 @@ func TestDashboardFactsMatchMessageScans(t *testing.T) {
 		}
 	}
 	require.NotNil(t, day)
-	assert.Equal(t, 12, day.Messages)
+	assert.Equal(t, 13, day.Messages)
 	assert.Equal(t, 4, day.UserMessages)
 	assert.Equal(t, 1, day.ThinkingMessages)
 	assert.Equal(t, 7, day.ToolCalls)

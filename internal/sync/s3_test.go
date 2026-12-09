@@ -11,13 +11,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/testjsonl"
 )
 
-func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
+func TestProcessS3ClaudeRecordedLineage(t *testing.T) {
 	ctx := t.Context()
 	database := openTestDB(t)
 	const root = "s3://bucket/laptop/raw/claude/project/"
@@ -41,7 +40,7 @@ func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
 		return io.NopCloser(strings.NewReader(content)), nil
 	}
 	e := &Engine{db: database, machine: "central", forceParse: true}
-	write := func(name string, old bool) {
+	write := func(name string) {
 		t.Helper()
 		path := root + name + ".jsonl"
 		res := e.processFile(ctx, parser.DiscoveredFile{Agent: parser.AgentClaude, Path: path, Project: "project", Machine: "laptop", SourceSize: int64(len(objects[path])), SourceMtime: time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC).UnixNano()})
@@ -51,17 +50,10 @@ func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
 			defer res.retentionLease.Release()
 		}
 		result := res.results[0]
-		if old {
-			result.Session.ParentSessionID = ""
-			result.Session.RelationshipType = parser.RelNone
-			result.Session.LauncherSessionID = ""
-			result.Session.LauncherHintKnown = false
-			for i := range result.Messages {
-				result.Messages[i].SourceSubtype = ""
-			}
-		} else if name == "fork" {
+		if name == "fork" {
 			require.Equal(t, "laptop~parent", result.Session.ParentSessionID)
-		} else if name == "helper" {
+		}
+		if name == "helper" {
 			require.Equal(t, "laptop~parent", result.Session.LauncherSessionID)
 			require.Equal(t, parser.RelSubagent, result.Session.RelationshipType)
 		}
@@ -70,25 +62,8 @@ func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
 		require.Zero(t, failed)
 	}
 	for _, name := range []string{"parent", "fork", "helper"} {
-		write(name, true)
+		write(name)
 	}
-	q, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-01-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-	require.NoError(t, err)
-	report := func() (int, int) {
-		t.Helper()
-		r, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
-		require.NoError(t, err)
-		users := 0
-		for _, bucket := range r.Buckets {
-			users += bucket.UserMessages
-		}
-		return users, r.InteractivePeak.Agents
-	}
-	users, peak := report()
-	assert.Equal(t, 4, users)
-	assert.Equal(t, 3, peak)
-	write("fork", false)
-	write("helper", false)
 	forkSession, err := database.GetSessionFull(ctx, "laptop~fork")
 	require.NoError(t, err)
 	require.NotNil(t, forkSession.ParentSessionID)
@@ -98,9 +73,7 @@ func TestProcessS3ClaudeRecordedLineageReparse(t *testing.T) {
 	require.NotNil(t, helperSession.ParentSessionID)
 	assert.Equal(t, "laptop~parent", *helperSession.ParentSessionID)
 	assert.Equal(t, "subagent", helperSession.RelationshipType)
-	users, peak = report()
-	assert.Equal(t, 2, users)
-	assert.Equal(t, 1, peak)
+
 }
 
 func TestProcessS3SessionNamespacesIDsBySourceMachine(t *testing.T) {

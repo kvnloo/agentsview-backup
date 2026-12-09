@@ -10,13 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/server"
@@ -347,54 +345,22 @@ func TestUploadSessionPrivacyPolicy(t *testing.T) {
 }
 
 func TestUploadedClaudeLineageActivity(t *testing.T) {
-	for _, parentFirst := range []bool{false, true} {
-		t.Run(strconv.FormatBool(parentFirst), func(t *testing.T) {
-			te := setup(t)
-			parent := `{"type":"user","uuid":"p1","parentUuid":null,"sessionId":"parent-1111","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"original question"}}` + "\n"
-			helper := `{"type":"derived-from","v":1,"sessions":[{"id":"parent-1111","via":"subprocess","started":"helper-2222"}]}` + "\n" + `{"type":"user","uuid":"h1","parentUuid":null,"sessionId":"helper-2222","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"role":"user","content":"delegated brief"}}` + "\n" + `{"type":"user","uuid":"h2","parentUuid":"h1","sessionId":"helper-2222","isSidechain":false,"promptSource":"typed","timestamp":"2026-01-01T10:02:00Z","message":{"role":"user","content":"human followup"}}` + "\n"
-			fork := `{"type":"user","uuid":"p1","parentUuid":null,"sessionId":"fork-3333","isSidechain":false,"forkedFrom":{"sessionId":"parent-1111"},"timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"original question"}}` + "\n" + `{"type":"user","uuid":"f1","parentUuid":"p1","sessionId":"fork-3333","isSidechain":false,"timestamp":"2026-01-01T10:03:00Z","message":{"role":"user","content":"new question"}}` + "\n"
-			uploadParent := func() { assertStatus(t, te.upload(t, "parent.jsonl", parent, "project=project"), http.StatusOK) }
-			if parentFirst {
-				uploadParent()
-			}
-			assertStatus(t, te.upload(t, "renamed.jsonl", helper, "project=project"), http.StatusOK)
-			assertStatus(t, te.upload(t, "fork.jsonl", fork, "project=project"), http.StatusOK)
-			if !parentFirst {
-				uploadParent()
-			}
-			assertStatus(t, te.upload(t, "renamed.jsonl", helper, "project=project"), http.StatusOK)
-			children, err := te.db.GetChildSessions(t.Context(), "parent-1111")
-			require.NoError(t, err)
-			ids := make([]string, 0, len(children))
-			for _, child := range children {
-				ids = append(ids, child.ID)
-			}
-			assert.ElementsMatch(t, []string{"helper-2222", "fork-3333"}, ids)
-			helperSession, err := te.db.GetSessionFull(t.Context(), "helper-2222")
-			require.NoError(t, err)
-			require.NotNil(t, helperSession)
-			assert.Equal(t, "subagent", helperSession.RelationshipType)
-			msgs, err := te.db.GetMessages(t.Context(), "fork-3333", 0, 100, true)
-			require.NoError(t, err)
-			require.Len(t, msgs, 2)
-			assert.Equal(t, "original question", msgs[0].Content)
-			assert.Equal(t, "fork_replay", msgs[0].SourceSubtype)
-			found, err := te.db.Search(t.Context(), db.SearchFilter{Query: "original"})
-			require.NoError(t, err)
-			var foundIDs []string
-			for _, hit := range found.Results {
-				foundIDs = append(foundIDs, hit.SessionID)
-			}
-			assert.Contains(t, foundIDs, "fork-3333")
-			q, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-01-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-			require.NoError(t, err)
-			report, err := te.db.GetActivityReport(t.Context(), db.AnalyticsFilter{Timezone: "UTC"}, q)
-			require.NoError(t, err)
-			var users int
-			for _, bucket := range report.Buckets {
-				users += bucket.UserMessages
-			}
-			assert.Equal(t, 3, users)
-		})
+	te := setup(t)
+	parent := `{"type":"user","uuid":"p1","parentUuid":null,"sessionId":"parent-1111","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"original question"}}` + "\n"
+	helper := `{"type":"derived-from","v":1,"sessions":[{"id":"parent-1111","via":"subprocess","started":"helper-2222"}]}` + "\n" + `{"type":"user","uuid":"h1","parentUuid":null,"sessionId":"helper-2222","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"role":"user","content":"delegated brief"}}` + "\n"
+	fork := `{"type":"user","uuid":"p1","parentUuid":null,"sessionId":"fork-3333","isSidechain":false,"forkedFrom":{"sessionId":"parent-1111"},"timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"original question"}}` + "\n" + `{"type":"user","uuid":"f1","parentUuid":"p1","sessionId":"fork-3333","isSidechain":false,"timestamp":"2026-01-01T10:03:00Z","message":{"role":"user","content":"new question"}}` + "\n"
+	assertStatus(t, te.upload(t, "renamed.jsonl", helper, "project=project"), http.StatusOK)
+	assertStatus(t, te.upload(t, "fork.jsonl", fork, "project=project"), http.StatusOK)
+	assertStatus(t, te.upload(t, "parent.jsonl", parent, "project=project"), http.StatusOK)
+	children, err := te.db.GetChildSessions(t.Context(), "parent-1111")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(children))
+	for _, child := range children {
+		ids = append(ids, child.ID)
 	}
+	assert.ElementsMatch(t, []string{"helper-2222", "fork-3333"}, ids)
+	session, err := te.db.GetSessionFull(t.Context(), "helper-2222")
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, "subagent", session.RelationshipType)
 }

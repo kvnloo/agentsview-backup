@@ -66,14 +66,11 @@ describe.each(hookSubtypes)("%s output", (subtype) => {
     );
   });
 
-  it("renders replayed hook output as the same card", () => {
+  it("renders and filters replayed hook output", () => {
     const replayed = { ...hook(subtype), source_type: "fork_replay" };
     expect(systemBoundarySubtype(replayed)).toBe(systemBoundarySubtype(hook(subtype)));
     expect(isHookSuccessMessage(replayed)).toBe(true);
-  });
 
-  it("filters replayed hook output with Hooks", () => {
-    const replayed = { ...hook(subtype), source_type: "fork_replay" };
     expect(hasVisibleSegments(replayed, (t) => t === "hook")).toBe(true);
     expect(hasVisibleSegments(replayed, (t) => t !== "hook")).toBe(false);
     const withoutHooks = new Set(ALL_BLOCK_TYPES);

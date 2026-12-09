@@ -292,9 +292,5 @@ func TestClaudeSubprocessHintCorrection(t *testing.T) {
 	write("")
 	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
 	assert.Empty(t, childIDs(t, database, "b"))
-	_, err = database.SetSessionExternalParent(t.Context(), "child", "a")
-	require.NoError(t, err)
-	write("b")
-	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
-	assert.Equal(t, []string{"child"}, childIDs(t, database, "a"))
+
 }

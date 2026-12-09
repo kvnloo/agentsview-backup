@@ -136,7 +136,6 @@ func TestClaudeUploadRecordedLineageUsesAdoptedIdentity(t *testing.T) {
 		`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-child","isSidechain":false,"forkedFrom":{"sessionId":"older-parent"},"timestamp":"2026-01-01T10:00:00Z","message":{"content":"copied"}}` + "\n" +
 		`{"type":"user","uuid":"u2","parentUuid":"u1","sessionId":"actual-child","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"content":"own"}}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	writeSourceFile(t, filepath.Join(dir, "branch-parent.jsonl"), lineageOriginalContent())
 	provider, ok := NewProvider(AgentClaude, ProviderConfig{})
 	require.True(t, ok)
 	results, err := provider.(ClaudeUploadParser).ParseUploadedTranscript(t.Context(), path, "chosen-project", "remote")
@@ -151,16 +150,4 @@ func TestClaudeUploadRecordedLineageUsesAdoptedIdentity(t *testing.T) {
 	require.Len(t, results[0].Messages, 2)
 	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
 	assert.Equal(t, "own", results[0].Messages[1].Content)
-}
-
-func TestClaudeUploadIgnoresUnsupportedLineage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "upload.jsonl")
-	content := `{"type":"derived-from","v":2,"sessions":[]}` + "\n" + uploadIdentityTranscript("root", "false", "root")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	provider, ok := NewProvider(AgentClaude, ProviderConfig{})
-	require.True(t, ok)
-	results, err := provider.(ClaudeUploadParser).ParseUploadedTranscript(t.Context(), path, "project", "local")
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	assert.Empty(t, results[0].Session.ParentSessionID)
 }

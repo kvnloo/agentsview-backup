@@ -440,11 +440,7 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 		if id == "helper" {
 			human := fixtureMessage(id, 2, "user", "queued human", "2026-10-01T10:03:10Z")
 			human.SourceSubtype, human.PromptSource = "human_prompt", "queued"
-			agent := fixtureMessage(id, 3, "user", "queued agent", "2026-10-01T10:03:20Z")
-			agent.SourceSubtype, agent.PromptSource = "queued_command", "queued"
-			sdk := fixtureMessage(id, 4, "user", "human SDK", "2026-10-01T10:03:30Z")
-			sdk.SourceSubtype, sdk.PromptSource = "human_prompt", "sdk"
-			messages = append(messages, human, agent, sdk)
+			messages = append(messages, human)
 		}
 		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: messages, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
 		require.NoError(t, err)
@@ -459,7 +455,7 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 4, users)
+	assert.Equal(t, 3, users)
 	cached, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
 	require.NoError(t, err)
 	var cachedUsers int

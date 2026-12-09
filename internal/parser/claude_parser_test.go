@@ -3358,42 +3358,20 @@ func TestParseClaudeSession_CountsOversizedAndInvalidLines(t *testing.T) {
 	assert.Equal(t, "reply", msgs[1].Content)
 }
 
-func TestClaudeQueuedHumanOriginFullAndIncremental(t *testing.T) {
-	for _, tc := range []struct{ name, origin, turnOrigin, subtype string }{
-		{"human", `"origin":{"kind":"human"}`, "", "human_prompt"},
-		{"sdk", `"origin":{"kind":"sdk"}`, "", "queued_command"},
-		{"peer", `"origin":{"kind":"peer"}`, `"turnOrigin":"human",`, "queued_command"},
-		{"human turn", "", `"turnOrigin":"human",`, "human_prompt"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			origin := tc.origin
-			if origin != "" {
-				origin += ","
-			}
-			content := `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z",` + tc.turnOrigin + `"promptSource":"queued","attachment":{"type":"queued_command",` + origin + `"prompt":"follow up"}}` + "\n"
-			_, full := runClaudeParserTest(t, "queued.jsonl", content)
-			require.Len(t, full, 1)
-			assert.Equal(t, tc.subtype, full[0].SourceSubtype)
-			assert.Equal(t, "queued", full[0].PromptSource)
-			path := createTestFile(t, "incremental.jsonl", content)
-			incremental, _, _, err := callParseClaudeSessionFrom(path, 0, 0, "")
-			require.NoError(t, err)
-			require.Len(t, incremental, 1)
-			assert.Equal(t, tc.subtype, incremental[0].SourceSubtype)
-			assert.Equal(t, "queued", incremental[0].PromptSource)
-		})
-	}
-}
-
 func TestClaudeHumanAndReplayFullAndIncremental(t *testing.T) {
-	for _, tc := range []struct{ name, fields, subtype string }{
-		{"human SDK", `"promptSource":"sdk","origin":{"kind":"human"},`, "human_prompt"},
-		{"typed", `"promptSource":"typed",`, "human_prompt"},
-		{"delegated SDK", `"promptSource":"sdk","origin":{"kind":"sdk"},`, ""},
-		{"copied human", `"promptSource":"typed","origin":{"kind":"human"},"forkedFrom":{"sessionId":"parent"},`, "fork_replay"},
+	for _, tc := range []struct{ name, content, subtype, source string }{
+		{"human SDK", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"sdk","origin":{"kind":"human"},"message":{"content":"prompt"}}`, "human_prompt", "sdk"},
+		{"typed", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"typed","message":{"content":"prompt"}}`, "human_prompt", "typed"},
+		{"delegated SDK", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"sdk","origin":{"kind":"sdk"},"message":{"content":"prompt"}}`, "", "sdk"},
+		{"copied human", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"typed","origin":{"kind":"human"},"forkedFrom":{"sessionId":"parent"},"message":{"content":"prompt"}}`, "fork_replay", "typed"},
+		{"queued human", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"prompt"}}`, "human_prompt", "queued"},
+		{"queued SDK", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"sdk"},"prompt":"prompt"}}`, "queued_command", "queued"},
+		{"queued peer", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","turnOrigin":"human","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"peer"},"prompt":"prompt"}}`, "queued_command", "queued"},
+		{"queued human turn", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","turnOrigin":"human","promptSource":"queued","attachment":{"type":"queued_command","prompt":"prompt"}}`, "human_prompt", "queued"},
+		{"copied queued human", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","promptSource":"typed","forkedFrom":{"sessionId":"parent"},"attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"prompt"}}`, "fork_replay", "typed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			content := `{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"session",` + tc.fields + `"message":{"role":"user","content":"prompt"}}` + "\n"
+			content := tc.content + "\n"
 			_, full := runClaudeParserTest(t, "session.jsonl", content)
 			path := createTestFile(t, "incremental.jsonl", content)
 			incremental, _, _, err := callParseClaudeSessionFrom(path, 0, 0, "")
@@ -3402,16 +3380,8 @@ func TestClaudeHumanAndReplayFullAndIncremental(t *testing.T) {
 			require.Len(t, incremental, 1)
 			assert.Equal(t, tc.subtype, full[0].SourceSubtype)
 			assert.Equal(t, tc.subtype, incremental[0].SourceSubtype)
-			assert.Equal(t, full[0].PromptSource, incremental[0].PromptSource)
+			assert.Equal(t, tc.source, full[0].PromptSource)
+			assert.Equal(t, tc.source, incremental[0].PromptSource)
 		})
 	}
-}
-
-func TestClaudeQueuedCopiedHumanPrompt(t *testing.T) {
-	line := `{"type":"attachment","promptSource":"typed","forkedFrom":{"sessionId":"parent"},"attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"copied"}}`
-	attachment, ok := extractQueuedCommand(line)
-	require.True(t, ok)
-	message := queuedCommandMessage(attachment)
-	assert.Equal(t, "fork_replay", message.SourceSubtype)
-	assert.Equal(t, "typed", message.PromptSource)
 }

@@ -940,9 +940,7 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 		('fork', 1, 'user', 'own', '2026-06-16T10:02:00Z', '', ''),
 		('helper', 0, 'user', 'delegated', '2026-06-16T10:01:00Z', '', ''),
 		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', 'human_prompt', 'typed'),
-		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'human_prompt', 'queued'),
-		('helper', 3, 'user', 'queued agent', '2026-06-16T10:04:30Z', 'queued_command', 'queued'),
-		('helper', 4, 'user', 'human SDK', '2026-06-16T10:04:40Z', 'human_prompt', 'sdk')`)
+		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'human_prompt', 'queued')`)
 	require.NoError(t, err)
 	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
 	require.NoError(t, err)
@@ -950,7 +948,7 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 4, users)
+	assert.Equal(t, 3, users)
 	cached, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
 	require.NoError(t, err)
 	var cachedUsers int

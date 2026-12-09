@@ -1401,6 +1401,7 @@ func TestClaudeMarkedForkRunEndsAtOwnEntry(t *testing.T) {
 		})
 	}
 }
+
 func TestClaudeAppendedForkLineageForcesFullParse(t *testing.T) {
 	t.Parallel()
 	initial := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "first") + "\n"

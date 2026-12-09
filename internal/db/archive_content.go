@@ -393,9 +393,11 @@ func usageOnlyMessages(messages []Message, keepBoundaries, keepCodexType bool) [
 	return stored
 }
 
-const usageReplyBoundarySource = "usage_reply_boundary"
-const usageOnlyHumanPromptSubtype = "human_prompt"
-const usageOnlyReplaySourceType = parser.SourceForkReplay
+const (
+	usageReplyBoundarySource    = "usage_reply_boundary"
+	usageOnlyHumanPromptSubtype = "human_prompt"
+	usageOnlyReplaySourceType   = parser.SourceForkReplay
+)
 
 var usageOnlyRetainedSubtypes = [...]string{
 	usageOnlyHumanPromptSubtype,

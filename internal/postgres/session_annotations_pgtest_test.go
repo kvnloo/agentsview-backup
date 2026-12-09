@@ -3,6 +3,8 @@
 package postgres
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,10 +142,21 @@ func TestSessionExclusionCounts(t *testing.T) {
 		rows, err := store.DB().QueryContext(t.Context(), "EXPLAIN "+query, args...)
 		require.NoError(t, err)
 		defer rows.Close()
+		var plan []string
 		for rows.Next() {
 			var line string
 			require.NoError(t, rows.Scan(&line))
-			require.NotContains(t, line, "SubPlan")
+			plan = append(plan, line)
+		}
+		// A hashed subplan builds once, like the delivery lookup. Any other
+		// subplan runs once per session row.
+		text := strings.Join(plan, "\n")
+		hashed := map[string]bool{}
+		for _, match := range regexp.MustCompile(`hashed SubPlan (\d+)`).FindAllStringSubmatch(text, -1) {
+			hashed[match[1]] = true
+		}
+		for _, match := range regexp.MustCompile(`SubPlan (\d+)`).FindAllStringSubmatch(text, -1) {
+			require.True(t, hashed[match[1]], "subplan %s runs once per row", match[1])
 		}
 		require.NoError(t, rows.Err())
 	})

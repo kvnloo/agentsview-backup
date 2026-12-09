@@ -1106,7 +1106,7 @@ func usageRollupCallKey(
 		writeUsageHashString(digest, session.GroupKey)
 		writeUsageHashString(digest, bakedUsageSession(session).GroupLabel)
 		writeUsageHashBool(digest, session.IsAutomated)
-		writeUsageHashInt64(digest, int64(session.UserMessageCount))
+		writeUsageHashInt64(digest, int64(bakedUserMessageCount(session)))
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -1143,5 +1143,18 @@ func bakedUsageSession(session usageQuerySession) usageBakedSession {
 	if session.GroupKey != "" {
 		groupLabel = parser.HermesCronJobName(session.GroupKey, session.SessionName)
 	}
-	return usageBakedSession{session.Agent, session.StartedAt, session.Project, session.Machine, session.GitBranch, session.GroupKey, groupLabel, session.IsAutomated, session.UserMessageCount}
+	return usageBakedSession{session.Agent, session.StartedAt, session.Project, session.Machine, session.GitBranch, session.GroupKey, groupLabel, session.IsAutomated, bakedUserMessageCount(session)}
+}
+
+// usageDeliveredSingleTurn is the baked user_message_count of a session with
+// one typed prompt and a harness delivery. Every other session bakes its typed
+// count, so the minimum-prompt filter keeps reading prompts alone and only the
+// one-shot filter treats this value as a second turn.
+const usageDeliveredSingleTurn = -1
+
+func bakedUserMessageCount(session usageQuerySession) int {
+	if session.UserMessageCount == 1 && session.HarnessDelivered {
+		return usageDeliveredSingleTurn
+	}
+	return session.UserMessageCount
 }

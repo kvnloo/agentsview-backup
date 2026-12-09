@@ -136,7 +136,11 @@ func ProjectSessionForStoragePolicy(
 	switch policy {
 	case config.ArchiveContentUsage:
 		// Some importers do not precompute IsAutomated. Classify from the raw
-		// messages before the storage projection drops user text.
+		// messages before the storage projection drops user text. A harness
+		// delivery makes the session interactive, so it is noticed first.
+		if HasHarnessDelivery(messages) {
+			session.RecordHarnessDelivery(true)
+		}
 		session.IsAutomated = sessionIsAutomated(session) ||
 			IsAutomatedTranscript(
 				session.UserMessageCount, messages, session.FirstMessage,
@@ -397,6 +401,11 @@ const usageReplyBoundarySource = "usage_reply_boundary"
 
 // usageOnlyMessage retains only content-free reply boundaries and usage facts.
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
+	if !keepBoundaries && parser.IsHarnessDelivery(parser.RoleType(message.Role), message.IsSystem, message.SourceSubtype) {
+		// Providers without reply boundaries still keep the content-free
+		// delivery marker the one-shot filter reads.
+		return Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp, SourceSubtype: message.SourceSubtype}, true
+	}
 	if keepBoundaries && message.Role == "user" && !message.IsSystem && message.SourceSubtype != "tool_result" {
 		subtype := ""
 		if message.SourceSubtype == parser.SourceSubtypeHarnessMessage {
@@ -886,6 +895,7 @@ func compactCopiedSessionsForUsageTx(
 			       AND model != '<synthetic>')
 			    OR (role = 'assistant' AND model != '<synthetic>')
 			    OR (role = 'user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `))
+			    OR (role = 'user' AND is_system=0 AND source_subtype='harness_message')
 			    OR EXISTS (SELECT 1 FROM tool_calls tc
 			               WHERE tc.message_id = messages.id))`},
 		{"message payloads", `

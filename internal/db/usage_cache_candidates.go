@@ -45,20 +45,23 @@ func (v usageSourceVersion) Equal(other usageSourceVersion) bool {
 }
 
 type usageQuerySession struct {
-	ID                string
-	GroupKey          string
-	SessionName       string
-	Project           string
-	Machine           string
-	Agent             string
-	GitBranch         string
-	CreatedAt         string
-	StartedAt         string
-	EndedAt           string
-	DisplayName       string
-	StartedAtMillis   *int64
-	StartedAtNanos    *int64
-	UserMessageCount  int
+	ID               string
+	GroupKey         string
+	SessionName      string
+	Project          string
+	Machine          string
+	Agent            string
+	GitBranch        string
+	CreatedAt        string
+	StartedAt        string
+	EndedAt          string
+	DisplayName      string
+	StartedAtMillis  *int64
+	StartedAtNanos   *int64
+	UserMessageCount int
+	// HarnessDelivered says the transcript holds a harness delivery, which
+	// makes one typed prompt count as a turn for the one-shot filter only.
+	HarnessDelivered  bool
 	TotalOutputTokens int
 	PeakContextTokens int
 	HasTotalOutput    bool
@@ -416,7 +419,7 @@ func loadUsageQuerySessionRecords(
 	records := make([]usageQuerySessionRecord, 0, len(candidateIDs))
 	filterWhere, filterArgs := filter.appendUsageSessionFilterClauses("1=1", nil)
 	var record usageQuerySessionRecord
-	var passes, automated, hasTotalOutput, hasPeakContext int
+	var passes, automated, hasTotalOutput, hasPeakContext, delivered int
 	// Keep each expression beside its scan target. Window reads select only
 	// the shared metadata needed for attribution and archive-side filters.
 	columns := []struct {
@@ -435,7 +438,8 @@ func loadUsageQuerySessionRecords(
 		{"COALESCE(s.started_at, '')", &record.session.StartedAt, true},
 		{"COALESCE(s.ended_at, '')", &record.session.EndedAt, false},
 		{"COALESCE(NULLIF(COALESCE(s.display_name, s.session_name), ''), NULLIF(s.first_message, ''), NULLIF(s.project, ''), s.id)", &record.session.DisplayName, true},
-		{AutomationTurnsSQL, &record.session.UserMessageCount, false},
+		{"s.user_message_count", &record.session.UserMessageCount, false},
+		{"CASE WHEN s.user_message_count = 1 AND " + HarnessDeliveredSQL + " THEN 1 ELSE 0 END", &delivered, false},
 		{"s.total_output_tokens", &record.session.TotalOutputTokens, false},
 		{"s.peak_context_tokens", &record.session.PeakContextTokens, false},
 		{"s.has_total_output_tokens", &hasTotalOutput, false},
@@ -482,6 +486,7 @@ func loadUsageQuerySessionRecords(
 				record.session.IsAutomated = automated != 0
 				record.session.HasTotalOutput = hasTotalOutput != 0
 				record.session.HasPeakContext = hasPeakContext != 0
+				record.session.HarnessDelivered = delivered != 0
 				record.session.PassesFilter = passes != 0
 				if millis, _, _ := usagefacts.ParseTimestamp(record.session.StartedAt); millis != nil {
 					record.session.StartedAtMillis = millis

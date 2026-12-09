@@ -1,6 +1,9 @@
 package db
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // BuildUsageSourceFilter renders model filters before session predicates.
 func BuildUsageSourceFilter(f UsageFilter, b *QueryBuilder, modelCol string) []string {
@@ -22,7 +25,7 @@ func BuildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) [
 }
 
 // buildBakedUsageSessionFilter filters usage cache rows, whose user_message_count
-// already counts a harness delivery as a turn.
+// holds usageDeliveredSingleTurn for one typed prompt plus a harness delivery.
 func buildBakedUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) []string {
 	return buildUsageSessionFilter(f, b, sessionID, true)
 }
@@ -55,13 +58,17 @@ func buildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string, b
 		preds = append(preds, "s.id = "+b.Add(sessionID))
 	}
 	if f.MinUserMessages > 0 {
-		preds = append(preds, "s.user_message_count >= "+b.Add(f.MinUserMessages))
+		pred := "s.user_message_count >= " + b.Add(f.MinUserMessages)
+		if baked && f.MinUserMessages <= 1 {
+			pred = "(" + pred + " OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) + ")"
+		}
+		preds = append(preds, pred)
 	}
 	scope := NormalizeAutomatedScope(f.AutomatedScope, f.ExcludeAutomated)
 	falseLiteral := b.dialect.falseLiteral
 	automated := "COALESCE(s.is_automated, " + falseLiteral + ")"
 	if f.ExcludeOneShot {
-		pred := "s.user_message_count > 1"
+		pred := "(s.user_message_count > 1 OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) + ")"
 		if !baked {
 			pred = b.dialect.multiTurnSQL(func(col string) string { return "s." + col }, "s.id")
 		}

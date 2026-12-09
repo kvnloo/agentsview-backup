@@ -66,13 +66,18 @@ var (
 	automatedSubstringBytes = automationPatternsAsBytes(automatedSubstrings)
 )
 
+// HarnessDeliveredSQL is true when the session row aliased s holds a harness
+// delivery.
+const HarnessDeliveredSQL = `EXISTS (
+	SELECT 1 FROM messages d
+	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
+)`
+
 // AutomationTurnsSQL counts a session's typed prompts, plus one when its one
 // typed prompt came with a harness delivery. It reads the sessions row aliased
 // s, and the automated classifier treats more than one turn as interactive.
-const AutomationTurnsSQL = `(s.user_message_count + CASE WHEN s.user_message_count = 1 AND EXISTS (
-	SELECT 1 FROM messages d
-	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
-) THEN 1 ELSE 0 END)`
+const AutomationTurnsSQL = `(s.user_message_count + CASE WHEN s.user_message_count = 1 AND ` +
+	HarnessDeliveredSQL + ` THEN 1 ELSE 0 END)`
 
 const userPatternMaxLen = 1024
 

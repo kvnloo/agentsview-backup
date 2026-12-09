@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -11,8 +12,12 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	os.Setenv("T3CODE_HOME", dir) //nolint:errcheck
+	if err := os.Setenv("T3CODE_HOME", dir); err != nil {
+		panic(err)
+	}
 	code := m.Run()
-	os.RemoveAll(dir) //nolint:errcheck
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "removing T3 test home:", err)
+	}
 	os.Exit(code)
 }

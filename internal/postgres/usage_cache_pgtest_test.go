@@ -1785,3 +1785,38 @@ func TestPGUsageCacheIdentityPermissionUnavailable(t *testing.T) {
 	_, err = (&pgUsageCacheSource{Store: owner}).snapshot(ctx, owner.readView(tx))
 	require.ErrorIs(t, err, db.ErrUsageSourceUnavailable)
 }
+
+func TestPGUsageCacheKeepsDeliveredSessionForOneShotFilter(t *testing.T) {
+	t.Parallel()
+	local, syncer, store := newUsageJournalFixture(t)
+	ctx := t.Context()
+	for _, id := range []string{"typed-only", "delivered"} {
+		require.NoError(t, local.UpsertSession(ctx, db.Session{ID: id, Project: "project-a", Machine: "test-machine", Agent: "claude", StartedAt: new("2026-01-01T09:00:00Z"), MessageCount: 3, UserMessageCount: 1}))
+		messages := []db.Message{{SessionID: id, Ordinal: 0, Role: "assistant", Content: "answer", Model: "model-a", Timestamp: "2026-01-01T09:00:00Z", TokenUsage: []byte(`{"input_tokens":1000}`)}}
+		if id == "delivered" {
+			messages = append(messages, db.Message{SessionID: id, Ordinal: 1, Role: "user", Content: "delivery", Timestamp: "2026-01-01T09:01:00Z", SourceSubtype: "harness_message"})
+		}
+		require.NoError(t, local.InsertMessages(ctx, messages))
+	}
+	result, err := syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+	require.Empty(t, result.Errors)
+	require.NoError(t, store.ConfigureUsageCache(ctx, t.TempDir(), testPGURL(t), syncer.schema))
+	t.Cleanup(func() { require.NoError(t, store.usageCache.Close()) })
+	for _, tc := range []struct {
+		name   string
+		filter db.UsageFilter
+		want   int
+	}{
+		{"one-shot excluded", db.UsageFilter{ExcludeOneShot: true}, 1000},
+		{"two typed prompts required", db.UsageFilter{MinUserMessages: 2}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := tc.filter
+			filter.From, filter.To, filter.Timezone = "2026-01-01", "2026-01-01", "UTC"
+			got := readWarmedUsage(t, store, filter)
+			assert.Equal(t, tc.want, got.Totals.InputTokens)
+			requireCachedUsageMatchesDirect(t, store, filter)
+		})
+	}
+}

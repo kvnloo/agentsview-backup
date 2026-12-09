@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/agentsview/internal/sync"
 )
 
-func TestReviewHumanRelayedToSubprocess(t *testing.T) {
+func TestClaudeHumanSDKFollowupInSubprocess(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -56,7 +56,7 @@ func TestReviewHumanRelayedToSubprocess(t *testing.T) {
 	require.Equal(t, 1, report.SubagentPeak.Agents)
 }
 
-func TestReviewIncrementalForkReplay(t *testing.T) {
+func TestClaudeIncrementalForkReplay(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")

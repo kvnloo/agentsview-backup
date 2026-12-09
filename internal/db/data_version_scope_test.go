@@ -671,24 +671,17 @@ func TestRepositoryTouchReadOnlyUpgradeScope(t *testing.T) {
 func TestHarnessDeliveryUpgradeScope(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
-	dir := t.TempDir()
 	rows := []struct {
-		id, text    string
+		agent       parser.AgentType
 		wantVersion int
 	}{
-		{"claude:stop-hook", `{"message":{"content":"<hook_prompt hook_run_id=\"stop:1\">go</hook_prompt>"}}`, 214},
-		{"claude:t3-sender", `{"message":{"content":"[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]"}}`, 214},
-		{"claude:t3-headerless", `{"message":{"content":"/agent task"}}`, 214},
-		{"claude:typed", `{"message":{"content":"fix the bug"}}`, 214},
+		{parser.AgentClaude, 214},
+		{parser.AgentCursor, 215},
 	}
 	for _, row := range rows {
-		path := filepath.Join(dir, row.id+".jsonl")
-		require.NoError(t, os.WriteFile(path, []byte(row.text+"\n"), 0o600))
-		insertSession(t, d, row.id, "example", func(s *Session) {
-			s.Agent = string(parser.AgentClaude)
-			s.FilePath = &path
-		})
-		require.NoError(t, d.SetSessionDataVersion(ctx, row.id, 214))
+		id := string(row.agent)
+		insertSession(t, d, id, "example", func(s *Session) { s.Agent = id })
+		require.NoError(t, d.SetSessionDataVersion(ctx, id, 214))
 	}
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
 		if err := writeUserVersion(ctx, tx, 214); err != nil {
@@ -697,6 +690,6 @@ func TestHarnessDeliveryUpgradeScope(t *testing.T) {
 		return advanceDataVersionForArchive(ctx, tx, 215, false)
 	}))
 	for _, row := range rows {
-		assert.Equal(t, row.wantVersion, d.GetSessionDataVersion(ctx, row.id), row.id)
+		assert.Equal(t, row.wantVersion, d.GetSessionDataVersion(ctx, string(row.agent)), row.agent)
 	}
 }

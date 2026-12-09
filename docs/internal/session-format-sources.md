@@ -852,8 +852,9 @@ fixtures retain this field; missing identities remain source-local.
 - **Harness deliveries (checked 2026-12-08):** Stop hooks and orchestration
   tools can deliver user-role text that the person did not type. The parser
   marks complete stop-hook envelopes, sender notices, delegated-task reports,
-  and pull-request watch notices as harness messages. Their text remains in
-  transcripts and search, but they do not count as typed prompts. Data version
+  and pull-request watch notices as harness messages. In archives that retain
+  transcript text, these messages remain readable and searchable, but they do
+  not count as typed prompts. Data version
   217 reparses every session from providers using the Claude or Codex parser,
   including Cowork, Qoder, Icodemate, TraeX, Augure Code, and Interpreter, so
   headerless commands can be reclassified in place.

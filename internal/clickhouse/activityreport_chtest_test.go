@@ -436,7 +436,15 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 			sess.RelationshipType = "subagent"
 			second.PromptSource = "typed"
 		}
-		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: []db.Message{first, second}, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
+		messages := []db.Message{first, second}
+		if id == "helper" {
+			human := fixtureMessage(id, 2, "user", "queued human", "2026-10-01T10:03:10Z")
+			human.SourceSubtype, human.PromptSource = "queued_command_human", "queued"
+			agent := fixtureMessage(id, 3, "user", "queued agent", "2026-10-01T10:03:20Z")
+			agent.SourceSubtype, agent.PromptSource = "queued_command", "queued"
+			messages = append(messages, human, agent)
+		}
+		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: messages, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
 		require.NoError(t, err)
 	}
 	_, err := syncer.Push(ctx, false, nil)
@@ -449,5 +457,5 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 2, users)
+	assert.Equal(t, 3, users)
 }

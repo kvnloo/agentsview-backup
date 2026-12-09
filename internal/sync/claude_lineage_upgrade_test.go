@@ -112,3 +112,34 @@ func TestClaudeForkWithMissingParentAndTypedHelperPrompt(t *testing.T) {
 	}
 	assert.Equal(t, 2, users)
 }
+
+func TestClaudeQueuedHumanSubagentActivity(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	require.NoError(t, os.MkdirAll(project, 0o700))
+	helper := `{"type":"derived-from","v":1,"sessions":[{"id":"parent","via":"subprocess","started":"helper"}]}` + "\n" +
+		`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"helper","message":{"role":"user","content":"delegated brief"}}` + "\n" +
+		`{"type":"attachment","timestamp":"2026-01-01T10:01:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"human followup"}}` + "\n" +
+		`{"type":"attachment","timestamp":"2026-01-01T10:02:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"sdk"},"prompt":"delegated followup"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(project, "helper.jsonl"), []byte(helper), 0o600))
+	database, err := db.OpenIsolated(ctx, filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	engine := sync.NewEngine(ctx, database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}}, Machine: "local"})
+	t.Cleanup(engine.Close)
+	require.Zero(t, engine.SyncAll(ctx, nil).Failed)
+	msgs := fetchMessages(t, database, "helper")
+	require.Len(t, msgs, 3)
+	assert.Equal(t, "queued", msgs[1].PromptSource)
+	assert.Equal(t, "queued", msgs[2].PromptSource)
+	query, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-01-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	report, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, query)
+	require.NoError(t, err)
+	var users int
+	for _, bucket := range report.Buckets {
+		users += bucket.UserMessages
+	}
+	assert.Equal(t, 1, users)
+}

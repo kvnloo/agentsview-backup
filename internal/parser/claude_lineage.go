@@ -404,6 +404,9 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		return nil, err
 	}
 	if parentID := claudeRecordedForkParent(path, self); parentID != "" {
+		if self.markedReplay {
+			return nil, nil
+		}
 		if parentPath := claudeFindForkParentTranscript(path, parentID); parentPath != "" {
 			return []string{parentPath}, nil
 		}

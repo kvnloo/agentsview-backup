@@ -3357,3 +3357,30 @@ func TestParseClaudeSession_CountsOversizedAndInvalidLines(t *testing.T) {
 	assert.Equal(t, "hello", msgs[0].Content)
 	assert.Equal(t, "reply", msgs[1].Content)
 }
+
+func TestClaudeQueuedHumanOriginFullAndIncremental(t *testing.T) {
+	for _, tc := range []struct{ name, origin, turnOrigin, subtype string }{
+		{"human", `"origin":{"kind":"human"}`, "", "queued_command_human"},
+		{"sdk", `"origin":{"kind":"sdk"}`, "", "queued_command"},
+		{"peer", `"origin":{"kind":"peer"}`, `"turnOrigin":"human",`, "queued_command"},
+		{"human turn", "", `"turnOrigin":"human",`, "queued_command_human"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := tc.origin
+			if origin != "" {
+				origin += ","
+			}
+			content := `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z",` + tc.turnOrigin + `"promptSource":"queued","attachment":{"type":"queued_command",` + origin + `"prompt":"follow up"}}` + "\n"
+			_, full := runClaudeParserTest(t, "queued.jsonl", content)
+			require.Len(t, full, 1)
+			assert.Equal(t, tc.subtype, full[0].SourceSubtype)
+			assert.Equal(t, "queued", full[0].PromptSource)
+			path := createTestFile(t, "incremental.jsonl", content)
+			incremental, _, _, err := callParseClaudeSessionFrom(path, 0, 0, "")
+			require.NoError(t, err)
+			require.Len(t, incremental, 1)
+			assert.Equal(t, tc.subtype, incremental[0].SourceSubtype)
+			assert.Equal(t, "queued", incremental[0].PromptSource)
+		})
+	}
+}

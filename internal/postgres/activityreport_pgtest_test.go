@@ -939,7 +939,9 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 		('fork', 0, 'user', 'copied', '2026-06-16T10:00:00Z', 'fork_replay', ''),
 		('fork', 1, 'user', 'own', '2026-06-16T10:02:00Z', '', ''),
 		('helper', 0, 'user', 'delegated', '2026-06-16T10:01:00Z', '', ''),
-		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', '', 'typed')`)
+		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', '', 'typed'),
+		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'queued_command_human', 'queued'),
+		('helper', 3, 'user', 'queued agent', '2026-06-16T10:04:30Z', 'queued_command', 'queued')`)
 	require.NoError(t, err)
 	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
 	require.NoError(t, err)
@@ -947,5 +949,5 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 2, users)
+	assert.Equal(t, 3, users)
 }

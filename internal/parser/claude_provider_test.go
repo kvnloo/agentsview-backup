@@ -2058,3 +2058,48 @@ func TestClaudeUnknownLineageSiblingDoesNotBlockFork(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeMarkedForkRawCaptureOmitsParent(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprint(marked), func(t *testing.T) {
+			root := t.TempDir()
+			project := filepath.Join(root, "project-a")
+			require.NoError(t, os.MkdirAll(project, 0o700))
+			writeSourceFile(t, filepath.Join(project, "original.jsonl"), lineageOriginalContent())
+			fork := strings.ReplaceAll(lineageForkContent(), "fork-2222", "fork")
+			if marked {
+				fork = strings.Replace(fork, `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"original"}`, 1)
+			}
+			fork = lineageDerivedFromLine("fork", "fork:original") + "\n" + fork
+			writeSourceFile(t, filepath.Join(project, "fork.jsonl"), fork)
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			sources, err := provider.Discover(t.Context())
+			require.NoError(t, err)
+			var source SourceRef
+			for _, candidate := range sources {
+				if strings.HasSuffix(candidate.Key, "fork.jsonl") {
+					source = candidate
+				}
+			}
+			require.NotEmpty(t, source.Key)
+			plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, source)
+			require.NoError(t, err)
+			require.True(t, supported)
+			want := 2
+			if marked {
+				want = 1
+			}
+			require.Len(t, plan.Entries, want)
+			assert.Equal(t, "project-a/fork.jsonl", plan.Entries[0].Path)
+			if marked {
+				before, err := provider.Parse(t.Context(), ParseRequest{Source: source})
+				require.NoError(t, err)
+				require.NoError(t, os.Remove(filepath.Join(project, "original.jsonl")))
+				after, err := provider.Parse(t.Context(), ParseRequest{Source: source})
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			}
+		})
+	}
+}

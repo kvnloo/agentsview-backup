@@ -87,6 +87,7 @@ type dagEntry struct {
 type claudeAttachment struct {
 	prompt       string
 	promptSource string
+	humanOrigin  bool
 	timestamp    time.Time
 	// hook holds the decoded hook_success payload. It is nil for every
 	// other attachment kind.
@@ -2170,9 +2171,14 @@ func extractQueuedCommand(line string) (claudeAttachment, bool) {
 	if skip || strings.TrimSpace(prompt) == "" {
 		return claudeAttachment{}, false
 	}
+	origin := gjson.Get(line, "attachment.origin.kind").Str
+	if origin == "" {
+		origin = gjson.Get(line, "origin.kind").Str
+	}
 	return claudeAttachment{
 		prompt:       strings.Clone(prompt),
 		promptSource: strings.Clone(gjson.Get(line, "promptSource").Str),
+		humanOrigin:  origin == "human" || (origin == "" && gjson.Get(line, "turnOrigin").Str == "human"),
 		timestamp:    extractTimestamp(line),
 	}, true
 }
@@ -2370,13 +2376,17 @@ func queuedCommandMessage(
 			PromptSource:  q.promptSource,
 		}
 	}
+	subtype := "queued_command"
+	if q.humanOrigin {
+		subtype = "queued_command_human"
+	}
 	return ParsedMessage{
 		Role:          RoleUser,
 		Content:       q.prompt,
 		Timestamp:     q.timestamp,
 		ContentLength: len(q.prompt),
 		SourceType:    "user",
-		SourceSubtype: "queued_command",
+		SourceSubtype: subtype,
 		PromptSource:  q.promptSource,
 	}
 }

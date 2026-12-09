@@ -82,6 +82,26 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	assert.Empty(t, messages[5].SourceSubtype)
 }
 
+func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, _ := newT3StateV2(t, filepath.Join(root, "t3", "userdata"))
+	_, err := state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, provider, payload_json) VALUES ('claude', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"managed-claude"}}'), ('codex', 'codex', '{"nativeThreadRef":{"nativeId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"}}')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, run_id, role, payload_json) VALUES ('claude-message', 'claude-run', 'user', '{"text":"/old task", "createdBy":"agent"}'), ('codex-message', 'codex-run', 'user', '{"text":"/old task", "createdBy":"agent"}')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('claude-run', 'claude', '{"userMessageId":"claude-message"}'), ('codex-run', 'codex', '{"userMessageId":"codex-message"}')`)
+	require.NoError(t, err)
+	require.NoError(t, state.Close())
+
+	engine := &Engine{homeDir: root}
+	messages := []parser.ParsedMessage{{Role: parser.RoleUser, Content: "/next task"}}
+	assert.False(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentClaude, "unmanaged-claude", filepath.Join(root, "unmanaged-claude.jsonl"), messages))
+	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentClaude, "managed-claude-branch", filepath.Join(root, "managed-claude.jsonl"), messages))
+	assert.False(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb", "", messages))
+	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_22222222-2222-4222-8222-222222222222", "", messages))
+}
+
 func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 	t.Helper()
 	for _, agent := range []parser.AgentType{parser.AgentClaude, parser.AgentCodex} {

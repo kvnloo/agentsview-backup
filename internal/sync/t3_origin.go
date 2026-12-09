@@ -22,6 +22,11 @@ type t3OriginKey struct {
 	turn  string
 }
 
+type t3OriginThreadKey struct {
+	agent parser.AgentType
+	id    string
+}
+
 const (
 	t3OriginHuman uint8 = 1 << iota
 	t3OriginAgent
@@ -38,6 +43,7 @@ type t3OriginCache struct {
 	path    string
 	db, wal t3FileStamp
 	origins map[t3OriginKey]uint8
+	threads map[t3OriginThreadKey]struct{}
 }
 
 func t3Stamp(path string) t3FileStamp {
@@ -99,18 +105,23 @@ func (c *t3OriginCache) load(ctx context.Context, home string) map[t3OriginKey]u
 	}
 	defer rows.Close()
 	origins := make(map[t3OriginKey]uint8)
+	threads := make(map[t3OriginThreadKey]struct{})
 	for rows.Next() {
 		var provider string
 		var id, text, sender, scheduled, turn sql.NullString
 		if rows.Scan(&provider, &id, &text, &sender, &scheduled, &turn) != nil {
 			return nil
 		}
-		if !id.Valid || !text.Valid || !t3Command(text.String) {
+		if !id.Valid {
 			continue
 		}
 		agent := parser.AgentCodex
 		if provider == "claudeAgent" {
 			agent = parser.AgentClaude
+		}
+		threads[t3OriginThreadKey{agent, id.String}] = struct{}{}
+		if !text.Valid || !t3Command(text.String) {
+			continue
 		}
 		origin := t3OriginHuman
 		if sender.String == "agent" || scheduled.Valid && scheduled.String != "" {
@@ -127,7 +138,7 @@ func (c *t3OriginCache) load(ctx context.Context, home string) map[t3OriginKey]u
 	if rows.Err() != nil {
 		return nil
 	}
-	c.path, c.db, c.wal, c.origins = path, dbStamp, walStamp, origins
+	c.path, c.db, c.wal, c.origins, c.threads = path, dbStamp, walStamp, origins, threads
 	return origins
 }
 
@@ -185,16 +196,26 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	}
 }
 
-// t3AppendNeedsFullParse reports whether an appended command needs the whole
-// transcript re-read: T3 may attribute it, and earlier copies of the same text
-// may change status with it.
-func (e *Engine) t3AppendNeedsFullParse(ctx context.Context, agent parser.AgentType, messages []parser.ParsedMessage) bool {
+func (c *t3OriginCache) hasThread(ctx context.Context, home string, agent parser.AgentType, id, path string) bool {
+	if c.load(ctx, home) == nil {
+		return false
+	}
+	nativeID := t3NativeThreadID(agent, id, path)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.threads[t3OriginThreadKey{agent, nativeID}]
+	return ok
+}
+
+// t3AppendNeedsFullParse reports whether an appended command belongs to a
+// thread T3 tracks, so earlier copies of its text can be classified again.
+func (e *Engine) t3AppendNeedsFullParse(ctx context.Context, agent parser.AgentType, id, path string, messages []parser.ParsedMessage) bool {
 	if e.idPrefix != "" || e.pathRewriter != nil || (agent != parser.AgentClaude && agent != parser.AgentCodex) {
 		return false
 	}
 	for _, m := range messages {
 		if m.Role == parser.RoleUser && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) && t3Command(m.Content) {
-			return e.t3Origins.load(ctx, e.homeDir) != nil
+			return e.t3Origins.hasThread(ctx, e.homeDir, agent, id, path)
 		}
 	}
 	return false

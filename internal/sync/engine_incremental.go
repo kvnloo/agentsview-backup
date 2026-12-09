@@ -617,7 +617,7 @@ func (e *Engine) tryIncrementalJSONL(
 	}
 	// An appended command may be a T3 delivery, and T3 may now attribute an
 	// earlier copy of the same text differently. Reparse the whole transcript.
-	if e.t3AppendNeedsFullParse(ctx, agent, newMsgs) {
+	if e.t3AppendNeedsFullParse(ctx, agent, inc.ID, file.Path, newMsgs) {
 		lease.Release()
 		return processResult{forceReplace: true, fullParseReason: "T3 command attribution"}, false
 	}

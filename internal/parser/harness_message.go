@@ -24,11 +24,11 @@ func isHarnessMessage(content string) bool {
 	if stopHookOpening.MatchString(text) && strings.HasSuffix(strings.TrimSpace(text), "</hook_prompt>") {
 		return true
 	}
-	line, _, _ := strings.Cut(text, "\n")
-	if harnessSenderLine.MatchString(line) {
-		return true
+	if _, message, wrapped := strings.Cut(text, "\n\nUser message:\n"); wrapped {
+		text = message
 	}
-	return strings.HasPrefix(text, "Delegated task node:delegated-task:") || strings.HasPrefix(text, "Delegated tasks node:delegated-task:") || harnessPullRequestLine.MatchString(line)
+	line, _, _ := strings.Cut(text, "\n")
+	return harnessSenderLine.MatchString(line) || strings.HasPrefix(text, "Delegated task node:delegated-task:") || strings.HasPrefix(text, "Delegated tasks node:delegated-task:") || harnessPullRequestLine.MatchString(line)
 }
 
 // CountsAsPrompt reports whether a message subtype can count as a typed prompt.

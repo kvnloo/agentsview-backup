@@ -28,6 +28,7 @@ func TestHarnessMessages(t *testing.T) {
 		assert.True(t, isHarnessMessage(" \ufeff"+text), text)
 		assert.False(t, isHarnessMessage("Please quote: "+text), text)
 	}
+	assert.True(t, isHarnessMessage("Context handoff\n\nUser message:\n"+deliveries[1]))
 	for _, text := range []string{`<hook_prompt hook_run_id="start:abc">x</hook_prompt>`, `<hook_prompt hook_run_id="stop:abc">x</hook_prompt> trailing`, `[T3 Code: not the user.`, `[Note: ask the agent, not the user.]`, `[Bug: the banner shows for the admin, not the user]`, `[Other: scheduled task "daily" sent this prompt, not the user typing in this chat.]`, `Update on pull request #1 (bad), which T3 Code is watching for you:`} {
 		assert.False(t, isHarnessMessage(text), text)
 	}

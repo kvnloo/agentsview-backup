@@ -936,12 +936,13 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 		('helper', 'test-machine', 'project-a', 'claude', '2026-06-16T10:01:00Z', '2026-06-16T10:04:00Z', 2, 2, 'subagent')`)
 	require.NoError(t, err)
 	_, err = store.DB().ExecContext(ctx, `INSERT INTO messages (session_id, ordinal, role, content, timestamp, source_subtype, prompt_source) VALUES
-		('fork', 0, 'user', 'copied', '2026-06-16T10:00:00Z', 'fork_replay', ''),
+		('fork', 0, 'user', 'copied', '2026-06-16T10:00:00Z', 'fork_replay', 'typed'),
 		('fork', 1, 'user', 'own', '2026-06-16T10:02:00Z', '', ''),
 		('helper', 0, 'user', 'delegated', '2026-06-16T10:01:00Z', '', ''),
 		('helper', 1, 'user', 'typed', '2026-06-16T10:03:00Z', '', 'typed'),
-		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'queued_command_human', 'queued'),
-		('helper', 3, 'user', 'queued agent', '2026-06-16T10:04:30Z', 'queued_command', 'queued')`)
+		('helper', 2, 'user', 'queued human', '2026-06-16T10:04:00Z', 'human_prompt', 'queued'),
+		('helper', 3, 'user', 'queued agent', '2026-06-16T10:04:30Z', 'queued_command', 'queued'),
+		('helper', 4, 'user', 'human SDK', '2026-06-16T10:04:40Z', 'human_prompt', 'sdk')`)
 	require.NoError(t, err)
 	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
 	require.NoError(t, err)
@@ -949,5 +950,12 @@ func TestPGActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 3, users)
+	assert.Equal(t, 4, users)
+	cached, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, pgDayQuery(t, "2026-06-16", "UTC"))
+	require.NoError(t, err)
+	var cachedUsers int
+	for _, bucket := range cached.Buckets {
+		cachedUsers += bucket.UserMessages
+	}
+	assert.Equal(t, users, cachedUsers)
 }

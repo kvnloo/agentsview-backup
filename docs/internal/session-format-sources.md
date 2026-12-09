@@ -664,7 +664,7 @@ fixtures retain this field; missing identities remain source-local.
   between consecutive `assistant` records that share one `message.id`, so a
   queued command can fall inside a streaming run that straddles an incremental
   sync boundary. Queued attachments with `attachment.origin.kind=human` retain
-  that origin as `queued_command_human` for Activity message counts. Reverified 2026-07-23 against the transcript shape reported
+  that origin as `human_prompt` for Activity message counts. Reverified 2026-07-23 against the transcript shape reported
   in [#1238](https://github.com/kenn-io/agentsview/issues/1238): Claude Code
   for VS Code writes standalone `user` records wrapped in `ide_opened_file` or
   `ide_selection` tags for editor context rather than operator prompts.

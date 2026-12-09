@@ -88,6 +88,7 @@ type claudeAttachment struct {
 	prompt       string
 	promptSource string
 	humanOrigin  bool
+	forkReplay   bool
 	timestamp    time.Time
 	// hook holds the decoded hook_success payload. It is nil for every
 	// other attachment kind.
@@ -155,7 +156,6 @@ func claudeParseFile(
 	var seenChainEntry, recordedTransition bool
 	var lineageRecords [][]byte
 	recordedLineage := opts.siblingLineage || opts.recordedLineage
-	replayed := make(map[string]struct{})
 	var (
 		entries          = make([]dagEntry, 0)
 		savedOutputs     = newClaudeSavedOutputs()
@@ -233,12 +233,6 @@ func claudeParseFile(
 					recordedParent, recordedTransition = id, true
 				}
 				lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
-			}
-		}
-
-		if recordedLineage && gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str != "" {
-			if id := gjson.GetBytes(lineBytes, "uuid").Str; id != "" {
-				replayed[strings.Clone(id)] = struct{}{}
 			}
 		}
 
@@ -634,16 +628,6 @@ func claudeParseFile(
 		results[0].Session.RelationshipType = RelContinuation
 	}
 
-	// Mark copied messages while retaining them in the transcript and search.
-	for i := range results {
-		for j := range results[i].Messages {
-			message := &results[i].Messages[j]
-			if _, copied := replayed[message.SourceUUID]; lineage != nil && copied && message.SourceSubtype == "" {
-				message.SourceSubtype = "fork_replay"
-			}
-		}
-	}
-
 	// Classify termination status for each result. All forks
 	// from a single file share lastLineFailed because a
 	// truncated tail affects every branch. The stop_reason is
@@ -732,7 +716,7 @@ type claudeCompactField struct {
 // claudeCompactEntry holds the fields compactClaudeEntry keeps from one line:
 // some top-level fields, and some fields of four nested objects.
 type claudeCompactEntry struct {
-	top           [10]claudeCompactField
+	top           [11]claudeCompactField
 	snapshot      [1]claudeCompactField
 	message       [5]claudeCompactField
 	toolUseResult [3]claudeCompactField
@@ -753,6 +737,7 @@ func newClaudeCompactEntry() claudeCompactEntry {
 			{name: "isMeta"},
 			{name: "requestId"},
 			{name: "promptSource"},
+			{name: "forkedFrom"},
 			{name: "turnOrigin"},
 			{name: "effort"},
 		},
@@ -1399,6 +1384,25 @@ func isHiddenClaudeMeta(line string) bool {
 		origin != "channel" && origin != "peer"
 }
 
+// claudeHumanPrompt records explicit human origin without altering promptSource.
+func claudeHumanPrompt(line string) bool {
+	origin := gjson.Get(line, "attachment.origin.kind").Str
+	if origin == "" {
+		origin = gjson.Get(line, "origin.kind").Str
+	}
+	return gjson.Get(line, "promptSource").Str == "typed" || origin == "human" || (origin == "" && gjson.Get(line, "turnOrigin").Str == "human")
+}
+
+func claudeMessageSubtype(line string) string {
+	if gjson.Get(line, "forkedFrom.sessionId").Str != "" {
+		return "fork_replay"
+	}
+	if claudeHumanPrompt(line) {
+		return "human_prompt"
+	}
+	return ""
+}
+
 func claudeSDKPrompt(line string) bool {
 	return gjson.Get(line, "turnOrigin").Str == "sdk" &&
 		gjson.Get(line, "origin.kind").Str != "human"
@@ -1736,6 +1740,7 @@ func extractMessagesFrom(
 			ToolCalls:          tcs,
 			ToolResults:        trs,
 			SourceType:         e.entryType,
+			SourceSubtype:      claudeMessageSubtype(e.line),
 			SourceUUID:         e.uuid,
 			SourceParentUUID:   e.parentUuid,
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),
@@ -2171,14 +2176,11 @@ func extractQueuedCommand(line string) (claudeAttachment, bool) {
 	if skip || strings.TrimSpace(prompt) == "" {
 		return claudeAttachment{}, false
 	}
-	origin := gjson.Get(line, "attachment.origin.kind").Str
-	if origin == "" {
-		origin = gjson.Get(line, "origin.kind").Str
-	}
 	return claudeAttachment{
 		prompt:       strings.Clone(prompt),
 		promptSource: strings.Clone(gjson.Get(line, "promptSource").Str),
-		humanOrigin:  origin == "human" || (origin == "" && gjson.Get(line, "turnOrigin").Str == "human"),
+		humanOrigin:  claudeHumanPrompt(line),
+		forkReplay:   gjson.Get(line, "forkedFrom.sessionId").Str != "",
 		timestamp:    extractTimestamp(line),
 	}, true
 }
@@ -2377,8 +2379,10 @@ func queuedCommandMessage(
 		}
 	}
 	subtype := "queued_command"
-	if q.humanOrigin {
-		subtype = "queued_command_human"
+	if q.forkReplay {
+		subtype = "fork_replay"
+	} else if q.humanOrigin {
+		subtype = "human_prompt"
 	}
 	return ParsedMessage{
 		Role:          RoleUser,
@@ -3239,6 +3243,7 @@ func extractMessagesContext(
 			ToolCalls:          tcs,
 			ToolResults:        trs,
 			SourceType:         e.entryType,
+			SourceSubtype:      claudeMessageSubtype(e.line),
 			SourceUUID:         e.uuid,
 			SourceParentUUID:   e.parentUuid,
 			IsSidechain:        gjson.Get(e.line, "isSidechain").Bool(),

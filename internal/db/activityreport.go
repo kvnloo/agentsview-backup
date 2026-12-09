@@ -803,7 +803,7 @@ func (db *DB) activityReportCandidates(
 // pair through a Go callback. The last column marks messages that message
 // counts include.
 const activityReportMessagesSQL = `SELECT session_id, ordinal, role, timestamp, model,
-	is_system = 0 AND source_subtype NOT IN ('tool_result', 'fork_replay'), (prompt_source = 'typed' OR source_subtype = 'queued_command_human')
+	is_system = 0 AND source_subtype <> 'tool_result', (prompt_source = 'typed' OR source_subtype = 'human_prompt')
 FROM messages INDEXED BY idx_messages_velocity
 WHERE session_id IN (SELECT value FROM json_each(?))
 	AND timestamp IS NOT NULL AND timestamp != '' AND source_subtype <> 'fork_replay'

@@ -3360,10 +3360,10 @@ func TestParseClaudeSession_CountsOversizedAndInvalidLines(t *testing.T) {
 
 func TestClaudeQueuedHumanOriginFullAndIncremental(t *testing.T) {
 	for _, tc := range []struct{ name, origin, turnOrigin, subtype string }{
-		{"human", `"origin":{"kind":"human"}`, "", "queued_command_human"},
+		{"human", `"origin":{"kind":"human"}`, "", "human_prompt"},
 		{"sdk", `"origin":{"kind":"sdk"}`, "", "queued_command"},
 		{"peer", `"origin":{"kind":"peer"}`, `"turnOrigin":"human",`, "queued_command"},
-		{"human turn", "", `"turnOrigin":"human",`, "queued_command_human"},
+		{"human turn", "", `"turnOrigin":"human",`, "human_prompt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := tc.origin
@@ -3383,4 +3383,35 @@ func TestClaudeQueuedHumanOriginFullAndIncremental(t *testing.T) {
 			assert.Equal(t, "queued", incremental[0].PromptSource)
 		})
 	}
+}
+
+func TestClaudeHumanAndReplayFullAndIncremental(t *testing.T) {
+	for _, tc := range []struct{ name, fields, subtype string }{
+		{"human SDK", `"promptSource":"sdk","origin":{"kind":"human"},`, "human_prompt"},
+		{"typed", `"promptSource":"typed",`, "human_prompt"},
+		{"delegated SDK", `"promptSource":"sdk","origin":{"kind":"sdk"},`, ""},
+		{"copied human", `"promptSource":"typed","origin":{"kind":"human"},"forkedFrom":{"sessionId":"parent"},`, "fork_replay"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := `{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"session",` + tc.fields + `"message":{"role":"user","content":"prompt"}}` + "\n"
+			_, full := runClaudeParserTest(t, "session.jsonl", content)
+			path := createTestFile(t, "incremental.jsonl", content)
+			incremental, _, _, err := callParseClaudeSessionFrom(path, 0, 0, "")
+			require.NoError(t, err)
+			require.Len(t, full, 1)
+			require.Len(t, incremental, 1)
+			assert.Equal(t, tc.subtype, full[0].SourceSubtype)
+			assert.Equal(t, tc.subtype, incremental[0].SourceSubtype)
+			assert.Equal(t, full[0].PromptSource, incremental[0].PromptSource)
+		})
+	}
+}
+
+func TestClaudeQueuedCopiedHumanPrompt(t *testing.T) {
+	line := `{"type":"attachment","promptSource":"typed","forkedFrom":{"sessionId":"parent"},"attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"copied"}}`
+	attachment, ok := extractQueuedCommand(line)
+	require.True(t, ok)
+	message := queuedCommandMessage(attachment)
+	assert.Equal(t, "fork_replay", message.SourceSubtype)
+	assert.Equal(t, "typed", message.PromptSource)
 }

@@ -139,9 +139,10 @@ transcript messages in the same time buckets as concurrency. Each view uses its
 own scale, so high assistant volume cannot hide sparse user prompts. The label
 above the chart shows the bucket size and the total for the selected range.
 
-User messages count only interactive conversations, excluding automated runs and
-subagent instructions. Assistant messages include all sessions selected by the
-page filters. Both counts exclude system entries and tool results. Assistant
+User messages count interactive conversations and explicit human prompts in
+automated or subagent runs, excluding delegated instructions. Assistant messages
+include all sessions selected by the page filters. Both counts exclude copied
+fork history, system entries, and tool results. Assistant
 messages can contain tool calls or thinking; they represent transcript messages,
 not completed turns. Messages without timestamps cannot appear on the chart.
 Hover over a bucket in either message view to compare both counts.

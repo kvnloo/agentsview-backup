@@ -431,7 +431,7 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 		first := fixtureMessage(id, 0, "user", "copied", "2026-10-01T10:00:00Z")
 		second := fixtureMessage(id, 1, "user", "own", "2026-10-01T10:03:00Z")
 		if id == "fork" {
-			first.SourceSubtype = "fork_replay"
+			first.SourceSubtype, first.PromptSource = "fork_replay", "typed"
 		} else {
 			sess.RelationshipType = "subagent"
 			second.PromptSource = "typed"
@@ -439,10 +439,12 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 		messages := []db.Message{first, second}
 		if id == "helper" {
 			human := fixtureMessage(id, 2, "user", "queued human", "2026-10-01T10:03:10Z")
-			human.SourceSubtype, human.PromptSource = "queued_command_human", "queued"
+			human.SourceSubtype, human.PromptSource = "human_prompt", "queued"
 			agent := fixtureMessage(id, 3, "user", "queued agent", "2026-10-01T10:03:20Z")
 			agent.SourceSubtype, agent.PromptSource = "queued_command", "queued"
-			messages = append(messages, human, agent)
+			sdk := fixtureMessage(id, 4, "user", "human SDK", "2026-10-01T10:03:30Z")
+			sdk.SourceSubtype, sdk.PromptSource = "human_prompt", "sdk"
+			messages = append(messages, human, agent, sdk)
 		}
 		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: messages, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
 		require.NoError(t, err)
@@ -457,5 +459,12 @@ func TestClickActivityRecordedForkAndTypedHelper(t *testing.T) {
 	for _, bucket := range report.Buckets {
 		users += bucket.UserMessages
 	}
-	assert.Equal(t, 3, users)
+	assert.Equal(t, 4, users)
+	cached, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
+	require.NoError(t, err)
+	var cachedUsers int
+	for _, bucket := range cached.Buckets {
+		cachedUsers += bucket.UserMessages
+	}
+	assert.Equal(t, users, cachedUsers)
 }

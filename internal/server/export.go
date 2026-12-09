@@ -686,10 +686,10 @@ func exportHookLabel(msg db.Message) string {
 	if !msg.IsSystem {
 		return ""
 	}
-	if msg.SourceType == "system" && msg.SourceSubtype == "stop_hook_summary" {
+	if msg.SourceSubtype == "stop_hook_summary" && (msg.SourceType == "system" || msg.SourceType == "fork_replay") {
 		return "Stop hook summary"
 	}
-	if msg.SourceType == "attachment" {
+	if msg.SourceType == "attachment" || msg.SourceType == "fork_replay" {
 		switch msg.SourceSubtype {
 		case "hook_success", "hook_additional_context":
 			return "Hook output"

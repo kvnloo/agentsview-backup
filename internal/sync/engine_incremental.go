@@ -975,7 +975,7 @@ func (e *Engine) tryClaudeSplitSuffixUpdate(
 		err := e.db.Reader().QueryRow(ctx, `
 			SELECT EXISTS(SELECT 1 FROM messages
 			WHERE session_id = ? AND ordinal >= ? AND ordinal < ?
-			  AND is_system = 1 AND source_type IN ('attachment', 'system')
+			  AND is_system = 1 AND source_type IN ('attachment', 'system', 'fork_replay')
 			  AND NOT (`+db.ExcludeClaudeHooksSQL("source_subtype")+`))`,
 			inc.ID, runOrdinal+1, inc.NextOrdinal,
 		).Scan(&hasHook)

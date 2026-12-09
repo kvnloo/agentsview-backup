@@ -150,8 +150,7 @@ func extractClaudeHookAttachment(line string, stopSummary bool) (claudeAttachmen
 	if !ok {
 		return claudeAttachment{}, false
 	}
-	// gjson strings can share the input buffer. Retain only the known
-	// fields rather than the rest of a potentially large transcript row.
+	// Clone known fields: gjson strings can retain the whole transcript row.
 	payload.subtype = strings.Clone(payload.subtype)
 	payload.hookName = strings.Clone(payload.hookName)
 	payload.hookEvent = strings.Clone(payload.hookEvent)
@@ -162,6 +161,7 @@ func extractClaudeHookAttachment(line string, stopSummary bool) (claudeAttachmen
 	payload.stderr = strings.Clone(payload.stderr)
 	return claudeAttachment{
 		timestamp:        extractTimestamp(line),
+		forkReplay:       claudeForkCopied(line),
 		hook:             &payload,
 		sourceUUID:       strings.Clone(gjson.Get(line, "uuid").Str),
 		sourceParentUUID: strings.Clone(gjson.Get(line, "parentUuid").Str),
@@ -257,7 +257,7 @@ func claudeHookSuccessMessage(a claudeAttachment) ParsedMessage {
 		Timestamp:        a.timestamp,
 		IsSystem:         true,
 		ContentLength:    len(body),
-		SourceType:       sourceType,
+		SourceType:       claudeSourceType(a.forkReplay, sourceType),
 		SourceSubtype:    a.hook.subtype,
 		SourceUUID:       a.sourceUUID,
 		SourceParentUUID: a.sourceParentUUID,

@@ -86,9 +86,9 @@ export function systemBoundarySubtype(m: Message): string | undefined {
 export function isHookSuccessMessage(m: Message): boolean {
   return (
     m.is_system === true &&
-    !!m.source_subtype &&
-    HOOK_SUBTYPES.has(m.source_subtype) &&
-    m.source_type === (m.source_subtype === "stop_hook_summary" ? "system" : "attachment")
+    HOOK_SUBTYPES.has(m.source_subtype ?? "") &&
+    (m.source_type === "fork_replay" ||
+      m.source_type === (m.source_subtype === "stop_hook_summary" ? "system" : "attachment"))
   );
 }
 

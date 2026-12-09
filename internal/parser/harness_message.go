@@ -8,11 +8,6 @@ import (
 // SourceSubtypeHarnessMessage marks text delivered by a harness rather than typed by a user.
 const SourceSubtypeHarnessMessage = "harness_message"
 
-// IsHarnessDelivery reports whether a message counts as a harness delivery.
-func IsHarnessDelivery(role RoleType, isSystem bool, subtype string) bool {
-	return role == RoleUser && !isSystem && subtype == SourceSubtypeHarnessMessage
-}
-
 var stopHookOpening = regexp.MustCompile(`^<hook_prompt hook_run_id="stop:[^"]+">`)
 
 var harnessSenderLine = regexp.MustCompile(`^\[T3 Code: (?:the agent in T3 thread ".+"(?: on linked environment ".+")? sent this message, not the user\.|scheduled task ".+" sent this prompt, not the user typing in this chat\.|this message came through T3 Code's tools, not from the user typing in this chat\.)\]$`)

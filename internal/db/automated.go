@@ -73,9 +73,6 @@ const HarnessDeliveredSQL = `EXISTS (
 	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
 )`
 
-// AutomationTurnsSQL is the typed-prompt count for the session row aliased s.
-const AutomationTurnsSQL = `s.user_message_count`
-
 const userPatternMaxLen = 1024
 
 // AutomationEvidencePrefixBytes is the bounded prefix size used by backend

@@ -136,7 +136,7 @@ func auditAutomatedFull(ctx context.Context,
 			s.session_kind,
 			s.entrypoint,
 			s.first_message,
-			`+AutomationTurnsSQL+`,
+			s.user_message_count,
 			s.is_automated,
 			(
 				SELECT m.content
@@ -169,24 +169,24 @@ var auditAutomatedMatchingHashSQL = `SELECT
 			s.id,
 			s.session_kind,
 			s.entrypoint,
-			` + AutomationTurnsSQL + `,
+			s.user_message_count,
 			s.is_automated,
 			substr(CAST(first_user.content AS BLOB), 1, ?)
 				AS first_user_prefix,
 			octet_length(first_user.content) AS first_user_length,
 			CASE
-				WHEN ` + AutomationTurnsSQL + ` <= 1
+				WHEN s.user_message_count <= 1
 				 AND s.first_message IS NOT NULL
 				THEN substr(CAST(s.first_message AS BLOB), 1, ?)
 			END AS first_message_prefix,
 			CASE
-				WHEN ` + AutomationTurnsSQL + ` <= 1
+				WHEN s.user_message_count <= 1
 				 AND s.first_message IS NOT NULL
 				THEN octet_length(s.first_message)
 			END AS first_message_length
 		 FROM sessions s
 		 LEFT JOIN messages first_user ON first_user.id =
-			CASE WHEN ` + AutomationTurnsSQL + ` <= 1 THEN (
+			CASE WHEN s.user_message_count <= 1 THEN (
 				SELECT m.id
 				FROM messages m
 				WHERE m.session_id = s.id
@@ -276,7 +276,7 @@ func auditAutomatedMatchingHash(ctx context.Context,
 				s.session_kind,
 				s.entrypoint,
 				s.first_message,
-				`+AutomationTurnsSQL+`,
+				s.user_message_count,
 				s.is_automated,
 				(
 					SELECT m.content

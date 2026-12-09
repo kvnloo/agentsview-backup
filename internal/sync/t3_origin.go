@@ -16,10 +16,8 @@ import (
 )
 
 type t3OriginKey struct {
-	agent parser.AgentType
-	id    string
-	text  string
-	turn  string
+	text string
+	turn string
 }
 
 type t3OriginThreadKey struct {
@@ -158,34 +156,28 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 	for i, id := range providerThreadIDs {
 		args[i] = id
 	}
-	rows, err := c.database.QueryContext(ctx, `SELECT p.provider, json_extract(p.payload_json, '$.nativeThreadRef.nativeId'), json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), json_extract(t.payload_json, '$.nativeTurnRef.nativeId')
+	rows, err := c.database.QueryContext(ctx, `SELECT json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), json_extract(t.payload_json, '$.nativeTurnRef.nativeId')
 		FROM orchestration_v2_projection_runs r
-		JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
 		JOIN orchestration_v2_projection_messages m ON m.message_id=json_extract(r.payload_json, '$.userMessageId')
-		LEFT JOIN orchestration_v2_projection_provider_turns t ON t.provider_thread_id=p.provider_thread_id AND t.node_id=json_extract(r.payload_json, '$.rootNodeId')
-		WHERE m.role='user' AND p.provider_thread_id IN (`+placeholders+`)`, args...)
+		LEFT JOIN orchestration_v2_projection_provider_turns t ON t.provider_thread_id=r.provider_thread_id AND t.node_id=json_extract(r.payload_json, '$.rootNodeId')
+		WHERE m.role='user' AND r.provider_thread_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var provider string
-		var id, text, sender, scheduled, turn sql.NullString
-		if rows.Scan(&provider, &id, &text, &sender, &scheduled, &turn) != nil {
+		var text, sender, scheduled, turn sql.NullString
+		if rows.Scan(&text, &sender, &scheduled, &turn) != nil {
 			return nil
 		}
-		if !id.Valid || !text.Valid || !t3Command(text.String) {
+		if !text.Valid || !t3Command(text.String) {
 			continue
-		}
-		agent := parser.AgentCodex
-		if provider == "claudeAgent" {
-			agent = parser.AgentClaude
 		}
 		origin := t3OriginHuman
 		if sender.String == "agent" || scheduled.Valid && scheduled.String != "" {
 			origin = t3OriginAgent
 		}
-		key := t3OriginKey{agent, id.String, text.String, ""}
+		key := t3OriginKey{text.String, ""}
 		origins[key] |= origin
 		if agent == parser.AgentCodex && turn.Valid && turn.String != "" {
 			origins[key] |= t3OriginHasTurn
@@ -225,7 +217,7 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	for _, m := range messages {
 		if m.Role == parser.RoleUser && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) && t3Command(m.Content) {
 			counts[m.Content]++
-			turnCounts[t3OriginKey{agent, "", m.Content, m.CodexOrigin.TurnID}]++
+			turnCounts[t3OriginKey{m.Content, m.CodexOrigin.TurnID}]++
 		}
 	}
 	for i := range messages {
@@ -240,13 +232,13 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 				return
 			}
 		}
-		key := t3OriginKey{agent, nativeID, m.Content, ""}
+		key := t3OriginKey{m.Content, ""}
 		origin := origins[key]
 		unique := counts[m.Content] == 1
 		if agent == parser.AgentCodex && m.CodexOrigin.TurnID != "" && origin&t3OriginHasTurn != 0 {
 			key.turn = m.CodexOrigin.TurnID
 			origin = origins[key]
-			unique = turnCounts[t3OriginKey{agent, "", m.Content, key.turn}] == 1
+			unique = turnCounts[key] == 1
 		}
 		if unique && origin == t3OriginAgent {
 			m.SourceSubtype = parser.SourceSubtypeHarnessMessage

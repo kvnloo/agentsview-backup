@@ -398,7 +398,7 @@ const usageReplyBoundarySource = "usage_reply_boundary"
 // usageOnlyMessage retains only content-free reply boundaries and usage facts.
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
 	// Every provider keeps a content-free delivery marker for the one-shot filter.
-	delivered := parser.IsHarnessDelivery(parser.RoleType(message.Role), message.IsSystem, message.SourceSubtype)
+	delivered := message.Role == "user" && !message.IsSystem && message.SourceSubtype == parser.SourceSubtypeHarnessMessage
 	if delivered || keepBoundaries && message.Role == "user" && !message.IsSystem && parser.CountsAsPrompt(message.SourceSubtype) {
 		boundary := Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp}
 		if keepBoundaries && parser.CountsAsPrompt(message.SourceSubtype) {
@@ -579,8 +579,8 @@ func updateUsageOnlyAutomationTx(
 	var automated bool
 	var sessionKind, entrypoint string
 	err := tx.QueryRow(
-		`SELECT `+AutomationTurnsSQL+`, is_automated, session_kind, entrypoint
-		   FROM sessions s WHERE id = ?`,
+		`SELECT user_message_count, is_automated, session_kind, entrypoint
+		   FROM sessions WHERE id = ?`,
 		sessionID,
 	).Scan(&userMessageCount, &automated, &sessionKind, &entrypoint)
 	if err != nil {

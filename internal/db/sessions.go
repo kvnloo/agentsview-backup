@@ -1802,7 +1802,8 @@ const upsertSessionSQL = upsertSessionBaseSQL + `,
 func sessionIsAutomated(s Session) bool {
 	return s.IsAutomated ||
 		IsAutomatedSessionMetadata(s.SessionKind, s.Entrypoint) ||
-		(s.UserMessageCount <= 1 && s.FirstMessage != nil &&
+		(s.UserMessageCount <= 1 &&
+			s.FirstMessage != nil &&
 			IsAutomatedSession(*s.FirstMessage))
 }
 

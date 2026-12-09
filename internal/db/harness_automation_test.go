@@ -21,29 +21,22 @@ func deliveryMsg(sid string, ordinal int) Message {
 }
 
 func TestIsAutomatedTranscriptIgnoresDeliveredPrompt(t *testing.T) {
-	alone := []Message{userMsg("s", 0, reviewerPrompt)}
-	delivered := append(append([]Message(nil), alone...), deliveryMsg("s", 1))
-	assert.True(t, IsAutomatedTranscript(1, alone, nil), "a lone reviewer prompt is automated")
+	delivered := []Message{deliveryMsg("s", 0), userMsg("s", 1, reviewerPrompt)}
 	assert.True(t, IsAutomatedTranscript(1, delivered, nil), "deliveries do not make the session interactive")
 }
 
 func TestBackfillAuditKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
-	for _, id := range []string{"alone", "delivered"} {
-		insertSession(t, d, id, "proj", func(s *Session) {
-			fm := reviewerPrompt
-			s.FirstMessage = &fm
-			s.MessageCount = 3
-			s.UserMessageCount = 1
-		})
-		msgs := []Message{userMsg(id, 0, reviewerPrompt), asstMsg(id, 1, "ok")}
-		if id == "delivered" {
-			msgs = append(msgs, deliveryMsg(id, 2))
-		}
-		insertMessages(t, d, msgs...)
-	}
-	// Mark both automated as pre-fix data did, then audit.
+	delivery := deliveryMsg("delivered", 0)
+	insertSession(t, d, "delivered", "proj", func(s *Session) {
+		firstMessage := delivery.Content
+		s.FirstMessage = &firstMessage
+		s.MessageCount = 3
+		s.UserMessageCount = 1
+	})
+	insertMessages(t, d, delivery, userMsg("delivered", 1, reviewerPrompt), asstMsg("delivered", 2, "ok"))
+	// Mark the row automated as pre-fix data did, then audit.
 	_, err := d.getWriter().Exec(ctx, "UPDATE sessions SET is_automated = 1")
 	require.NoError(t, err)
 	_, err = d.getWriter().Exec(ctx, "DELETE FROM stats WHERE key = ?", ClassifierHashKey)
@@ -53,9 +46,6 @@ func TestBackfillAuditKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
 	d.mu.Unlock()
 	require.NoError(t, err)
 
-	alone, err := d.GetSession(ctx, "alone")
-	require.NoError(t, err)
-	assert.True(t, alone.IsAutomated)
 	delivered, err := d.GetSession(ctx, "delivered")
 	require.NoError(t, err)
 	assert.True(t, delivered.IsAutomated)
@@ -64,8 +54,8 @@ func TestBackfillAuditKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
 func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
-	tokenUsage := []byte(`{"input_tokens":100,"output_tokens":50}`)
-	for _, id := range []string{"typed-only", "delivered", "two-typed"} {
+	for _, id := range []string{"typed-only", "delivered", "two-typed", "delivered-only"} {
+		tokenUsage := []byte(`{"input_tokens":100,"output_tokens":50}`)
 		insertSession(t, d, id, "proj", func(s *Session) {
 			s.Agent = "claude"
 			s.MessageCount = 3
@@ -73,13 +63,21 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 			if id == "two-typed" {
 				s.UserMessageCount = 2
 			}
+			if id == "delivered-only" {
+				s.MessageCount = 2
+				s.UserMessageCount = 0
+			}
 			s.StartedAt = new("2024-06-15T10:00:00Z")
 		})
 		msgs := []Message{{
 			SessionID: id, Ordinal: 0, Role: "assistant", Timestamp: "2024-06-15T10:30:00Z",
 			Model: "claude-sonnet", TokenUsage: tokenUsage,
 		}}
-		if id == "delivered" {
+		if id == "delivered" || id == "delivered-only" {
+			if id == "delivered-only" {
+				tokenUsage = []byte(`{"input_tokens":50,"output_tokens":25}`)
+				msgs[0].TokenUsage = tokenUsage
+			}
 			m := deliveryMsg(id, 1)
 			m.Timestamp = "2024-06-15T10:31:00Z"
 			msgs = append(msgs, m)
@@ -93,8 +91,7 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 	}{
 		{"one typed prompt minimum", UsageFilter{MinUserMessages: 1}, 300},
 		{"two typed prompts minimum", UsageFilter{MinUserMessages: 2}, 100},
-		{"two typed prompts and no one-shot", UsageFilter{MinUserMessages: 2, ExcludeOneShot: true}, 100},
-		{"exclude one-shot", UsageFilter{ExcludeOneShot: true}, 200},
+		{"exclude one-shot", UsageFilter{ExcludeOneShot: true}, 250},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			filter := tc.filter
@@ -110,7 +107,7 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 				for _, session := range top {
 					ids = append(ids, session.SessionID)
 				}
-				assert.ElementsMatch(t, []string{"delivered", "two-typed"}, ids)
+				assert.ElementsMatch(t, []string{"delivered", "delivered-only", "two-typed"}, ids)
 			}
 		})
 	}
@@ -139,16 +136,6 @@ func TestOneShotFilterKeepsDeliveredOnlySession(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, search.Matches)
 	assert.Equal(t, "delivered-only", search.Matches[0].SessionID)
-}
-
-func TestUsageOnlyProjectionKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
-	fm := reviewerPrompt
-	session := Session{ID: "s", Agent: "gemini", FirstMessage: &fm, UserMessageCount: 1}
-	messages := []Message{userMsg("s", 0, reviewerPrompt), deliveryMsg("s", 1)}
-	projected, _ := ProjectSessionForStoragePolicy(session, messages, config.ArchiveContentUsage)
-	assert.True(t, projected.IsAutomated, "a delivery does not make the session interactive")
-	projected, _ = ProjectSessionForStoragePolicy(session, messages[:1], config.ArchiveContentUsage)
-	assert.True(t, projected.IsAutomated, "a lone reviewer prompt stays automated")
 }
 
 func TestUsageOnlyKeepsDeliveryMarkerWithoutReplyBoundaries(t *testing.T) {

@@ -40,6 +40,7 @@ func TestBuildSessionFilterSQLRendersEquivalentDialectFilters(t *testing.T) {
 		HasSecret:            true,
 		SecretsRulesVersions: []string{"v1", "", "v2"},
 		Termination:          "clean,awaiting_user",
+		ExcludeOneShot:       true,
 	}
 
 	tests := []struct {
@@ -67,6 +68,7 @@ func TestBuildSessionFilterSQLRendersEquivalentDialectFilters(t *testing.T) {
 				"message_count >= ?",
 				"message_count <= ?",
 				"user_message_count >= ?",
+				"(user_message_count > 1 OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id AND m.role = 'user' AND m.source_subtype = 'harness_message'))",
 				"(termination_status = 'clean' OR termination_status = 'awaiting_user')",
 				"AND is_automated = 1",
 				"outcome IN (?,?)",
@@ -94,6 +96,7 @@ func TestBuildSessionFilterSQLRendersEquivalentDialectFilters(t *testing.T) {
 				"message_count >= $12",
 				"message_count <= $13",
 				"user_message_count >= $14",
+				"(user_message_count > 1 OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id AND m.role = 'user' AND m.source_subtype = 'harness_message'))",
 				"(termination_status = 'clean' OR termination_status = 'awaiting_user')",
 				"AND is_automated = TRUE",
 				"outcome IN ($15,$16)",

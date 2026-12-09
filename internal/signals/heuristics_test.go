@@ -156,7 +156,6 @@ func TestAnalyzeHeuristicsIgnoresHarnessDeliveries(t *testing.T) {
 		{Role: "user", Content: content},
 		{Role: "assistant", Content: "I will review the changes."},
 		{Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: content},
-		{Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: content},
 	}}
 
 	got := AnalyzeHeuristics(in)

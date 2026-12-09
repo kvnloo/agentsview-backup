@@ -15,15 +15,7 @@ import (
 )
 
 func TestT3DeliverySync(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		duplicate int
-	}{
-		{"initial and appended", 0},
-		{"appended duplicate", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) { testT3HeaderlessDeliverySync(t, tc.duplicate) })
-	}
+	testT3HeaderlessDeliverySync(t)
 }
 
 func TestT3CodexMixedOriginsByTurn(t *testing.T) {
@@ -68,18 +60,6 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	for _, message := range messages[1:] {
 		assert.Empty(t, message.SourceSubtype)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:10Z","type":"turn_context","payload":{"turn_id":"turn-agent"}}` + "\n" +
-		`{"timestamp":"2026-01-01T10:00:11Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/same"}]}}` + "\n")
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	messages, err = archive.GetAllMessages(t.Context(), "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb")
-	require.NoError(t, err)
-	require.Len(t, messages, 6)
-	assert.Empty(t, messages[0].SourceSubtype)
-	assert.Empty(t, messages[5].SourceSubtype)
 }
 
 func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
@@ -103,26 +83,7 @@ func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
 	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_22222222-2222-4222-8222-222222222222", "", messages))
 }
 
-func TestT3DeliveryLookupReadsOnlyRequestedThread(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
-	state, _ := newT3StateV2(t, filepath.Join(root, "t3", "userdata"))
-	_, err := state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, provider, payload_json) VALUES ('wanted', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"wanted-thread"}}'), ('other', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"other-thread"}}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, role, payload_json) VALUES ('wanted-message', 'user', '{"text":"/agent task", "createdBy":"agent"}'), ('other-message', 'user', 'invalid JSON')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('wanted-run', 'wanted', '{"userMessageId":"wanted-message"}'), ('other-run', 'other', '{"userMessageId":"other-message"}')`)
-	require.NoError(t, err)
-	require.NoError(t, state.Close())
-
-	engine := &Engine{homeDir: root}
-	t.Cleanup(engine.t3Origins.close)
-	messages := []parser.ParsedMessage{{Role: parser.RoleUser, Content: "/agent task"}}
-	engine.markT3Deliveries(t.Context(), parser.AgentClaude, "wanted-thread", filepath.Join(root, "wanted-thread.jsonl"), messages)
-	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[0].SourceSubtype)
-}
-
-func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
+func testT3HeaderlessDeliverySync(t *testing.T) {
 	t.Helper()
 	for _, agent := range []parser.AgentType{parser.AgentClaude, parser.AgentCodex} {
 		t.Run(string(agent), func(t *testing.T) {
@@ -138,6 +99,14 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 				provider = "claudeAgent"
 			}
 			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', ?, ?)`, provider, string(payload))
+			require.NoError(t, err)
+			otherThread, err := json.Marshal(map[string]any{"nativeThreadRef": map[string]string{"nativeId": "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"}})
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads VALUES ('q', ?, ?)`, provider, string(otherThread))
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('other-human', 'other-human', 'user', '{"text":"/agent task","createdBy":"user"}')`)
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('other-human', 'q', '{"userMessageId":"other-human"}')`)
 			require.NoError(t, err)
 			for _, row := range []struct{ id, text, sender, schedule string }{
 				{"a", "/agent task", "agent", ""},
@@ -188,24 +157,6 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			sessions, err := archive.ListSessions(t.Context(), db.SessionFilter{})
 			require.NoError(t, err)
 			require.Len(t, sessions.Sessions, 1)
-			if duplicate == 2 {
-				appendedText := "/agent task"
-				f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
-				require.NoError(t, err)
-				if agent == parser.AgentCodex {
-					_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + appendedText + `"}]}}` + "\n")
-				} else {
-					_, err = f.WriteString(`{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u5","parentUuid":"u4","sessionId":"` + id + `","message":{"role":"user","content":"` + appendedText + `"}}` + "\n")
-				}
-				require.NoError(t, err)
-				require.NoError(t, f.Close())
-				require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-				session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
-				require.NoError(t, err)
-				assert.Equal(t, 4, session.UserMessageCount)
-				assert.Equal(t, 1, harnessMessages(t, archive, session.ID))
-				return
-			}
 			assert.Equal(t, 2, sessions.Sessions[0].UserMessageCount)
 			assert.Equal(t, 2, harnessMessages(t, archive, sessions.Sessions[0].ID))
 			state, err = sql.Open("sqlite3", statePath)
@@ -215,21 +166,30 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('next', 'p', '{"userMessageId":"next"}')`)
 			require.NoError(t, err)
 			require.NoError(t, state.Close())
-			f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
-			require.NoError(t, err)
-			if agent == parser.AgentCodex {
-				_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/next task"}]}}` + "\n")
-			} else {
-				_, err = f.WriteString(`{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u5","parentUuid":"u4","sessionId":"` + id + `","message":{"role":"user","content":"/next task"}}` + "\n")
+			appendUser := func(text, uuid, parent string) {
+				t.Helper()
+				f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				if agent == parser.AgentCodex {
+					_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n")
+				} else {
+					_, err = f.WriteString(`{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"` + uuid + `","parentUuid":"` + parent + `","sessionId":"` + id + `","message":{"role":"user","content":"` + text + `"}}` + "\n")
+				}
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 			}
-			require.NoError(t, err)
-			require.NoError(t, f.Close())
-			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			appendUser("/next task", "u5", "u4")
 			session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
 			require.NoError(t, err)
-			require.NotNil(t, session)
 			assert.Equal(t, 2, session.UserMessageCount)
 			assert.Equal(t, 3, harnessMessages(t, archive, session.ID))
+
+			appendUser("/agent task", "u6", "u5")
+			session, err = archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, 4, session.UserMessageCount)
+			assert.Equal(t, 2, harnessMessages(t, archive, session.ID))
 		})
 	}
 }

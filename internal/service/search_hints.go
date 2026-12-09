@@ -190,7 +190,7 @@ func hintSessions(ctx context.Context, svc SessionService, lookups []hintLookup)
 			var single []string
 			for _, s := range list.Sessions {
 				rows[s.ID] = s
-				if s.UserMessageCount == 1 {
+				if s.UserMessageCount <= 1 {
 					single = append(single, s.ID)
 				}
 			}
@@ -213,9 +213,8 @@ func hintSessions(ctx context.Context, svc SessionService, lookups []hintLookup)
 	return rows, nil
 }
 
-// markDelivered gives a session with one typed prompt and a harness delivery
-// the two turns the one-shot gate counts, by asking the list which of ids
-// passes that gate.
+// markDelivered gives a session with a harness delivery the second turn the
+// one-shot gate counts, by asking the list which of ids passes that gate.
 func markDelivered(ctx context.Context, svc SessionService, ids []string, rows map[string]db.Session) error {
 	if len(ids) == 0 {
 		return nil

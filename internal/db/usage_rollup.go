@@ -1146,15 +1146,16 @@ func bakedUsageSession(session usageQuerySession) usageBakedSession {
 	return usageBakedSession{session.Agent, session.StartedAt, session.Project, session.Machine, session.GitBranch, session.GroupKey, groupLabel, session.IsAutomated, bakedUserMessageCount(session)}
 }
 
-// usageDeliveredSingleTurn is the baked user_message_count of a session with
-// one typed prompt and a harness delivery. Every other session bakes its typed
-// count, so the minimum-prompt filter keeps reading prompts alone and only the
-// one-shot filter treats this value as a second turn.
-const usageDeliveredSingleTurn = -1
+// Delivered sentinels preserve typed-prompt counts while letting the one-shot
+// filter treat any harness delivery as another turn.
+const (
+	usageDeliveredSingleTurn = -1
+	usageDeliveredOnly       = usageDeliveredSingleTurn - 1
+)
 
 func bakedUserMessageCount(session usageQuerySession) int {
-	if session.UserMessageCount == 1 && session.HarnessDelivered {
-		return usageDeliveredSingleTurn
+	if session.HarnessDelivered && session.UserMessageCount <= 1 {
+		return usageDeliveredOnly + session.UserMessageCount
 	}
 	return session.UserMessageCount
 }

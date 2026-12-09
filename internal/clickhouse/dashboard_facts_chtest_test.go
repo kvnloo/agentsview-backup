@@ -59,7 +59,7 @@ func TestDashboardFactsMatchMessageScans(t *testing.T) {
 		msg("facts-rich", 7, "assistant", "done", "",
 			db.ToolCall{ToolName: "Skill", Category: "Skill", SkillName: "review", ToolUseID: "s2", InputJSON: `{}`}),
 	}
-	rich = append(rich, msg("facts-rich", 8, "user", "delivery", "2026-03-02T15:03:00Z"))
+	rich = append(rich, msg("facts-rich", 8, "user", "this is still broken!!! why did the agent do that", "2026-03-02T15:03:00Z"))
 	rich[8].SourceSubtype = parser.SourceSubtypeHarnessMessage
 	rich[1].SourceSubtype = hook
 	rich[1].IsSystem = true

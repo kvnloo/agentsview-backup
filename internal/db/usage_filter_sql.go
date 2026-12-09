@@ -25,7 +25,7 @@ func BuildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) [
 }
 
 // buildBakedUsageSessionFilter filters usage cache rows, whose user_message_count
-// holds usageDeliveredSingleTurn for one typed prompt plus a harness delivery.
+// holds a delivered sentinel for sessions with at most one typed prompt.
 func buildBakedUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) []string {
 	return buildUsageSessionFilter(f, b, sessionID, true)
 }
@@ -68,7 +68,8 @@ func buildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string, b
 	falseLiteral := b.dialect.falseLiteral
 	automated := "COALESCE(s.is_automated, " + falseLiteral + ")"
 	if f.ExcludeOneShot {
-		pred := "(s.user_message_count > 1 OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) + ")"
+		pred := "(s.user_message_count > 1 OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) +
+			" OR s.user_message_count = " + strconv.Itoa(usageDeliveredOnly) + ")"
 		if !baked {
 			pred = b.dialect.multiTurnSQL(func(col string) string { return "s." + col }, "s.id")
 		}

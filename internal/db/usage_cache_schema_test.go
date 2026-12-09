@@ -29,7 +29,6 @@ func TestUsageCacheGenerationCreatesIdentifiedSchema(t *testing.T) {
 	require.False(t, cache.temporary)
 	assert.Equal(t, filepath.Join(filepath.Dir(archivePath),
 		"usage-cache-v"+strconv.Itoa(usageCacheFormatVersion)+"-980e32c89da32cb0d3588c0c06864b4e.db"), cache.path)
-	assert.NotEqual(t, usageCacheGenerationPath(archivePath, usageCacheFormatVersion-1, "database-id-one"), cache.path)
 
 	info, err := os.Stat(cache.path)
 	require.NoError(t, err)

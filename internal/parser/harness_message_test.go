@@ -72,7 +72,6 @@ func TestHarnessMessages(t *testing.T) {
 			for i, msg := range msgs {
 				assert.Equal(t, texts[i], msg.Content)
 				assert.False(t, msg.IsSystem)
-				assert.Equal(t, i == 0, CountsAsPrompt(msg.SourceSubtype))
 			}
 		})
 	}

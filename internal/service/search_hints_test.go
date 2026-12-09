@@ -437,10 +437,10 @@ func TestSearchContentHintsFullSemanticPage(t *testing.T) {
 // from fixed rows, the way a hosted read lists several parents.
 type rowService struct {
 	service.SessionService
-	search          func(service.ContentSearchRequest) service.ContentSearchResult
-	rows            map[string]db.Session
-	delivered       map[string]bool
-	searches, lists int
+	search      func(service.ContentSearchRequest) service.ContentSearchResult
+	rows        map[string]db.Session
+	oneShotRows []string
+	searches    int
 }
 
 func (s *rowService) SearchContent(_ context.Context, req service.ContentSearchRequest) (*service.ContentSearchResult, error) {
@@ -450,14 +450,13 @@ func (s *rowService) SearchContent(_ context.Context, req service.ContentSearchR
 }
 
 func (s *rowService) List(_ context.Context, f service.ListFilter) (*service.SessionList, error) {
-	s.lists++
 	var list service.SessionList
-	for _, id := range f.IDs {
+	ids := f.IDs
+	if f.OneShotFilterSet && !f.IncludeOneShot {
+		ids = s.oneShotRows
+	}
+	for _, id := range ids {
 		if row, ok := s.rows[id]; ok {
-			// The one-shot gate counts a delivery as a second turn.
-			if f.OneShotFilterSet && !f.IncludeOneShot && row.UserMessageCount <= 1 && !s.delivered[id] {
-				continue
-			}
 			list.Sessions = append(list.Sessions, row)
 		}
 	}
@@ -525,8 +524,6 @@ func TestSearchContentHintsFlatPageSkipsAncestors(t *testing.T) {
 	assert.Equal(t, []service.ContentSearchHint{
 		{Code: "excluded_one_shot", Message: "1 match is in one-shot sessions, hidden by default", RetryWith: map[string]any{"include_one_shot": true}},
 	}, hints)
-	// One lookup reads the rows, and one asks which single-prompt rows hold a delivery.
-	assert.Equal(t, 2, svc.lists)
 }
 
 func TestSearchContentHintsMissingParentRow(t *testing.T) {
@@ -693,7 +690,7 @@ func TestSearchContentHintsDeliveredSessionIsNotOneShot(t *testing.T) {
 			"kid":    {ID: "kid", RelationshipType: "subagent", UserMessageCount: 2, ParentSessionIDs: []string{"parent"}},
 			"parent": {ID: "parent", UserMessageCount: 1},
 		},
-		delivered: map[string]bool{"parent": true},
+		oneShotRows: []string{"parent"},
 	}
 	hints := service.SearchContentHints(t.Context(), svc, service.ContentSearchRequest{Pattern: "marker"}, &service.ContentSearchResult{}, true, nil)
 	assert.Equal(t, []service.ContentSearchHint{

@@ -3,7 +3,7 @@
 package postgres
 
 import (
-	"regexp"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -139,25 +139,43 @@ func TestSessionExclusionCounts(t *testing.T) {
 		query, args := db.BuildSessionExclusionCountsSQL(db.SessionFilter{
 			ExcludeOneShot: true, ExcludeAutomated: true, IncludeChildren: true,
 		}, db.PostgresQueryDialect())
-		rows, err := store.DB().QueryContext(t.Context(), "EXPLAIN "+query, args...)
+		rows, err := store.DB().QueryContext(t.Context(), "EXPLAIN (FORMAT JSON) "+query, args...)
 		require.NoError(t, err)
 		defer rows.Close()
-		var plan []string
-		for rows.Next() {
-			var line string
-			require.NoError(t, rows.Scan(&line))
-			plan = append(plan, line)
+		require.True(t, rows.Next())
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		var plan []any
+		require.NoError(t, json.Unmarshal(raw, &plan))
+		require.Len(t, plan, 1)
+		var hasPerRowSubplan func(any) bool
+		hasPerRowSubplan = func(value any) bool {
+			switch node := value.(type) {
+			case map[string]any:
+				for key, child := range node {
+					if strings.Contains(key, "Filter") {
+						if expression, ok := child.(string); ok {
+							expression = strings.ReplaceAll(expression, "hashed SubPlan", "")
+							if strings.Contains(expression, "SubPlan") {
+								return true
+							}
+						}
+					}
+					if hasPerRowSubplan(child) {
+						return true
+					}
+				}
+			case []any:
+				for _, child := range node {
+					if hasPerRowSubplan(child) {
+						return true
+					}
+				}
+			}
+			return false
 		}
-		// A hashed subplan builds once, like the delivery lookup. Any other
-		// subplan runs once per session row.
-		text := strings.Join(plan, "\n")
-		hashed := map[string]bool{}
-		for _, match := range regexp.MustCompile(`hashed SubPlan (\d+)`).FindAllStringSubmatch(text, -1) {
-			hashed[match[1]] = true
-		}
-		for _, match := range regexp.MustCompile(`SubPlan (\d+)`).FindAllStringSubmatch(text, -1) {
-			require.True(t, hashed[match[1]], "subplan %s runs once per row", match[1])
-		}
+		// A hashed subplan builds once; an ordinary subplan runs per session.
+		require.False(t, hasPerRowSubplan(plan), "query plan contains a per-row subplan")
 		require.NoError(t, rows.Err())
 	})
 }

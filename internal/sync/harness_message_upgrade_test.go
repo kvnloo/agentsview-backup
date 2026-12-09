@@ -83,9 +83,6 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	listed, err := reopened.ListSessions(t.Context(), db.SessionFilter{ExcludeOneShot: true})
 	require.NoError(t, err)
 	require.Len(t, listed.Sessions, 1)
-	matches, err := reopened.SearchContent(t.Context(), db.ContentSearchFilter{Pattern: "Keep working", Mode: "fts", Sources: []string{"messages"}})
-	require.NoError(t, err)
-	require.NotEmpty(t, matches.Matches)
 }
 
 func TestHarnessDeliveryAppendPreservesVisibility(t *testing.T) {

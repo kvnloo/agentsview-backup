@@ -79,39 +79,6 @@ func TestBackfillAuditKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
 	assert.False(t, delivered.IsAutomated)
 }
 
-func TestUsageExcludeOneShotKeepsDeliveredSession(t *testing.T) {
-	d := testDB(t)
-	ctx := t.Context()
-	tokenUsage := []byte(`{"input_tokens":100,"output_tokens":50}`)
-	for _, id := range []string{"typed-only", "delivered"} {
-		insertSession(t, d, id, "proj", func(s *Session) {
-			s.Agent = "claude"
-			s.MessageCount = 3
-			s.UserMessageCount = 1
-			s.StartedAt = new("2024-06-15T10:00:00Z")
-		})
-		msgs := []Message{{
-			SessionID: id, Ordinal: 0, Role: "assistant", Timestamp: "2024-06-15T10:30:00Z",
-			Model: "claude-sonnet", TokenUsage: tokenUsage,
-		}}
-		if id == "delivered" {
-			m := deliveryMsg(id, 1)
-			m.Timestamp = "2024-06-15T10:31:00Z"
-			msgs = append(msgs, m)
-		}
-		insertMessages(t, d, msgs...)
-	}
-	filter := UsageFilter{From: "2024-06-01", To: "2024-06-30", ExcludeOneShot: true}
-	warmJournaledUsage(t, d, filter)
-	daily, err := d.GetDailyUsage(ctx, filter)
-	require.NoError(t, err)
-	assert.Equal(t, 100, daily.Totals.InputTokens, "only the delivered session shows by default")
-	top, err := d.GetTopSessionsByCost(ctx, filter, 10)
-	require.NoError(t, err)
-	require.Len(t, top, 1)
-	assert.Equal(t, "delivered", top[0].SessionID)
-}
-
 func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
@@ -145,6 +112,7 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 		{"one typed prompt minimum", UsageFilter{MinUserMessages: 1}, 300},
 		{"two typed prompts minimum", UsageFilter{MinUserMessages: 2}, 100},
 		{"two typed prompts and no one-shot", UsageFilter{MinUserMessages: 2, ExcludeOneShot: true}, 100},
+		{"exclude one-shot", UsageFilter{ExcludeOneShot: true}, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			filter := tc.filter
@@ -153,6 +121,15 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 			daily, err := d.GetDailyUsage(ctx, filter)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, daily.Totals.InputTokens)
+			if tc.name == "exclude one-shot" {
+				top, err := d.GetTopSessionsByCost(ctx, filter, 10)
+				require.NoError(t, err)
+				var ids []string
+				for _, session := range top {
+					ids = append(ids, session.SessionID)
+				}
+				assert.ElementsMatch(t, []string{"delivered", "two-typed"}, ids)
+			}
 		})
 	}
 }

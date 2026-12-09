@@ -214,9 +214,8 @@ func TestSearchContent_HintsApplyLegacyActivityFilter(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/v1/sessions" {
-					// The delivery lookup asks which sessions pass the one-shot
-					// gate; none holds a delivery.
-					if r.URL.Query().Get("include_automated") == "true" {
+					if r.URL.Query().Get("include_one_shot") == "false" {
+						// Neither one-prompt session passes the one-shot gate.
 						_, _ = w.Write([]byte(`{"sessions":[]}`))
 						return
 					}

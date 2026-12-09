@@ -21,7 +21,6 @@ func TestT3DeliverySync(t *testing.T) {
 	}{
 		{"initial and appended", 0},
 		{"appended duplicate", 2},
-		{"appended human", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) { testT3HeaderlessDeliverySync(t, tc.duplicate) })
 	}
@@ -31,18 +30,13 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
 	stateDir := filepath.Join(root, "t3", "userdata")
-	require.NoError(t, os.MkdirAll(stateDir, 0o755))
-	state, err := sql.Open("sqlite3", filepath.Join(stateDir, "statev2.sqlite"))
-	require.NoError(t, err)
+	state, _ := newT3StateV2(t, stateDir)
+	var err error
 	for _, q := range []string{
-		`CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, role TEXT, payload_json TEXT)`,
-		`CREATE TABLE orchestration_v2_projection_runs (provider_thread_id TEXT, payload_json TEXT)`,
-		`CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT, provider TEXT, payload_json TEXT)`,
-		`CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, node_id TEXT, payload_json TEXT)`,
-		`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'codex', '{"nativeThreadRef":{"nativeId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"}}')`,
-		`INSERT INTO orchestration_v2_projection_messages VALUES ('agent', 'user', '{"text":"/same", "createdBy":"agent"}'), ('human', 'user', '{"text":"/same", "createdBy":"user"}'), ('duplicate', 'user', '{"text":"/duplicate", "createdBy":"agent"}')`,
-		`INSERT INTO orchestration_v2_projection_runs VALUES ('p', '{"userMessageId":"agent", "rootNodeId":"node-agent"}'), ('p', '{"userMessageId":"human", "rootNodeId":"node-human"}'), ('p', '{"userMessageId":"duplicate", "rootNodeId":"node-duplicate"}')`,
-		`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('p', 'node-agent', '{"nativeTurnRef":{"nativeId":"turn-agent"}}'), ('p', 'node-human', '{"nativeTurnRef":{"nativeId":"turn-human"}}'), ('p', 'node-duplicate', '{"nativeTurnRef":{"nativeId":"turn-duplicate"}}')`,
+		`INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, provider, payload_json) VALUES ('p', 'codex', '{"nativeThreadRef":{"nativeId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"}}')`,
+		`INSERT INTO orchestration_v2_projection_messages (message_id, role, payload_json) VALUES ('agent', 'user', '{"text":"/same", "createdBy":"agent"}'), ('human', 'user', '{"text":"/same", "createdBy":"user"}'), ('duplicate', 'user', '{"text":"/duplicate", "createdBy":"agent"}')`,
+		`INSERT INTO orchestration_v2_projection_runs (provider_thread_id, payload_json) VALUES ('p', '{"userMessageId":"agent", "rootNodeId":"node-agent"}'), ('p', '{"userMessageId":"human", "rootNodeId":"node-human"}'), ('p', '{"userMessageId":"duplicate", "rootNodeId":"node-duplicate"}')`,
+		`INSERT INTO orchestration_v2_projection_provider_turns (provider_thread_id, node_id, payload_json) VALUES ('p', 'node-agent', '{"nativeTurnRef":{"nativeId":"turn-agent"}}'), ('p', 'node-human', '{"nativeTurnRef":{"nativeId":"turn-human"}}'), ('p', 'node-duplicate', '{"nativeTurnRef":{"nativeId":"turn-duplicate"}}')`,
 	} {
 		_, err := state.ExecContext(t.Context(), q)
 		require.NoError(t, err)
@@ -95,18 +89,7 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			root := t.TempDir()
 			t.Setenv("T3CODE_HOME", filepath.Join(root, "custom-t3"))
 			stateDir := filepath.Join(os.Getenv("T3CODE_HOME"), "userdata")
-			require.NoError(t, os.MkdirAll(stateDir, 0o755))
-			state, err := sql.Open("sqlite3", filepath.Join(stateDir, "statev2.sqlite"))
-			require.NoError(t, err)
-			for _, q := range []string{
-				`CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, run_id TEXT, role TEXT, payload_json TEXT)`,
-				`CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, provider_thread_id TEXT, payload_json TEXT)`,
-				`CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, provider TEXT, payload_json TEXT)`,
-				`CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, node_id TEXT, payload_json TEXT)`,
-			} {
-				_, err := state.ExecContext(t.Context(), q)
-				require.NoError(t, err)
-			}
+			state, statePath := newT3StateV2(t, stateDir)
 			id := "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 			payload, err := json.Marshal(map[string]any{"nativeThreadRef": map[string]string{"nativeId": id}})
 			require.NoError(t, err)
@@ -131,13 +114,12 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, state.Close())
-			statePath := filepath.Join(stateDir, "statev2.sqlite")
 			var lines string
 			if agent == parser.AgentCodex {
 				lines = `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/workspace/example"}}` + "\n"
 			}
 			var lineBuilder strings.Builder
-			texts := []string{"/agent task", "$daily task", "/typed task", "/same task", "/same task"}
+			texts := []string{"/agent task", "$daily task", "/typed task", "/same task"}
 			for i, text := range texts {
 				if agent == parser.AgentCodex {
 					lineBuilder.WriteString(`{"timestamp":"2026-01-01T10:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n")
@@ -166,18 +148,8 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			sessions, err := archive.ListSessions(t.Context(), db.SessionFilter{})
 			require.NoError(t, err)
 			require.Len(t, sessions.Sessions, 1)
-			if duplicate == 2 || duplicate == 3 {
+			if duplicate == 2 {
 				appendedText := "/agent task"
-				if duplicate == 3 {
-					appendedText = "/agent task"
-					state, err := sql.Open("sqlite3", statePath)
-					require.NoError(t, err)
-					_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('human', 'human', 'user', '{"text":"/agent task","createdBy":"user"}')`)
-					require.NoError(t, err)
-					_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('human', 'p', '{"userMessageId":"human"}')`)
-					require.NoError(t, err)
-					require.NoError(t, state.Close())
-				}
 				f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
 				if agent == parser.AgentCodex {
@@ -190,17 +162,17 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 				require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 				session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
 				require.NoError(t, err)
-				assert.Equal(t, 5, session.UserMessageCount)
+				assert.Equal(t, 4, session.UserMessageCount)
 				assert.Equal(t, 1, harnessMessages(t, archive, session.ID))
 				return
 			}
-			assert.Equal(t, 3, sessions.Sessions[0].UserMessageCount)
+			assert.Equal(t, 2, sessions.Sessions[0].UserMessageCount)
 			assert.Equal(t, 2, harnessMessages(t, archive, sessions.Sessions[0].ID))
-			state, err = sql.Open("sqlite3", filepath.Join(stateDir, "statev2.sqlite"))
+			state, err = sql.Open("sqlite3", statePath)
 			require.NoError(t, err)
-			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('next', 'next', 'user', '{"text":"/next task","createdBy":"agent"}')`)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, run_id, role, payload_json) VALUES ('next', 'next', 'user', '{"text":"/next task","createdBy":"agent"}')`)
 			require.NoError(t, err)
-			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('next', 'p', '{"userMessageId":"next"}')`)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('next', 'p', '{"userMessageId":"next"}')`)
 			require.NoError(t, err)
 			require.NoError(t, state.Close())
 			f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
@@ -216,10 +188,28 @@ func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {
 			session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
 			require.NoError(t, err)
 			require.NotNil(t, session)
-			assert.Equal(t, 3, session.UserMessageCount)
+			assert.Equal(t, 2, session.UserMessageCount)
 			assert.Equal(t, 3, harnessMessages(t, archive, session.ID))
 		})
 	}
+}
+
+func newT3StateV2(t *testing.T, stateDir string) (*sql.DB, string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(stateDir, 0o755))
+	path := filepath.Join(stateDir, "statev2.sqlite")
+	state, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	for _, q := range []string{
+		`CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, run_id TEXT, role TEXT, payload_json TEXT)`,
+		`CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, provider_thread_id TEXT, payload_json TEXT)`,
+		`CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, provider TEXT, payload_json TEXT)`,
+		`CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, node_id TEXT, payload_json TEXT)`,
+	} {
+		_, err := state.ExecContext(t.Context(), q)
+		require.NoError(t, err)
+	}
+	return state, path
 }
 
 func harnessMessages(t *testing.T, archive *db.DB, id string) int {

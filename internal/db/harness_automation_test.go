@@ -20,32 +20,14 @@ func deliveryMsg(sid string, ordinal int) Message {
 	return m
 }
 
-func TestIsAutomatedTranscriptIgnoresDeliveredSession(t *testing.T) {
+func TestIsAutomatedTranscriptIgnoresDeliveredPrompt(t *testing.T) {
 	alone := []Message{userMsg("s", 0, reviewerPrompt)}
 	delivered := append(append([]Message(nil), alone...), deliveryMsg("s", 1))
 	assert.True(t, IsAutomatedTranscript(1, alone, nil), "a lone reviewer prompt is automated")
-	assert.False(t, IsAutomatedTranscript(1, delivered, nil), "a delivery makes the session multi-turn")
+	assert.True(t, IsAutomatedTranscript(1, delivered, nil), "deliveries do not make the session interactive")
 }
 
-func TestUpsertKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
-	d := testDB(t)
-	for id, delivered := range map[string]bool{"alone": false, "delivered": true} {
-		insertSession(t, d, id, "proj", func(s *Session) {
-			fm := reviewerPrompt
-			s.FirstMessage = &fm
-			s.UserMessageCount = 1
-			s.RecordHarnessDelivery(delivered)
-		})
-	}
-	alone, err := d.GetSession(t.Context(), "alone")
-	require.NoError(t, err)
-	assert.True(t, alone.IsAutomated)
-	delivered, err := d.GetSession(t.Context(), "delivered")
-	require.NoError(t, err)
-	assert.False(t, delivered.IsAutomated)
-}
-
-func TestBackfillAuditKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
+func TestBackfillAuditKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
 	for _, id := range []string{"alone", "delivered"} {
@@ -76,7 +58,7 @@ func TestBackfillAuditKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
 	assert.True(t, alone.IsAutomated)
 	delivered, err := d.GetSession(ctx, "delivered")
 	require.NoError(t, err)
-	assert.False(t, delivered.IsAutomated)
+	assert.True(t, delivered.IsAutomated)
 }
 
 func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
@@ -134,12 +116,37 @@ func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 	}
 }
 
-func TestUsageOnlyProjectionKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
+func TestOneShotFilterKeepsDeliveredOnlySession(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+	insertSession(t, d, "delivered-only", "proj", func(s *Session) {
+		s.MessageCount = 2
+		s.UserMessageCount = 0
+	})
+	insertMessages(t, d,
+		deliveryMsg("delivered-only", 0),
+		deliveryMsg("delivered-only", 1),
+	)
+
+	page, err := d.ListSessions(ctx, SessionFilter{Project: "proj", ExcludeOneShot: true})
+	require.NoError(t, err)
+	require.Len(t, page.Sessions, 1)
+	assert.Equal(t, "delivered-only", page.Sessions[0].ID)
+
+	search, err := d.SearchContent(ctx, ContentSearchFilter{
+		Pattern: "delivery", Mode: "substring", Sources: []string{"messages"}, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, search.Matches)
+	assert.Equal(t, "delivered-only", search.Matches[0].SessionID)
+}
+
+func TestUsageOnlyProjectionKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
 	fm := reviewerPrompt
 	session := Session{ID: "s", Agent: "gemini", FirstMessage: &fm, UserMessageCount: 1}
 	messages := []Message{userMsg("s", 0, reviewerPrompt), deliveryMsg("s", 1)}
 	projected, _ := ProjectSessionForStoragePolicy(session, messages, config.ArchiveContentUsage)
-	assert.False(t, projected.IsAutomated, "a delivery makes the session interactive")
+	assert.True(t, projected.IsAutomated, "a delivery does not make the session interactive")
 	projected, _ = ProjectSessionForStoragePolicy(session, messages[:1], config.ArchiveContentUsage)
 	assert.True(t, projected.IsAutomated, "a lone reviewer prompt stays automated")
 }
@@ -164,4 +171,27 @@ func TestUsageOnlyKeepsDeliveryMarkerWithoutReplyBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
 	assert.Equal(t, parser.SourceSubtypeHarnessMessage, stored[0].SourceSubtype)
+
+	claudeSession := Session{ID: "claude-s", Agent: "claude", UserMessageCount: 1}
+	claudeMessages := []Message{userMsg("claude-s", 0, "prompt"), deliveryMsg("claude-s", 1)}
+	_, projected = ProjectSessionForStoragePolicy(claudeSession, claudeMessages, config.ArchiveContentUsage)
+	require.Len(t, projected, 2)
+	assert.Equal(t, usageReplyBoundarySource, projected[0].SourceType)
+	assert.Equal(t, parser.SourceSubtypeHarnessMessage, projected[1].SourceSubtype)
+	assert.Empty(t, projected[1].SourceType)
+
+	claudeSource := testDB(t)
+	require.NoError(t, claudeSource.UpsertSession(t.Context(), Session{ID: "claude-s", Agent: "claude", FilePath: new("/synthetic/claude.jsonl")}))
+	require.NoError(t, claudeSource.InsertMessages(t.Context(), claudeMessages))
+	claudeDestination := testDB(t)
+	claudeDestination.SetArchiveContent(config.ArchiveContentUsage)
+	claudeCopied, err := claudeDestination.CopyOrphanedDataFromExcluding(t.Context(), claudeSource.Path(), nil)
+	require.NoError(t, err)
+	require.Len(t, claudeCopied, 1)
+	claudeStored, err := claudeDestination.GetAllMessages(t.Context(), "claude-s")
+	require.NoError(t, err)
+	require.Len(t, claudeStored, 2)
+	assert.Equal(t, usageReplyBoundarySource, claudeStored[0].SourceType)
+	assert.Equal(t, parser.SourceSubtypeHarnessMessage, claudeStored[1].SourceSubtype)
+	assert.Empty(t, claudeStored[1].SourceType)
 }

@@ -1123,9 +1123,9 @@ func oneShotSessionID(q func(string) string) string {
 	return "sessions.id"
 }
 
-// MultiTurnSQL matches sessions that hold more than one typed prompt, or one
-// typed prompt plus a harness delivery. prefix is the session table alias with
-// its dot, or empty for an unaliased sessions table.
+// MultiTurnSQL matches sessions that hold more than one typed prompt or any
+// harness delivery. prefix is the session table alias with its dot, or empty
+// for an unaliased sessions table.
 func MultiTurnSQL(d QueryDialect, prefix string) string {
 	if prefix == "" {
 		prefix = "sessions."
@@ -1142,7 +1142,7 @@ func (d QueryDialect) multiTurnSQL(q func(string) string, id string) string {
 		delivered = "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = " + id + " AND " + pred + ")"
 	}
 	count := q("user_message_count")
-	return "(" + count + " > 1 OR (" + count + " = 1 AND " + delivered + "))"
+	return "(" + count + " > 1 OR " + delivered + ")"
 }
 
 // buildSessionBaseFilter returns a WHERE clause and args containing the base

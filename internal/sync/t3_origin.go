@@ -39,11 +39,12 @@ type t3FileStamp struct {
 }
 
 type t3OriginCache struct {
-	mu      sync.Mutex
-	path    string
-	db, wal t3FileStamp
-	origins map[t3OriginKey]uint8
-	threads map[t3OriginThreadKey]struct{}
+	mu                sync.Mutex
+	path              string
+	dbStamp, walStamp t3FileStamp
+	database          *sql.DB
+	threads           map[t3OriginThreadKey][]string
+	origins           map[t3OriginThreadKey]map[t3OriginKey]uint8
 }
 
 func t3Stamp(path string) t3FileStamp {
@@ -74,43 +75,45 @@ func t3Command(text string) bool {
 	return false
 }
 
-func (c *t3OriginCache) load(ctx context.Context, home string) map[t3OriginKey]uint8 {
+func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 	if home == "" {
-		return nil
+		return false
 	}
 	path := filepath.Join(config.T3Home(home), "userdata", "statev2.sqlite")
 	dbStamp, walStamp := t3Stamp(path), t3Stamp(path+"-wal")
 	if dbStamp.mtime == 0 {
-		return nil
+		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.path == path && c.db == dbStamp && c.wal == walStamp && c.origins != nil {
-		return c.origins
+	if c.path == path && c.dbStamp == dbStamp && c.walStamp == walStamp && c.database != nil && c.threads != nil {
+		return true
 	}
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?mode=ro&_busy_timeout=1000"
 	database, err := sql.Open("sqlite3", dsn)
 	if err != nil {
-		return nil
+		return false
 	}
-	defer database.Close()
-	rows, err := database.QueryContext(ctx, `SELECT p.provider, json_extract(p.payload_json, '$.nativeThreadRef.nativeId'), json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), json_extract(t.payload_json, '$.nativeTurnRef.nativeId')
-		FROM orchestration_v2_projection_runs r
-		JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
-		JOIN orchestration_v2_projection_messages m ON m.message_id=json_extract(r.payload_json, '$.userMessageId')
-		LEFT JOIN orchestration_v2_projection_provider_turns t ON t.provider_thread_id=p.provider_thread_id AND t.node_id=json_extract(r.payload_json, '$.rootNodeId')
-		WHERE m.role='user' AND p.provider IN ('codex', 'claudeAgent')`)
+	keepDatabase := false
+	defer func() {
+		if !keepDatabase {
+			_ = database.Close()
+		}
+	}()
+	database.SetMaxOpenConns(1)
+	rows, err := database.QueryContext(ctx, `SELECT provider, provider_thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
+		FROM orchestration_v2_projection_provider_threads
+		WHERE provider IN ('codex', 'claudeAgent')`)
 	if err != nil {
-		return nil
+		return false
 	}
 	defer rows.Close()
-	origins := make(map[t3OriginKey]uint8)
-	threads := make(map[t3OriginThreadKey]struct{})
+	threads := make(map[t3OriginThreadKey][]string)
 	for rows.Next() {
-		var provider string
-		var id, text, sender, scheduled, turn sql.NullString
-		if rows.Scan(&provider, &id, &text, &sender, &scheduled, &turn) != nil {
-			return nil
+		var provider, providerThreadID string
+		var id sql.NullString
+		if rows.Scan(&provider, &providerThreadID, &id) != nil {
+			return false
 		}
 		if !id.Valid {
 			continue
@@ -119,9 +122,64 @@ func (c *t3OriginCache) load(ctx context.Context, home string) map[t3OriginKey]u
 		if provider == "claudeAgent" {
 			agent = parser.AgentClaude
 		}
-		threads[t3OriginThreadKey{agent, id.String}] = struct{}{}
-		if !text.Valid || !t3Command(text.String) {
+		threadKey := t3OriginThreadKey{agent, id.String}
+		threads[threadKey] = append(threads[threadKey], providerThreadID)
+	}
+	if rows.Err() != nil {
+		return false
+	}
+	if c.database != nil {
+		_ = c.database.Close()
+	}
+	c.path, c.dbStamp, c.walStamp = path, dbStamp, walStamp
+	c.database, c.threads = database, threads
+	c.origins = make(map[t3OriginThreadKey]map[t3OriginKey]uint8)
+	keepDatabase = true
+	return true
+}
+
+func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.AgentType, nativeID string) map[t3OriginKey]uint8 {
+	if !c.refresh(ctx, home) {
+		return nil
+	}
+	threadKey := t3OriginThreadKey{agent, nativeID}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if origins, ok := c.origins[threadKey]; ok {
+		return origins
+	}
+	origins := make(map[t3OriginKey]uint8)
+	providerThreadIDs := c.threads[threadKey]
+	if len(providerThreadIDs) == 0 {
+		return origins
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(providerThreadIDs)), ",")
+	args := make([]any, len(providerThreadIDs))
+	for i, id := range providerThreadIDs {
+		args[i] = id
+	}
+	rows, err := c.database.QueryContext(ctx, `SELECT p.provider, json_extract(p.payload_json, '$.nativeThreadRef.nativeId'), json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), json_extract(t.payload_json, '$.nativeTurnRef.nativeId')
+		FROM orchestration_v2_projection_runs r
+		JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
+		JOIN orchestration_v2_projection_messages m ON m.message_id=json_extract(r.payload_json, '$.userMessageId')
+		LEFT JOIN orchestration_v2_projection_provider_turns t ON t.provider_thread_id=p.provider_thread_id AND t.node_id=json_extract(r.payload_json, '$.rootNodeId')
+		WHERE m.role='user' AND p.provider_thread_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var provider string
+		var id, text, sender, scheduled, turn sql.NullString
+		if rows.Scan(&provider, &id, &text, &sender, &scheduled, &turn) != nil {
+			return nil
+		}
+		if !id.Valid || !text.Valid || !t3Command(text.String) {
 			continue
+		}
+		agent := parser.AgentCodex
+		if provider == "claudeAgent" {
+			agent = parser.AgentClaude
 		}
 		origin := t3OriginHuman
 		if sender.String == "agent" || scheduled.Valid && scheduled.String != "" {
@@ -138,7 +196,7 @@ func (c *t3OriginCache) load(ctx context.Context, home string) map[t3OriginKey]u
 	if rows.Err() != nil {
 		return nil
 	}
-	c.path, c.db, c.wal, c.origins, c.threads = path, dbStamp, walStamp, origins, threads
+	c.origins[threadKey] = origins
 	return origins
 }
 
@@ -175,13 +233,13 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 		if m.Role != parser.RoleUser || m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype) || !t3Command(m.Content) {
 			continue
 		}
+		nativeID := t3NativeThreadID(agent, id, path)
 		if origins == nil {
-			origins = e.t3Origins.load(ctx, e.homeDir)
+			origins = e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
 			if origins == nil {
 				return
 			}
 		}
-		nativeID := t3NativeThreadID(agent, id, path)
 		key := t3OriginKey{agent, nativeID, m.Content, ""}
 		origin := origins[key]
 		unique := counts[m.Content] == 1
@@ -197,14 +255,22 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 }
 
 func (c *t3OriginCache) hasThread(ctx context.Context, home string, agent parser.AgentType, id, path string) bool {
-	if c.load(ctx, home) == nil {
+	if !c.refresh(ctx, home) {
 		return false
 	}
 	nativeID := t3NativeThreadID(agent, id, path)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, ok := c.threads[t3OriginThreadKey{agent, nativeID}]
-	return ok
+	return len(c.threads[t3OriginThreadKey{agent, nativeID}]) > 0
+}
+
+func (c *t3OriginCache) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.database != nil {
+		_ = c.database.Close()
+		c.database = nil
+	}
 }
 
 // t3AppendNeedsFullParse reports whether an appended command belongs to a

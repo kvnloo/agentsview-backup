@@ -1,7 +1,7 @@
 {
-  "version": 217,
+  "version": 218,
   "bump": true,
-  "digest": "cfba85b58942be385ce5dfcfc40ec3c2911b4f4acd302a23c65eb65d5bc4d672",
+  "digest": "f2475a61d08b55cd1a224dd587faebf6efc9b3b7cf4218a13328036306568c68",
   "providers": {
     "aider": {
       "myrepo/.aider.chat.history.md": "a78a35821ddca790da949aadc0217d71c285fad5d3e90496e2f3613f61b1cc6d"
@@ -145,9 +145,9 @@
       "session.jsonl": "f9bc65a879cdbfbb30c0b2379dd6eff5f9ce53a708c1711314c0a542c9b48b1a"
     },
     "icodemate": {
-      "icodemate.db#ses_f78ee770effebwbWXea2fzwUIu": "6b32d56750c3b2f7789fd67377f06211884304b109727b5d723375f32006df90",
-      "icodemate.db#ses_f78f34fafffeIugr4PB2oXkVD0": "7cdb6e4fcdc59cbef15f21fdb265b230102b2e8eff4033fd113a265d8f3e62fb",
-      "icodemate.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "6700e602d5b465075f10a12ebb398f63128b8453d3dc46aec676c36d4ef6bc20"
+      "icodemate.db#ses_f78ee770effebwbWXea2fzwUIu": "c5f1c27090816e5369d03d5a47c805022a043c76190559e8ae2cad9771e57e0b",
+      "icodemate.db#ses_f78f34fafffeIugr4PB2oXkVD0": "5286980220b08e608966b392ad0a09a2760787234dc475afba59fe1009540373",
+      "icodemate.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "fda3883d40db372bf669c216635a1789dfd16c0e39d7c417f2924f91876dcf14"
     },
     "iflow": {
       "project/session-5de701fc-7454-4858-a249-95cac4fd3b51.jsonl": "96a9834690231471659ff59de7b57f9ddbef2446dd594dcf4f25acf8e07f3471"
@@ -156,9 +156,9 @@
       "session-260101-120000-abcd/events.jsonl": "d0badb759b99dc53707772b3b21f44fcdb4447e4c21e8840130353431d86d21d"
     },
     "kilo": {
-      "kilo.db#ses_f78ee770effebwbWXea2fzwUIu": "3745c855c394da24f2018375904e0fa5e6a84956e890853d324a309c10b56d2f",
-      "kilo.db#ses_f78f34fafffeIugr4PB2oXkVD0": "1763642f395202b6f1e360af01b51612655437b0fe00b1841c9145b119bbb304",
-      "kilo.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "fee824965e9f44543fe3b660a50726890e412b2ae9940e2f520e1d913fa7d7b4"
+      "kilo.db#ses_f78ee770effebwbWXea2fzwUIu": "8a93ecfdc808a77cf5829fa0c9f31f06da3f0893568d464f6d438d296b54d461",
+      "kilo.db#ses_f78f34fafffeIugr4PB2oXkVD0": "d453d4bce0608b93b5622f647fcd589f9926f73a4ac538b945061133a8e18cad",
+      "kilo.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "07b1134a84c682acc4ded26f9e081c4e0a46973af514b887326432f22fd2aa94"
     },
     "kilo-legacy": {
       "tasks/session/task_metadata.json": "760b0ffc88c9cb92a815312ad84d025a91af8852c20d955e227cc8572476c981"
@@ -178,9 +178,9 @@
       "workspace-sessions/encoded-workspace/session.json": "127702b0c1a0fd82b02e404f1e051d5fd7b17378e5be02e1f8e93b803c72e129"
     },
     "mimocode": {
-      "mimocode.db#ses_f78ee770effebwbWXea2fzwUIu": "59d1e3dd9c26e14243c2911450bbdde0e53aaac2c18ffb8d6ee2a0ad8a42bc4a",
-      "mimocode.db#ses_f78f34fafffeIugr4PB2oXkVD0": "1139159da3a94a7f48bd1cf8cc20a93e9b9997b5fb58c82967eb1937e1fd148a",
-      "mimocode.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "bb02dd90ed4f8dc89b4a3b8b49fb779eef1ba15ccba0fc060f94a12b67e1d481"
+      "mimocode.db#ses_f78ee770effebwbWXea2fzwUIu": "fcc8c2ab581332bf11c00a94851a39909f81f115eba713dfc70cf0af7651b7f8",
+      "mimocode.db#ses_f78f34fafffeIugr4PB2oXkVD0": "60bbe42297d9c4c2b11c07ad1167ad4a5f804a4785603991d0fd5068ef2d2a8d",
+      "mimocode.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "2f8ac4380d3b116c5004c5efbc0628b9608a51403413e6cb69847663e87271f8"
     },
     "muse": {
       "2026/09/10/0199a1b2-6c3d-7e4f-8a5b-000000000001/session.jsonl": "7f83e97fa8cf1c6e428937cf28594e8452a8e5e87c93eebee0539bb34f13f3b6",
@@ -219,9 +219,9 @@
     "opencode": {
       "opencode-reasoning.db#ses_reason": "7da535178f586983a912ada06942f2ecc502c0a38e089e57c26bb4f5a586183b",
       "opencode-v2-cost.db#ses_cost": "5b3167e50f990ea035c5d99f37b4001cfca7f390891c4df7d7a62642da41ede8",
-      "opencode.db#ses_f78ee770effebwbWXea2fzwUIu": "690bb328efef3342d3981d4597c7175ae3df013093ead09d012ead499e1fd55f",
-      "opencode.db#ses_f78f34fafffeIugr4PB2oXkVD0": "c4d98ebcf368fe9811ef3442fd4057635e33cfe9d9cdd7273a66c6d272ef5de4",
-      "opencode.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "1ce56930980cfe9fdfc90e49116ffe3ffb02086ca482d6ec9f13e32645e8ea82"
+      "opencode.db#ses_f78ee770effebwbWXea2fzwUIu": "383ad657ca965524adc34cb526a9e3b08e1c661350d663cf0534473f276c6213",
+      "opencode.db#ses_f78f34fafffeIugr4PB2oXkVD0": "b6c00be180a08f200f4039c7922094ac90da0572f1516d71a81324dabd477843",
+      "opencode.db#ses_f78f36bd6ffeTXo4UWv9dIETyI": "f9404429abee3ca58a2196feec719564cef984d5bdf7a529419be85a90ef4377"
     },
     "opencodereview": {
       "project/11111111-1111-4111-8111-111111111111.jsonl": "feb3471a83362ead4b4cf42ef1baeae1f9ad253aabd18f12d950034e685b62aa"
@@ -295,6 +295,7 @@
       "20260612T194439_257709a3_VSGitHubCopilot_traces.jsonl#4a8f63f6-7626-4416-a874-fc7bd2c3f005": "831fe8f06272f764ac60378b01d106f90ad9e37ecc5b35d4e9c35774a55e3c0f"
     },
     "vscode-copilot": {
+      "workspaceStorage/encoded-workspace/chatSessions/session.json": "1900c5afff75f1fdf7c24e131dcd652ac807bfbf850b7e208e98b50ef50e43cd",
       "workspaceStorage/workspace-hash/chatSessions/session.json": "68a10e16a7893fdf8a924317eeae2527925fa9fd1b242be21beae0025c8433ce"
     },
     "warp": {

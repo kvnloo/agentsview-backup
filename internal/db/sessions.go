@@ -240,7 +240,7 @@ func scanSessionRowWithSource(rs rowScanner, includeSource bool) (Session, error
 // Version 7 stops calls without retained input from counting as retries.
 // Version 8 skips token-drop compaction heuristics on stateless direct-api
 // sessions and adds 2026 model context windows.
-const CurrentQualitySignalVersion = 8
+const CurrentQualitySignalVersion = 9
 
 // QualitySignals groups persisted deterministic quality-signal
 // columns for API callers while keeping the database representation
@@ -366,7 +366,6 @@ type Session struct {
 	relationshipInferred         *bool
 	storedParserRelationshipType *string
 	spawnLinked                  bool
-	harnessDelivered             bool   // set during ingestion when the transcript holds a harness delivery
 	RelationshipType             string `json:"relationship_type,omitempty"`
 	TotalOutputTokens            int    `json:"total_output_tokens"`
 	PeakContextTokens            int    `json:"peak_context_tokens"`
@@ -1803,8 +1802,7 @@ const upsertSessionSQL = upsertSessionBaseSQL + `,
 func sessionIsAutomated(s Session) bool {
 	return s.IsAutomated ||
 		IsAutomatedSessionMetadata(s.SessionKind, s.Entrypoint) ||
-		((s.UserMessageCount < 1 || s.UserMessageCount == 1 && !s.harnessDelivered) &&
-			s.FirstMessage != nil &&
+		(s.UserMessageCount <= 1 && s.FirstMessage != nil &&
 			IsAutomatedSession(*s.FirstMessage))
 }
 
@@ -1841,12 +1839,6 @@ func (s Session) RelationshipProvenance() (parserRel string, inferred bool, ok b
 func (s *Session) RestoreRelationshipProvenance(parserRel string, inferred bool) {
 	s.parserRelationshipType = &parserRel
 	s.relationshipInferred = &inferred
-}
-
-// RecordHarnessDelivery notes whether the session's transcript holds a harness
-// delivery, which makes a session with one typed prompt multi-turn.
-func (s *Session) RecordHarnessDelivery(delivered bool) {
-	s.harnessDelivered = delivered
 }
 
 // SpawnLinked reports whether a spawn edge or launcher link has given the
@@ -3598,7 +3590,7 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 		`WITH turn_boundary AS MATERIALIZED (
 			SELECT MAX(u.ordinal) AS ordinal FROM messages u
 			WHERE u.session_id = (SELECT id FROM sessions WHERE file_path = ? AND agent = ? AND deleted_at IS NULL AND source_missing_at IS NULL)
-			  AND u.role = 'user' AND u.source_subtype <> 'tool_result'
+			  AND u.role = 'user' AND `+CountsAsPromptSQL("u.source_subtype")+`
 		)
 		SELECT s.id, s.project, COALESCE(snap.project, ''),
 			COALESCE(snap.recorded_git_remote, ''),

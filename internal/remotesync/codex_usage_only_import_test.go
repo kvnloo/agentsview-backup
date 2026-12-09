@@ -67,7 +67,7 @@ func TestUsageOnlyImportSkipsUnchangedTitledCodexThread(t *testing.T) {
 	}
 }
 
-func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion217(t *testing.T) {
+func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion218(t *testing.T) {
 	for _, policy := range []config.ArchiveContent{config.ArchiveContentFull, config.ArchiveContentUsage} {
 		t.Run(string(policy), func(t *testing.T) {
 			remote := newMirrorTestRemote(t)
@@ -91,7 +91,7 @@ func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion217(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, stats.SessionsSynced)
 
-			// Simulate a completed version-212 mirror before upgrading to 217.
+			// Simulate a completed version-212 mirror before upgrading to 218.
 			require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 212))
 			require.NoError(t, database.SetSessionDataVersion(t.Context(), "devbox~s1", 212))
 			remote.archiveRequests = nil
@@ -100,8 +100,8 @@ func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion217(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, stats.Failed)
 			assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-			// Version 217 reparses Claude sessions so their prompt counts are rebuilt.
-			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v217")
+			// Version 218 reparses Claude sessions so their prompt counts are rebuilt.
+			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v218")
 		})
 	}
 }

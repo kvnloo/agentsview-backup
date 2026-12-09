@@ -136,11 +136,7 @@ func ProjectSessionForStoragePolicy(
 	switch policy {
 	case config.ArchiveContentUsage:
 		// Some importers do not precompute IsAutomated. Classify from the raw
-		// messages before the storage projection drops user text. A harness
-		// delivery makes the session interactive, so it is noticed first.
-		if HasHarnessDelivery(messages) {
-			session.RecordHarnessDelivery(true)
-		}
+		// messages before the storage projection drops user text.
 		session.IsAutomated = sessionIsAutomated(session) ||
 			IsAutomatedTranscript(
 				session.UserMessageCount, messages, session.FirstMessage,
@@ -164,7 +160,7 @@ func sessionForStoragePolicy(
 	session.IsAutomated = sessionIsAutomated(session)
 	if !session.UsageAutomationProjected {
 		session.PreserveStoredAutomation = session.FirstMessage == nil &&
-			session.UserMessageCount <= 1 && !session.harnessDelivered
+			session.UserMessageCount <= 1
 		session.UsageAutomationProjected = true
 	}
 	session.FirstMessage = nil
@@ -403,9 +399,9 @@ const usageReplyBoundarySource = "usage_reply_boundary"
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
 	// Every provider keeps a content-free delivery marker for the one-shot filter.
 	delivered := parser.IsHarnessDelivery(parser.RoleType(message.Role), message.IsSystem, message.SourceSubtype)
-	if delivered || keepBoundaries && message.Role == "user" && !message.IsSystem && message.SourceSubtype != "tool_result" {
+	if delivered || keepBoundaries && message.Role == "user" && !message.IsSystem && parser.CountsAsPrompt(message.SourceSubtype) {
 		boundary := Message{SessionID: message.SessionID, Ordinal: message.Ordinal, Role: "user", Timestamp: message.Timestamp}
-		if keepBoundaries {
+		if keepBoundaries && parser.CountsAsPrompt(message.SourceSubtype) {
 			boundary.SourceType = usageReplyBoundarySource
 		}
 		if delivered {
@@ -894,7 +890,7 @@ func compactCopiedSessionsForUsageTx(
 			    (length(token_usage) > 0 AND model != ''
 			       AND model != '<synthetic>')
 			    OR (role = 'assistant' AND model != '<synthetic>')
-			    OR (role = 'user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `))
+			    OR (role = 'user' AND is_system=0 AND ` + CountsAsPromptSQL("source_subtype") + ` AND session_id IN (` + boundarySessions + `))
 			    OR (role = 'user' AND is_system=0 AND source_subtype='harness_message')
 			    OR EXISTS (SELECT 1 FROM tool_calls tc
 			               WHERE tc.message_id = messages.id))`},
@@ -905,7 +901,7 @@ func compactCopiedSessionsForUsageTx(
 			    has_tool_use = CASE WHEN session_id IN (` + codexSessions + `) THEN has_tool_use ELSE EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.message_id = messages.id) END,
 			    content_length = 0, is_system = CASE WHEN session_id IN (` + codexSessions + `) THEN is_system ELSE 0 END,
 			    source_uuid = CASE WHEN role='user' THEN '' ELSE source_uuid END,
-			    source_type = CASE WHEN role='user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `) THEN 'usage_reply_boundary' ELSE '' END, source_subtype = CASE WHEN source_subtype = 'harness_message' THEN source_subtype ELSE '' END, prompt_source = '',
+			    source_type = CASE WHEN role='user' AND is_system=0 AND ` + CountsAsPromptSQL("source_subtype") + ` AND session_id IN (` + boundarySessions + `) THEN 'usage_reply_boundary' ELSE '' END, source_subtype = CASE WHEN source_subtype = 'harness_message' THEN source_subtype ELSE '' END, prompt_source = '',
 			    source_parent_uuid = '', is_sidechain = 0,
 			    is_compact_boundary = 0
 			WHERE session_id` + inCopied},

@@ -848,6 +848,12 @@ them, and turning off **User messages** hides them with the rest of the turn.
 Only the exact layout T3 Code writes folds, so the same tags typed or pasted
 into a message stay ordinary text.
 
+The Activity page's **User messages** chart identifies headerless T3 Code
+commands from its local state database when sync reads the transcript. If T3
+hasn't recorded a command's sender yet, the command stays in the count until a
+later command makes sync reparse the thread or a data-version upgrade reparses
+the session.
+
 All categories are visible by default. To restore them all at once, click **Show
 all** in the menu.
 

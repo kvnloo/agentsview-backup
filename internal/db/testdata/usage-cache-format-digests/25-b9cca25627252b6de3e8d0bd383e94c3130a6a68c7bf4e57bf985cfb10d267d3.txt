@@ -1,0 +1,1 @@
+Separate delivery-aware one-shot eligibility from older cache readers.

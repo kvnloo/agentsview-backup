@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 )
 
-func TestDeliveredReviewerPromptStaysInteractiveThroughSync(t *testing.T) {
+func TestDeliveredReviewerPromptStaysAutomatedThroughSync(t *testing.T) {
 	prompt := "You are a code reviewer. Review the code."
 	d := dbtest.OpenTestDB(t)
 	msgs := []db.Message{
@@ -25,5 +25,5 @@ func TestDeliveredReviewerPromptStaysInteractiveThroughSync(t *testing.T) {
 	require.NoError(t, d.UpsertSession(t.Context(), session))
 	got, err := d.GetSession(t.Context(), "s")
 	require.NoError(t, err)
-	assert.False(t, got.IsAutomated)
+	assert.True(t, got.IsAutomated)
 }

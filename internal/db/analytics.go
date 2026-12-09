@@ -4479,7 +4479,7 @@ func (db *DB) populateFrustrationMarkers(
 		ph, args := InPlaceholders(chunk)
 		q := `SELECT session_id, content
 			FROM messages
-			WHERE role = 'user' AND source_subtype <> 'tool_result'
+			WHERE role = 'user' AND ` + CountsAsPromptSQL("source_subtype") + `
 				AND is_system = 0 AND session_id IN ` + ph
 		msgRows, err := db.getReader().QueryContext(ctx, q, args...)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 func TestAnalyzeHeuristics_PromptQuality(t *testing.T) {
@@ -147,6 +148,19 @@ func TestAnalyzeHeuristics_RepeatedPrompts(t *testing.T) {
 
 	got := AnalyzeHeuristics(in)
 	assert.Equal(t, 1, got.DuplicatePromptCount)
+}
+
+func TestAnalyzeHeuristicsIgnoresHarnessDeliveries(t *testing.T) {
+	content := "Please review the authentication changes and explain the security risks."
+	in := HeuristicInput{Messages: []HeuristicMessage{
+		{Role: "user", Content: content},
+		{Role: "assistant", Content: "I will review the changes."},
+		{Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: content},
+		{Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: content},
+	}}
+
+	got := AnalyzeHeuristics(in)
+	assert.Zero(t, got.DuplicatePromptCount)
 }
 
 func distinctSharedPrefixPrompts(count int) []promptInfo {

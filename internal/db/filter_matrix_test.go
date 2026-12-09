@@ -49,7 +49,7 @@ func TestFilterMatrixAnalytics(t *testing.T) {
 			if d.name == "clickhouse" {
 				delivered = "s.id IN (SELECT m.session_id FROM messages m WHERE m.role = 'user' AND m.source_subtype = 'harness_message')"
 			}
-			multiTurn := "(s.user_message_count > 1 OR (s.user_message_count = 1 AND " + delivered + "))"
+			multiTurn := "(s.user_message_count > 1 OR " + delivered + ")"
 			cases := []struct {
 				name string
 				f    AnalyticsFilter
@@ -139,7 +139,7 @@ func TestFilterMatrixUsage(t *testing.T) {
 			if d.name == "clickhouse" {
 				delivered = "s.id IN (SELECT m.session_id FROM messages m WHERE m.role = 'user' AND m.source_subtype = 'harness_message')"
 			}
-			multiTurn := "(s.user_message_count > 1 OR (s.user_message_count = 1 AND " + delivered + "))"
+			multiTurn := "(s.user_message_count > 1 OR " + delivered + ")"
 			automated := "COALESCE(s.is_automated, " + d.falseSQL + ")"
 			assert.Equal(t, multiTurn+" AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
 			assert.Empty(t, b.Args())

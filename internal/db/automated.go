@@ -73,11 +73,8 @@ const HarnessDeliveredSQL = `EXISTS (
 	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
 )`
 
-// AutomationTurnsSQL counts a session's typed prompts, plus one when its one
-// typed prompt came with a harness delivery. It reads the sessions row aliased
-// s, and the automated classifier treats more than one turn as interactive.
-const AutomationTurnsSQL = `(s.user_message_count + CASE WHEN s.user_message_count = 1 AND ` +
-	HarnessDeliveredSQL + ` THEN 1 ELSE 0 END)`
+// AutomationTurnsSQL is the typed-prompt count for the session row aliased s.
+const AutomationTurnsSQL = `s.user_message_count`
 
 const userPatternMaxLen = 1024
 
@@ -371,7 +368,7 @@ func IsAutomatedTranscript(
 	msgs []Message,
 	firstMessage *string,
 ) bool {
-	if userMessageCount > 1 || userMessageCount == 1 && HasHarnessDelivery(msgs) {
+	if userMessageCount > 1 {
 		return false
 	}
 	if firstUser, ok := FirstUserMessageContent(msgs); ok &&
@@ -379,13 +376,6 @@ func IsAutomatedTranscript(
 		return true
 	}
 	return firstMessage != nil && IsAutomatedSession(*firstMessage)
-}
-
-// HasHarnessDelivery reports whether msgs hold a harness delivery.
-func HasHarnessDelivery(msgs []Message) bool {
-	return slices.ContainsFunc(msgs, func(m Message) bool {
-		return parser.IsHarnessDelivery(parser.RoleType(m.Role), m.IsSystem, m.SourceSubtype)
-	})
 }
 
 // FirstUserMessageContent returns the content of the first non-system,

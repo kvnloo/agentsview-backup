@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 // HeuristicMessage is the message subset needed by deterministic
@@ -225,7 +227,7 @@ func userPrompts(msgs []HeuristicMessage) []promptInfo {
 	hasPreviousAssistant := false
 	userSinceLastAssistant := false
 	for _, m := range msgs {
-		if m.IsSystem || m.SourceSubtype == "tool_result" {
+		if m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype) {
 			continue
 		}
 		if m.Role == "assistant" {

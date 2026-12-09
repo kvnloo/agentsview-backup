@@ -70,6 +70,48 @@ func TestUsageCacheUpgradePreservesWarmFacts(t *testing.T) {
 	assert.ElementsMatch(t, []string{"one", "new-peer"}, ids)
 }
 
+func TestUsageCacheUpgradeFormat24KeepsWarmFacts(t *testing.T) {
+	archivePath := filepath.Join(t.TempDir(), "archive.db")
+	database, err := Open(t.Context(), archivePath)
+	require.NoError(t, err)
+	seedUsageSnapshotSession(t, database, "session-a", "project-a", "2026-08-10T09:00:00Z", 0, 10, "model-a")
+	filter := UsageFilter{From: "2026-08-10", To: "2026-08-10", Timezone: "UTC"}
+	want, err := database.GetDailyUsage(t.Context(), filter)
+	require.NoError(t, err)
+	id, err := database.GetDatabaseID(t.Context())
+	require.NoError(t, err)
+	cache, err := database.usageCache.Generation(t.Context(), id)
+	require.NoError(t, err)
+	var facts int
+	require.NoError(t, cache.db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_facts`).Scan(&facts))
+	require.Positive(t, facts)
+	newPath := cache.path
+	require.NoError(t, database.Close())
+
+	raw := openRawUsageCacheTestDB(t, newPath)
+	_, err = raw.ExecContext(t.Context(), `UPDATE usage_cache_metadata SET value='24' WHERE key='format_version'`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	oldPath := usageCacheGenerationPath(archivePath, 24, id)
+	require.NoError(t, os.Rename(newPath, oldPath))
+
+	upgraded, err := Open(t.Context(), archivePath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, upgraded.Close()) })
+	cache, err = upgraded.usageCache.Generation(t.Context(), id)
+	require.NoError(t, err)
+	var extracted []usageSourceVersion
+	cache.fill.observer.beforeExtract = func(versions []usageSourceVersion) { extracted = append(extracted, versions...) }
+	got, err := upgraded.GetDailyUsage(t.Context(), filter)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	assert.Empty(t, extracted)
+	require.NoError(t, cache.db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_facts`).Scan(&facts))
+	assert.Positive(t, facts)
+	assert.Equal(t, "25", readUsageCacheMetadata(t, cache.db)[usageCacheMetadataFormatVersion])
+	assert.NoFileExists(t, oldPath)
+}
+
 func assertUsageCacheSchema(t *testing.T, fresh, upgraded *sql.DB) {
 	t.Helper()
 	objects := `SELECT 0, type, name, tbl_name, CASE WHEN type='index' THEN sql END FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`
@@ -135,7 +177,7 @@ func TestUsageCacheUpgradeRejectsInvalidCandidate(t *testing.T) {
 			assert.False(t, seeded)
 			if variant == "cancelled" {
 				require.ErrorIs(t, err, context.Canceled)
-				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, 24, id), id)
+				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, usageCacheFormatVersion, id), id)
 				require.ErrorIs(t, err, context.Canceled)
 				candidates, err := filepath.Glob(filepath.Join(filepath.Dir(archive), ".usage-cache-init-*"))
 				require.NoError(t, err)

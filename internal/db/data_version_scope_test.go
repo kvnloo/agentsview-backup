@@ -675,19 +675,19 @@ func TestHarnessDeliveryUpgradeScope(t *testing.T) {
 		agent       parser.AgentType
 		wantVersion int
 	}{
-		{parser.AgentClaude, 215},
-		{parser.AgentCursor, 217},
+		{parser.AgentClaude, 217},
+		{parser.AgentCursor, 218},
 	}
 	for _, row := range rows {
 		id := string(row.agent)
 		insertSession(t, d, id, "example", func(s *Session) { s.Agent = id })
-		require.NoError(t, d.SetSessionDataVersion(ctx, id, 215))
+		require.NoError(t, d.SetSessionDataVersion(ctx, id, 217))
 	}
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
-		if err := writeUserVersion(ctx, tx, 215); err != nil {
+		if err := writeUserVersion(ctx, tx, 217); err != nil {
 			return err
 		}
-		return advanceDataVersionForArchive(ctx, tx, 217, false)
+		return advanceDataVersionForArchive(ctx, tx, 218, false)
 	}))
 	for _, row := range rows {
 		assert.Equal(t, row.wantVersion, d.GetSessionDataVersion(ctx, string(row.agent)), row.agent)

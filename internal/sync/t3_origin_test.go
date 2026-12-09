@@ -95,11 +95,31 @@ func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
 	require.NoError(t, state.Close())
 
 	engine := &Engine{homeDir: root}
+	t.Cleanup(engine.t3Origins.close)
 	messages := []parser.ParsedMessage{{Role: parser.RoleUser, Content: "/next task"}}
 	assert.False(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentClaude, "unmanaged-claude", filepath.Join(root, "unmanaged-claude.jsonl"), messages))
 	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentClaude, "managed-claude-branch", filepath.Join(root, "managed-claude.jsonl"), messages))
 	assert.False(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb", "", messages))
 	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_22222222-2222-4222-8222-222222222222", "", messages))
+}
+
+func TestT3DeliveryLookupReadsOnlyRequestedThread(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, _ := newT3StateV2(t, filepath.Join(root, "t3", "userdata"))
+	_, err := state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, provider, payload_json) VALUES ('wanted', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"wanted-thread"}}'), ('other', 'claudeAgent', '{"nativeThreadRef":{"nativeId":"other-thread"}}')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, role, payload_json) VALUES ('wanted-message', 'user', '{"text":"/agent task", "createdBy":"agent"}'), ('other-message', 'user', 'invalid JSON')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('wanted-run', 'wanted', '{"userMessageId":"wanted-message"}'), ('other-run', 'other', '{"userMessageId":"other-message"}')`)
+	require.NoError(t, err)
+	require.NoError(t, state.Close())
+
+	engine := &Engine{homeDir: root}
+	t.Cleanup(engine.t3Origins.close)
+	messages := []parser.ParsedMessage{{Role: parser.RoleUser, Content: "/agent task"}}
+	engine.markT3Deliveries(t.Context(), parser.AgentClaude, "wanted-thread", filepath.Join(root, "wanted-thread.jsonl"), messages)
+	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[0].SourceSubtype)
 }
 
 func testT3HeaderlessDeliverySync(t *testing.T, duplicate int) {

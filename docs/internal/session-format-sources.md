@@ -855,7 +855,7 @@ fixtures retain this field; missing identities remain source-local.
   and pull-request watch notices as harness messages. In archives that retain
   transcript text, these messages remain readable and searchable, but they do
   not count as typed prompts. Data version
-  217 reparses every session from providers using the Claude or Codex parser,
+  218 reparses every session from providers using the Claude or Codex parser,
   including Cowork, Qoder, Icodemate, TraeX, Augure Code, and Interpreter, so
   headerless commands can be reclassified in place.
   T3 Code omits sender notes on commands and skills. Sync reads its local
@@ -868,8 +868,8 @@ fixtures retain this field; missing identities remain source-local.
   When the database is unavailable, or a Codex command has no unambiguous
   turn match and its text is repeated or has mixed origins, it remains typed.
   An appended command makes sync reparse the whole transcript, so earlier
-  copies of the same text are classified again. Sessions with a one-prompt count
-  stay in default lists and search when they hold a harness delivery.
+  copies of the same text are classified again. Interactive sessions with one
+  typed prompt stay in default lists and search when they hold a delivery.
 
 - **Code-mode tool paths (checked 2026-12-08):** Local Codex code-mode rollouts
   record `exec` `custom_tool_call` inputs as JavaScript scripts calling

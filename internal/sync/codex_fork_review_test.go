@@ -364,6 +364,7 @@ func TestCodexForkReviewPreviewSkipsSlashCommand(t *testing.T) {
 		want    *string
 		rewrite bool
 	}{
+		{"harness delivery before prompt", []string{"Delegated task node:delegated-task:example (Review task) [completed]:\nReview result.", "child prompt"}, new("child prompt"), false},
 		{"command and output before prompt", []string{envelope, output, "child prompt"}, new("child prompt"), false},
 		{"only command and output", []string{envelope, output}, nil, false},
 		{"retained rows after rewrite", []string{envelope, "<system-reminder>context</system-reminder> repair"}, new("repair"), true},

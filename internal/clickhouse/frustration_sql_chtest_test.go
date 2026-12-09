@@ -125,6 +125,7 @@ func TestFrustrationMarkerScanCountsEdgeCases(t *testing.T) {
 		{name: "invalid UTF-8", prompt: markerPrompt{content: "wtf is this \xff"}, want: 1, inGo: true},
 		{name: "system row", prompt: markerPrompt{content: "this is broken again", isSystem: true}, want: 0},
 		{name: "tool result", prompt: markerPrompt{content: "this is broken again", sourceSubtype: "tool_result"}, want: 0},
+		{name: "harness delivery", prompt: markerPrompt{content: "this is broken again", sourceSubtype: "harness_message"}, want: 0},
 		{name: "assistant row", prompt: markerPrompt{content: "this is broken again", role: "assistant"}, want: 0},
 	}
 	prompts := make([]markerPrompt, len(cases))

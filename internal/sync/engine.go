@@ -1064,6 +1064,7 @@ func pathWithinRoot(path, root string) bool {
 // safe to call repeatedly.
 func (e *Engine) Close() {
 	e.signalSched.stop()
+	e.t3Origins.close()
 }
 
 // FlushSignals immediately recomputes signals for sessions with a

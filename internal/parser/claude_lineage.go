@@ -6,6 +6,7 @@ package parser
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -79,6 +80,37 @@ type claudeHeadSniff struct {
 	forkParentID       string
 	markedReplay       bool
 	recordedTransition bool
+}
+
+// claudeHeadLineage decodes lineage records through the first chain entry.
+type claudeHeadLineage struct {
+	parent             string
+	recordedTransition bool
+	seenChainEntry     bool
+}
+
+// add returns whether line is a supported derived-from record.
+func (h *claudeHeadLineage) add(line []byte) (bool, error) {
+	if h.seenChainEntry {
+		return false, nil
+	}
+	if gjson.GetBytes(line, "uuid").Str != "" {
+		h.seenChainEntry = true
+		if !h.recordedTransition {
+			h.parent = strings.Clone(gjson.GetBytes(line, "forkedFrom.sessionId").Str)
+		}
+		return false, nil
+	}
+	if gjson.GetBytes(line, "type").Str != "derived-from" {
+		return false, nil
+	}
+	if version := gjson.GetBytes(line, "v").Raw; version != "1" {
+		return false, fmt.Errorf("unsupported Claude derived-from version %q", version)
+	}
+	if id, found := claudeDerivedFromForkParent(line); found {
+		h.parent, h.recordedTransition = id, true
+	}
+	return true, nil
 }
 
 type claudeSniffCacheEntry struct {
@@ -235,8 +267,7 @@ func claudeSniffHeadUncached(
 func claudeSniffHeadLines(
 	ctx context.Context, lr *lineReader,
 ) (claudeHeadSniff, int64, error) {
-	var forkParentID string
-	var recordedTransition bool
+	var head claudeHeadLineage
 	for range claudeLineageSniffMaxLines {
 		if err := ctx.Err(); err != nil {
 			return claudeHeadSniff{}, lr.bytesRead, err
@@ -248,46 +279,38 @@ func claudeSniffHeadLines(
 					return claudeHeadSniff{}, lr.bytesRead, err
 				}
 			}
-			return claudeHeadSniff{forkParentID: forkParentID}, lr.bytesRead, nil
+			return claudeHeadSniff{forkParentID: head.parent}, lr.bytesRead, nil
 		}
 		if !gjson.ValidBytes(lineBytes) {
 			continue
 		}
-		uuid := gjson.GetBytes(lineBytes, "uuid").Str
-		if uuid == "" {
-			if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
-				if gjson.GetBytes(lineBytes, "v").Raw != "1" {
-					return claudeHeadSniff{}, lr.bytesRead, nil
-				}
-				if id, found := claudeDerivedFromForkParent(lineBytes); found {
-					forkParentID, recordedTransition = id, true
-				}
-			}
+		if _, err := head.add(lineBytes); err != nil {
+			return claudeHeadSniff{}, lr.bytesRead, nil
+		}
+		if !head.seenChainEntry {
 			continue
 		}
+		uuid := gjson.GetBytes(lineBytes, "uuid").Str
 		marker := gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str
-		if !recordedTransition && marker != "" {
-			forkParentID = strings.Clone(marker)
-		}
 		// The first chain entry of a well-formed transcript (or of a
 		// replayed copy, which starts at the conversation root) has no
 		// parentUuid. Any other head shape is unexpected: fail open.
 		if gjson.GetBytes(lineBytes, "parentUuid").Str != "" {
-			return claudeHeadSniff{forkParentID: forkParentID, markedReplay: marker != "", recordedTransition: recordedTransition}, lr.bytesRead, nil
+			return claudeHeadSniff{forkParentID: head.parent, markedReplay: marker != "", recordedTransition: head.recordedTransition}, lr.bytesRead, nil
 		}
 		return claudeHeadSniff{
 			markedReplay:       marker != "",
-			recordedTransition: recordedTransition,
+			recordedTransition: head.recordedTransition,
 			rootUUID:           uuid,
 			rootIsBG:           gjson.GetBytes(lineBytes, "sessionKind").Str == "bg",
 			ok:                 true,
-			forkParentID:       forkParentID,
+			forkParentID:       head.parent,
 		}, lr.bytesRead, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return claudeHeadSniff{}, lr.bytesRead, err
 	}
-	return claudeHeadSniff{forkParentID: forkParentID}, lr.bytesRead, nil
+	return claudeHeadSniff{forkParentID: head.parent}, lr.bytesRead, nil
 }
 
 // claudeDerivedFromForkParent returns the session a version 1

@@ -152,8 +152,8 @@ func claudeParseFile(
 
 	// First pass: collect all valid lines with metadata.
 	attachmentParents := make(map[string]string)
-	var launcherSessionID, recordedParent string
-	var seenChainEntry, recordedTransition bool
+	var launcherSessionID string
+	var head claudeHeadLineage
 	var lineageRecords [][]byte
 	recordedLineage := opts.siblingLineage || opts.recordedLineage
 	var (
@@ -219,19 +219,12 @@ func claudeParseFile(
 		}
 		lastLineFailed = false
 
-		if recordedLineage && !seenChainEntry {
-			if gjson.GetBytes(lineBytes, "uuid").Str != "" {
-				seenChainEntry = true
-				if !recordedTransition {
-					recordedParent = strings.Clone(gjson.GetBytes(lineBytes, "forkedFrom.sessionId").Str)
-				}
-			} else if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
-				if version := gjson.GetBytes(lineBytes, "v").Raw; version != "1" {
-					return nil, nil, fmt.Errorf("unsupported Claude derived-from version %q", version)
-				}
-				if id, found := claudeDerivedFromForkParent(lineBytes); found {
-					recordedParent, recordedTransition = id, true
-				}
+		if recordedLineage && !head.seenChainEntry {
+			isRecord, err := head.add(lineBytes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if isRecord {
 				lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
 			}
 		}
@@ -499,9 +492,9 @@ func claudeParseFile(
 		}
 	}
 
-	if opts.recordedLineage && !opts.siblingLineage && recordedParent != "" && recordedParent != sessionID {
-		lineage = &claudeLineagePlan{parentSessionID: recordedParent}
-		parentSessionID = recordedParent
+	if opts.recordedLineage && !opts.siblingLineage && head.parent != "" && head.parent != sessionID {
+		lineage = &claudeLineagePlan{parentSessionID: head.parent}
+		parentSessionID = head.parent
 	}
 	for _, record := range lineageRecords {
 		if id := claudeDerivedFromLauncher(record, sessionID); id != "" {

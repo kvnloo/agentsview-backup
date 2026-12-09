@@ -1115,13 +1115,10 @@ func TestClaudeRecordedForkWithoutParentTranscriptLinksUntrimmed(t *testing.T) {
 
 func TestClaudeDerivedFromWithoutForkLinkKeepsSiblingBehavior(t *testing.T) {
 	t.Parallel()
-	newer := strings.Replace(
-		lineageDerivedFromLine("fork-2222", "fork:other-9999"), `"v":1`, `"v":2`, 1)
 	for name, record := range map[string]string{
-		"subprocess":    lineageDerivedFromLine("fork-2222", "subprocess:other-9999"),
-		"compact":       lineageDerivedFromLine("fork-2222", "compact:fork-2222"),
-		"resume":        lineageDerivedFromLine("fork-2222", "resume:fork-2222"),
-		"newer version": newer,
+		"subprocess": lineageDerivedFromLine("fork-2222", "subprocess:other-9999"),
+		"compact":    lineageDerivedFromLine("fork-2222", "compact:fork-2222"),
+		"resume":     lineageDerivedFromLine("fork-2222", "resume:fork-2222"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1294,8 +1291,13 @@ func TestClaudeRecordedTransitionPrecedesInheritedForkMarker(t *testing.T) {
 
 func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
 	_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", `{"type":"derived-from","v":2,"sessions":[]}`+"\n"+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n")
-	_, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
-	require.ErrorContains(t, err, "unsupported Claude derived-from version")
+	head, err := claudeSniffHead(t.Context(), path)
+	require.NoError(t, err)
+	assert.False(t, head.ok)
+	for _, opts := range []claudeParseOptions{{siblingLineage: true}, {recordedLineage: true}} {
+		_, _, err := claudeParseFile(t.Context(), path, "project", "local", opts)
+		require.ErrorContains(t, err, "unsupported Claude derived-from version")
+	}
 }
 
 func TestClaudeClearPreventsInheritedForkFallback(t *testing.T) {
@@ -1307,5 +1309,35 @@ func TestClaudeClearPreventsInheritedForkFallback(t *testing.T) {
 	require.Len(t, results, 1)
 	assert.Empty(t, results[0].Session.ParentSessionID)
 	require.Len(t, results[0].Messages, 1)
-	assert.Empty(t, results[0].Messages[0].SourceSubtype)
+	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
+}
+
+func TestClaudeHeadLineageMatchesSniffAndUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name, records, parent string
+		transition            bool
+	}{
+		{"inherited marker", "", "inherited", false},
+		{"fork", lineageDerivedFromLine("child", "fork:parent") + "\n", "parent", true},
+		{"branch after fork", lineageDerivedFromLine("child", "fork:parent", "branch:branch") + "\n", "branch", true},
+		{"background after branch", lineageDerivedFromLine("child", "branch:branch", "background:background") + "\n", "background", true},
+		{"clear after fork", lineageDerivedFromLine("child", "fork:parent", "clear:") + "\n", "", true},
+		{"fork after clear", lineageDerivedFromLine("child", "clear:") + "\n" + lineageDerivedFromLine("child", "fork:latest") + "\n", "latest", true},
+		{"nontransition after fork", lineageDerivedFromLine("child", "fork:parent") + "\n" + lineageDerivedFromLine("child", "resume:other") + "\n", "parent", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "copy")
+			root = strings.Replace(root, `"sessionId":"child"`, `"sessionId":"child","forkedFrom":{"sessionId":"inherited"}`, 1)
+			_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", tc.records+root+"\n"+lineageDerivedFromLine("child", "fork:late")+"\n")
+			head, err := claudeSniffHead(t.Context(), path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.parent, head.forkParentID)
+			assert.Equal(t, tc.transition, head.recordedTransition)
+			assert.True(t, head.markedReplay)
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{recordedLineage: true})
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, tc.parent, results[0].Session.ParentSessionID)
+		})
+	}
 }

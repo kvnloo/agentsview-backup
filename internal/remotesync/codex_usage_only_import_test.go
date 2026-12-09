@@ -91,7 +91,7 @@ func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion216(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, stats.SessionsSynced)
 
-			// Simulate a completed version-212 mirror before upgrading to 216.
+			// Simulate a completed version-212 mirror before upgrading to 217.
 			require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 212))
 			require.NoError(t, database.SetSessionDataVersion(t.Context(), "devbox~s1", 212))
 			remote.archiveRequests = nil
@@ -100,8 +100,8 @@ func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion216(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, stats.Failed)
 			assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-			// Version 216 reparses Claude sessions so their prompt counts are rebuilt.
-			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v216")
+			// Version 217 reparses Claude sessions so their prompt counts are rebuilt.
+			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v217")
 		})
 	}
 }

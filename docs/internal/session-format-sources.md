@@ -715,7 +715,10 @@ fixtures retain this field; missing identities remain source-local.
   Materialized S3 transcripts use recorded lineage without discovering siblings.
   A version 1 `subprocess` entry whose `started` field names the current
   session identifies a launcher hint; entries inherited from an earlier session
-  do not (checked 2026-12-08 against recorded transcripts). Uploaded transcripts
+  do not (checked 2026-12-08 against recorded transcripts). The launcher entry
+  counts anywhere in the transcript, including one appended after a sync. A
+  record of any other version is ignored and the transcript still imports.
+  Uploaded transcripts
   match `started` against their adopted session ID and read recorded fork
   lineage without consulting neighboring files. Reverified
   2026-08-09 by fork-resuming a transcript

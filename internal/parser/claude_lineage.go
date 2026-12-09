@@ -90,26 +90,26 @@ type claudeHeadLineage struct {
 	replayEnded        bool
 }
 
-// add returns whether line is a supported derived-from record.
-func (h *claudeHeadLineage) add(line []byte) (bool, error) {
+// add fails on a derived-from record of a version it cannot read.
+func (h *claudeHeadLineage) add(line []byte) error {
 	if gjson.GetBytes(line, "uuid").Str != "" {
 		marker := gjson.GetBytes(line, "forkedFrom.sessionId").Str
 		h.seenChainEntry, h.replayEnded = true, h.replayEnded || marker == ""
 		if !h.recordedTransition && !h.replayEnded {
 			h.parent = strings.Clone(marker)
 		}
-		return false, nil
+		return nil
 	}
 	if h.seenChainEntry || gjson.GetBytes(line, "type").Str != "derived-from" {
-		return false, nil
+		return nil
 	}
 	if version := gjson.GetBytes(line, "v").Raw; version != "1" {
-		return false, fmt.Errorf("unsupported Claude derived-from version %q", version)
+		return fmt.Errorf("unsupported Claude derived-from version %q", version)
 	}
 	if id, found := claudeDerivedFromForkParent(line); found {
 		h.parent, h.recordedTransition = id, true
 	}
-	return true, nil
+	return nil
 }
 
 type claudeSniffCacheEntry struct {
@@ -283,8 +283,8 @@ func claudeSniffHeadLines(
 		if !gjson.ValidBytes(lineBytes) {
 			continue
 		}
-		if _, err := head.add(lineBytes); err != nil {
-			return claudeHeadSniff{}, lr.bytesRead, nil
+		if err := head.add(lineBytes); err != nil {
+			return claudeHeadSniff{}, lr.bytesRead, nil //nolint:nilerr // An unsupported record yields no lineage hint.
 		}
 		if !head.seenChainEntry {
 			continue

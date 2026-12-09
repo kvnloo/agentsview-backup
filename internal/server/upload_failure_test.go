@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -347,7 +348,7 @@ func TestUploadSessionPrivacyPolicy(t *testing.T) {
 
 func TestUploadedClaudeLineageActivity(t *testing.T) {
 	for _, parentFirst := range []bool{false, true} {
-		t.Run(fmt.Sprint(parentFirst), func(t *testing.T) {
+		t.Run(strconv.FormatBool(parentFirst), func(t *testing.T) {
 			te := setup(t)
 			parent := `{"type":"user","uuid":"p1","parentUuid":null,"sessionId":"parent-1111","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"original question"}}` + "\n"
 			helper := `{"type":"derived-from","v":1,"sessions":[{"id":"parent-1111","via":"subprocess","started":"helper-2222"}]}` + "\n" + `{"type":"user","uuid":"h1","parentUuid":null,"sessionId":"helper-2222","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"role":"user","content":"delegated brief"}}` + "\n" + `{"type":"user","uuid":"h2","parentUuid":"h1","sessionId":"helper-2222","isSidechain":false,"promptSource":"typed","timestamp":"2026-01-01T10:02:00Z","message":{"role":"user","content":"human followup"}}` + "\n"

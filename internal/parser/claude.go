@@ -220,13 +220,7 @@ func claudeParseFile(
 		lastLineFailed = false
 
 		if recordedLineage && !head.replayEnded {
-			isRecord, err := head.add(lineBytes)
-			if err != nil {
-				return nil, nil, err
-			}
-			if isRecord {
-				lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
-			}
+			_ = head.add(lineBytes) // An unsupported record only loses its lineage.
 		}
 
 		// Drop the contiguous leading replay region of a background
@@ -242,6 +236,9 @@ func claudeParseFile(
 		}
 
 		entryType := gjson.GetBytes(lineBytes, "type").Str
+		if recordedLineage && entryType == "derived-from" {
+			lineageRecords = append(lineageRecords, bytes.Clone(lineBytes))
+		}
 		if opts.compatibleTitleEvents || opts.aiTitleFallback {
 			if opts.compatibleTitleEvents && compatibleName == "" {
 				compatibleName = strings.Clone(strings.TrimSpace(
@@ -1352,14 +1349,15 @@ func claudeParseSessionFrom(
 	return msgs, links, endedAt, consumed, nil
 }
 
-// claudeSessionIdentityUpdate reports whether an appended line carries an
-// identity value that could change the stored session. Identity is
+// claudeSessionIdentityUpdate reports whether an appended line carries a
+// lineage record or an identity value that could change the stored session.
+// Identity is
 // first-non-empty-wins, so a field whose stored value is already set can
 // never be changed by an append; gating on the stored values keeps routine
 // appends incremental even though real CLI transcripts carry a top-level
 // entrypoint on most message lines.
 func claudeSessionIdentityUpdate(line string, stored claudeStoredIdentity) bool {
-	if stored.agentLabel == "" &&
+	if gjson.Get(line, "type").Str == "derived-from" || stored.agentLabel == "" &&
 		strings.TrimSpace(gjson.Get(line, "agentSetting").Str) != "" {
 		return true
 	}

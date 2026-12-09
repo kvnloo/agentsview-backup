@@ -2053,15 +2053,17 @@ func TestClaudeUnknownLineageSiblingDoesNotBlockFork(t *testing.T) {
 			require.True(t, supported)
 			require.Len(t, plan.Entries, 2)
 			assert.Equal(t, "project-a/original.jsonl", plan.Entries[1].Path)
-			_, err = provider.Parse(t.Context(), ParseRequest{Source: unsupported})
-			require.ErrorContains(t, err, "unsupported Claude derived-from version")
+			out, err = provider.Parse(t.Context(), ParseRequest{Source: unsupported})
+			require.NoError(t, err)
+			require.Len(t, out.Results, 1)
+			assert.NotEmpty(t, out.Results[0].Result.Messages)
 		})
 	}
 }
 
 func TestClaudeMarkedForkRawCaptureOmitsParent(t *testing.T) {
 	for _, marked := range []bool{false, true} {
-		t.Run(fmt.Sprint(marked), func(t *testing.T) {
+		t.Run(strconv.FormatBool(marked), func(t *testing.T) {
 			root := t.TempDir()
 			project := filepath.Join(root, "project-a")
 			require.NoError(t, os.MkdirAll(project, 0o700))

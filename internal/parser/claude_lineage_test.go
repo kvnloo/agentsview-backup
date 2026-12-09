@@ -1240,9 +1240,10 @@ func TestClaudeRecordedSubprocessAndForkedFrom(t *testing.T) {
 	}{
 		{"launched", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n", "", "launcher", RelSubagent},
 		{"inherited", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"other"}]}` + "\n", "", "", ""},
-		{"late", "", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n", "", ""},
+		{"late", "", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"child"}]}` + "\n", "launcher", RelSubagent},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", tt.prefix+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n"+tt.suffix)
 			results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
 			require.NoError(t, err)
@@ -1330,8 +1331,11 @@ func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, head.ok)
 	for _, opts := range []claudeParseOptions{{siblingLineage: true}, {recordedLineage: true}} {
-		_, _, err := claudeParseFile(t.Context(), path, "project", "local", opts)
-		require.ErrorContains(t, err, "unsupported Claude derived-from version")
+		results, _, err := claudeParseFile(t.Context(), path, "project", "local", opts)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Empty(t, results[0].Session.ParentSessionID)
+		require.Len(t, results[0].Messages, 1)
 	}
 }
 

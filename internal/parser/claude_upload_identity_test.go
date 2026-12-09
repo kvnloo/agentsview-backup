@@ -153,12 +153,14 @@ func TestClaudeUploadRecordedLineageUsesAdoptedIdentity(t *testing.T) {
 	assert.Equal(t, "own", results[0].Messages[1].Content)
 }
 
-func TestClaudeUploadRejectsUnsupportedLineage(t *testing.T) {
+func TestClaudeUploadIgnoresUnsupportedLineage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upload.jsonl")
 	content := `{"type":"derived-from","v":2,"sessions":[]}` + "\n" + uploadIdentityTranscript("root", "false", "root")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	provider, ok := NewProvider(AgentClaude, ProviderConfig{})
 	require.True(t, ok)
-	_, err := provider.(ClaudeUploadParser).ParseUploadedTranscript(t.Context(), path, "project", "local")
-	require.ErrorContains(t, err, "unsupported Claude derived-from version")
+	results, err := provider.(ClaudeUploadParser).ParseUploadedTranscript(t.Context(), path, "project", "local")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Empty(t, results[0].Session.ParentSessionID)
 }

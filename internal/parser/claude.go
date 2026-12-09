@@ -130,9 +130,8 @@ func claudeParseFile(
 
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 
-	// Background-fork lineage: when the transcript records the session
-	// it forked from, or is a bg-marked fork that replays a sibling,
-	// drop the replayed prefix and link the fork to its parent.
+	// Recorded forks retain compared copies; sibling-elected background
+	// forks trim their replayed prefix. Both link to their parent.
 	// Whether the fork is still an exact copy of the parent is decided
 	// after parsing: uuid-less fork-own records (a prompt queued at
 	// handoff) can carry the fork's only message.
@@ -226,7 +225,7 @@ func claudeParseFile(
 		// Drop the contiguous leading replay region of a background
 		// fork before any metadata, timestamp, or attachment
 		// collection: replayed records belong to the parent session.
-		if lineage != nil &&
+		if lineage != nil && !lineage.retainReplay &&
 			gjson.GetBytes(lineBytes, "uuid").Str != "" {
 			ordinal := uuidLineOrdinal
 			uuidLineOrdinal++
@@ -448,7 +447,7 @@ func claudeParseFile(
 
 		uuid := strings.Clone(gjson.Get(line, "uuid").Str)
 		parentUuid := strings.Clone(gjson.Get(line, "parentUuid").Str)
-		if lineage != nil && parentUuid != "" {
+		if lineage != nil && !lineage.retainReplay && parentUuid != "" {
 			if _, dropped := lineage.dropUUIDs[parentUuid]; dropped {
 				// The replay boundary entry references a dropped
 				// record; re-root it so DAG processing still sees a
@@ -490,7 +489,7 @@ func claudeParseFile(
 	}
 
 	if head.parent != "" && head.parent != sessionID && (lineage != nil || !opts.siblingLineage && parentSessionID == "") {
-		lineage = &claudeLineagePlan{parentSessionID: head.parent}
+		lineage = claudeLineageWithParent(lineage, head.parent)
 		parentSessionID = head.parent
 	}
 	for _, record := range lineageRecords {
@@ -615,7 +614,7 @@ func claudeParseFile(
 	// parent transcript. In-file DAG forks (results[1:]) keep their
 	// fork relationship to the main branch.
 	if lineage != nil && len(results) > 0 {
-		results[0].Session.RelationshipType = RelContinuation
+		lineage.applyToResults(results)
 	}
 
 	// Classify termination status for each result. All forks

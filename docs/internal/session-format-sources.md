@@ -711,7 +711,10 @@ fixtures retain this field; missing identities remain source-local.
   inherited `forkedFrom` values when copying a branch (checked
   2026-12-08). Marked entries remain readable and do not count toward Activity;
   this requires no parent transcript. For unmarked recorded forks, the parser
-  compares the parent transcript under the same root and skips sibling election.
+  compares the parent transcript under the same root, marks matching copies
+  as replay, and skips sibling election.
+  An unsupported record version prevents sibling inference; an explicit
+  `forkedFrom.sessionId` remains usable.
   Materialized S3 transcripts use recorded lineage without discovering siblings.
   A version 1 `subprocess` entry whose `started` field names the current
   session identifies a launcher hint; entries inherited from an earlier session

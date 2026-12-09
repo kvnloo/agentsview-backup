@@ -1042,7 +1042,7 @@ func compactedForkContent(derivedFrom ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func TestClaudeRecordedForkAfterCompactionTrimsAndLinksParent(t *testing.T) {
+func TestClaudeRecordedForkAfterCompactionKeepsReplayAndLinksParent(t *testing.T) {
 	t.Parallel()
 	_, forkPath := writeLineageFixture(t,
 		"orig-1111.jsonl", compactedOriginalContent(),
@@ -1062,9 +1062,11 @@ func TestClaudeRecordedForkAfterCompactionTrimsAndLinksParent(t *testing.T) {
 	assert.Equal(t, "orig-1111", sess.ParentSessionID)
 	assert.Equal(t, RelContinuation, sess.RelationshipType)
 	msgs := results[0].Messages
-	require.Len(t, msgs, 2)
-	assert.Equal(t, "fork question", msgs[0].Content)
-	assert.Equal(t, "fork answer", msgs[1].Content)
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "fork_replay", msgs[0].SourceSubtype)
+	assert.Equal(t, "fork_replay", msgs[1].SourceSubtype)
+	assert.Equal(t, "fork question", msgs[2].Content)
+	assert.Equal(t, "fork answer", msgs[3].Content)
 }
 
 func TestClaudeRecordedForkWithoutBackgroundStampLinksNearestParent(t *testing.T) {
@@ -1089,8 +1091,10 @@ func TestClaudeRecordedForkWithoutBackgroundStampLinksNearestParent(t *testing.T
 	require.Len(t, results, 1)
 	assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
 	assert.Equal(t, RelContinuation, results[0].Session.RelationshipType)
-	require.Len(t, results[0].Messages, 2)
-	assert.Equal(t, "continued question", results[0].Messages[0].Content)
+	require.Len(t, results[0].Messages, 4)
+	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
+	assert.Equal(t, "fork_replay", results[0].Messages[1].SourceSubtype)
+	assert.Equal(t, "continued question", results[0].Messages[2].Content)
 }
 
 func TestClaudeRecordedForkWithoutParentTranscriptLinksUntrimmed(t *testing.T) {
@@ -1165,8 +1169,10 @@ func TestClaudeRecordedForkFindsParentInAnotherProjectDir(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
-	require.Len(t, results[0].Messages, 2)
-	assert.Equal(t, "fork question", results[0].Messages[0].Content)
+	require.Len(t, results[0].Messages, 4)
+	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
+	assert.Equal(t, "fork_replay", results[0].Messages[1].SourceSubtype)
+	assert.Equal(t, "fork question", results[0].Messages[2].Content)
 }
 
 func TestClaudeDerivedFromClearAfterForkIsUnrelated(t *testing.T) {
@@ -1357,9 +1363,22 @@ func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
 		results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
 		require.NoError(t, err)
 		require.Len(t, results, 1)
+		assert.Empty(t, results[0].Session.ParentSessionID)
+		assert.Len(t, results[0].Messages, 4)
+		siblings, err := claudeLineageCaptureSiblings(t.Context(), path)
+		require.NoError(t, err)
+		assert.Empty(t, siblings)
+	})
+	t.Run("selected fork with explicit marker", func(t *testing.T) {
+		fork := strings.Replace(lineageForkContent(), `"sessionId":"fork-2222"`, `"sessionId":"fork-2222","forkedFrom":{"sessionId":"orig-1111"}`, 1)
+		fork = `{"type":"derived-from","v":2,"sessions":[]}` + "\n" + fork
+		_, path := writeLineageFixture(t, "orig-1111.jsonl", lineageOriginalContent(), "fork-2222.jsonl", fork)
+		results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
+		require.NoError(t, err)
+		require.Len(t, results, 1)
 		assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
 		assert.Equal(t, RelContinuation, results[0].Session.RelationshipType)
-		assert.Len(t, results[0].Messages, 2)
+		assert.Len(t, results[0].Messages, 4)
 	})
 }
 

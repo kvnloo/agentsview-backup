@@ -46,9 +46,9 @@ import (
 // Newer Claude Code versions record the link themselves: a
 // derived-from record ahead of the replayed chain names the original
 // session with via:"fork". That record replaces the sibling election:
-// the named session is the parent, and the trim runs against that one
-// transcript, which can sit in another project directory when the fork
-// runs from a different working directory.
+// the named session is the parent, and matching entries remain visible
+// as replay. The parent can sit in another project directory when the
+// fork runs from a different working directory.
 
 const (
 	// claudeLineageSniffMaxLines bounds how many leading lines are
@@ -153,15 +153,41 @@ type claudeParseOptions struct {
 	subagentMetaTitle bool
 }
 
-// claudeLineagePlan describes an established fork lineage: the leading
-// dropCount uuid-bearing lines of the fork transcript are a replay of
-// the parent transcript and are dropped from the parse.
+// claudeLineagePlan describes a fork and its parent-matched leading entries.
+// Recorded forks retain those entries; sibling-elected forks trim them.
 type claudeLineagePlan struct {
 	parentSessionID string
 	dropCount       int
-	// dropUUIDs holds the replayed uuids so retained entries whose
-	// parentUuid points into the dropped region can be re-rooted.
+	retainReplay    bool
+	// dropUUIDs identifies the compared replay for marking or re-rooting.
 	dropUUIDs map[string]struct{}
+}
+
+func claudeLineageWithParent(plan *claudeLineagePlan, parent string) *claudeLineagePlan {
+	if plan == nil {
+		return &claudeLineagePlan{parentSessionID: parent}
+	}
+	plan.parentSessionID = parent
+	return plan
+}
+
+// applyToResults links the fork and keeps compared copies out of Activity.
+func (p *claudeLineagePlan) applyToResults(results []ParseResult) {
+	if p.retainReplay {
+		for i := range results {
+			for j := range results[i].Messages {
+				message := &results[i].Messages[j]
+				if _, copied := p.dropUUIDs[message.SourceUUID]; copied {
+					if message.IsSystem {
+						message.SourceType = "fork_replay"
+					} else {
+						message.SourceSubtype = "fork_replay"
+					}
+				}
+			}
+		}
+	}
+	results[0].Session.RelationshipType = RelContinuation
 }
 
 func claudeSniffHead(
@@ -434,7 +460,7 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		}
 		return nil, nil
 	}
-	if self.recordedTransition || !self.ok || !self.rootIsBG {
+	if self.recordedTransition || self.unsupported || !self.ok || !self.rootIsBG {
 		return nil, nil
 	}
 	dir := filepath.Dir(path)
@@ -490,7 +516,7 @@ func claudeResolveSiblingLineage(
 		}
 		return claudeResolveRecordedForkLineage(ctx, path, parentID)
 	}
-	if self.recordedTransition || !self.ok || !self.rootIsBG {
+	if self.recordedTransition || self.unsupported || !self.ok || !self.rootIsBG {
 		return nil, nil
 	}
 	dir := filepath.Dir(path)
@@ -622,14 +648,14 @@ func claudeResolveSiblingLineage(
 }
 
 // claudeResolveRecordedForkLineage links path to the parent its
-// derived-from record names, and trims the leading entries whose uuids
+// derived-from record names, and identifies leading entries whose uuids
 // that parent's transcript also holds. The link stands even when the
-// parent transcript is absent or the trim fails open: the record, not
+// parent transcript is absent or the comparison fails open: the record, not
 // content overlap, establishes it.
 func claudeResolveRecordedForkLineage(
 	ctx context.Context, path, parentID string,
 ) (*claudeLineagePlan, error) {
-	plan := &claudeLineagePlan{parentSessionID: parentID}
+	plan := &claudeLineagePlan{parentSessionID: parentID, retainReplay: true}
 	parentPath := claudeFindForkParentTranscript(path, parentID)
 	if parentPath == "" {
 		return plan, nil

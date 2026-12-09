@@ -921,7 +921,7 @@ func TestClaudePlanRawCaptureCarriesRecordedForkParent(t *testing.T) {
 
 	// The fork's root is not the original's and it sits in another
 	// project directory, so only the recorded link names the transcript
-	// the parser trims against.
+	// the parser compares against.
 	plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, forkSource)
 	require.NoError(t, err)
 	require.True(t, supported)

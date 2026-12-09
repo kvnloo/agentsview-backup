@@ -292,5 +292,4 @@ func TestClaudeSubprocessHintCorrection(t *testing.T) {
 	write("")
 	require.Zero(t, engine.SyncAll(t.Context(), nil).Failed)
 	assert.Empty(t, childIDs(t, database, "b"))
-
 }

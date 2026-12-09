@@ -211,8 +211,10 @@ func TestUsageKeyCompatibilityVersion(t *testing.T) {
 	const legacyVersion = 204
 	path := filepath.Join(t.TempDir(), "archive.db")
 	d := testDBAtPath(t, path, "usage key compatibility")
-	insertSession(t, d, "complete", "project")
+	insertSession(t, d, "complete", "project", func(s *Session) { s.Agent = string(parser.AgentAider) })
+	insertSession(t, d, "claude", "project")
 	require.NoError(t, d.SetSessionDataVersion(t.Context(), "complete", legacyVersion))
+	require.NoError(t, d.SetSessionDataVersion(t.Context(), "claude", legacyVersion))
 	require.NoError(t, d.Update(t.Context(), func(tx *sql.Tx) error {
 		return writeUserVersion(t.Context(), tx, legacyVersion)
 	}))
@@ -226,6 +228,7 @@ func TestUsageKeyCompatibilityVersion(t *testing.T) {
 	assert.Greater(t, version, legacyVersion, "usage key storage changes require a data version bump")
 	assert.False(t, reopened.NeedsResync())
 	assert.Equal(t, version, reopened.GetSessionDataVersion(t.Context(), "complete"))
+	assert.Equal(t, legacyVersion, reopened.GetSessionDataVersion(t.Context(), "claude"))
 }
 
 func TestEmptyScopeUpgradeKeepsEarlierPendingMarker(t *testing.T) {

@@ -73,7 +73,6 @@ func TestProcessS3ClaudeRecordedLineage(t *testing.T) {
 	require.NotNil(t, helperSession.ParentSessionID)
 	assert.Equal(t, "laptop~parent", *helperSession.ParentSessionID)
 	assert.Equal(t, "subagent", helperSession.RelationshipType)
-
 }
 
 func TestProcessS3SessionNamespacesIDsBySourceMachine(t *testing.T) {

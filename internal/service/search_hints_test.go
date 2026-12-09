@@ -679,21 +679,24 @@ func TestSearchContentHintsExcludedSystem(t *testing.T) {
 }
 
 func TestSearchContentHintsDeliveredSessionIsNotOneShot(t *testing.T) {
+	// The child filter alone hides the match: the one-prompt parent has a
+	// harness delivery, so it passes the one-shot gate and the hint says child.
+	page := service.ContentSearchResult{Matches: []db.ContentMatch{{SessionID: "kid", ParentSessionID: "parent"}}}
 	svc := &rowService{
-		search: expandedOnly(service.ContentSearchResult{Matches: []db.ContentMatch{{SessionID: "typed-only"}, {SessionID: "delivered"}}}),
-		rows: map[string]db.Session{
-			"typed-only": {ID: "typed-only", UserMessageCount: 1},
-			"delivered":  {ID: "delivered", UserMessageCount: 1},
+		search: func(req service.ContentSearchRequest) service.ContentSearchResult {
+			if req.IncludeOneShot && req.IncludeAutomated && req.IncludeChildren {
+				return page
+			}
+			return service.ContentSearchResult{}
 		},
-		delivered: map[string]bool{"delivered": true},
+		rows: map[string]db.Session{
+			"kid":    {ID: "kid", RelationshipType: "subagent", UserMessageCount: 2, ParentSessionIDs: []string{"parent"}},
+			"parent": {ID: "parent", UserMessageCount: 1},
+		},
+		delivered: map[string]bool{"parent": true},
 	}
-	hints := service.SearchContentHints(t.Context(), svc, service.ContentSearchRequest{Pattern: "marker"}, &service.ContentSearchResult{}, false, nil)
-	messages := map[string]string{}
-	for _, h := range hints {
-		messages[h.Code] = h.Message
-	}
-	// The one-shot retry shows both matches. The automated retry keeps the one-shot
-	// gate, which only the delivered session passes, so it counts one.
-	assert.Equal(t, "2 matches are in one-shot sessions, hidden by default", messages["excluded_one_shot"])
-	assert.Equal(t, "1 match is in automated sessions, hidden by default", messages["excluded_automated"])
+	hints := service.SearchContentHints(t.Context(), svc, service.ContentSearchRequest{Pattern: "marker"}, &service.ContentSearchResult{}, true, nil)
+	assert.Equal(t, []service.ContentSearchHint{
+		{Code: "excluded_children", Message: "1 match is in child sessions, hidden by default", RetryWith: map[string]any{"include_children": true}},
+	}, hints)
 }

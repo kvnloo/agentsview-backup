@@ -134,6 +134,12 @@ func TestClaudeHookResumeFullIncrementalAgreement(t *testing.T) {
 				claudeHookRelocatedFirst,
 				claudeHookRelocatedSecond,
 			}, split: 3, pinHook: true},
+			{name: "relocated copied hook", lines: []string{
+				claudeHookResumeUser,
+				strings.Replace(claudeHookRelocatedDated, `"type":"attachment"`, `"type":"attachment","forkedFrom":{"sessionId":"parent"}`, 1),
+				claudeHookRelocatedFirst,
+				claudeHookRelocatedSecond,
+			}, split: 3, pinHook: true},
 		} {
 			t.Run(string(archive)+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -141,6 +147,10 @@ func TestClaudeHookResumeFullIncrementalAgreement(t *testing.T) {
 					if tc.pinHook && archive == config.ArchiveContentFull {
 						before := fetchMessages(t, env.db, "split")
 						require.Len(t, before, 3)
+						if tc.name == "relocated copied hook" {
+							assert.Equal(t, "fork_replay", before[2].SourceType)
+							assert.Equal(t, "hook_success", before[2].SourceSubtype)
+						}
 						_, err := env.db.PinMessage(t.Context(), "split", before[2].ID, nil)
 						require.NoError(t, err)
 					}

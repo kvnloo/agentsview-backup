@@ -587,6 +587,24 @@ func TestGenerateExportHTML_HookRows(t *testing.T) {
 	}
 }
 
+func TestGenerateExportHTML_ReplayedHookRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ subtype, label string }{
+		{"hook_success", "Hook output"},
+		{"hook_additional_context", "Hook output"},
+		{"hook_cancelled", "Hook cancelled"},
+		{"stop_hook_summary", "Stop hook summary"},
+	} {
+		t.Run(tc.subtype, func(t *testing.T) {
+			t.Parallel()
+			msg := db.Message{Role: "user", IsSystem: true, SourceType: "fork_replay", SourceSubtype: tc.subtype, Content: "hook <output>"}
+			out := generateExportHTML(testSession(), []db.Message{msg})
+			assert.Contains(t, out, tc.label)
+			assert.Contains(t, out, "hook &lt;output&gt;")
+		})
+	}
+}
+
 func TestFocusedExportOrdinals(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

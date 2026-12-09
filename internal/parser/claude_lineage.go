@@ -95,8 +95,8 @@ type claudeHeadLineage struct {
 func (h *claudeHeadLineage) add(line []byte) {
 	if gjson.GetBytes(line, "uuid").Str != "" {
 		marker := gjson.GetBytes(line, "forkedFrom.sessionId").Str
-		h.seenChainEntry, h.replayEnded = true, h.replayEnded || marker == ""
-		if !h.recordedTransition && !h.replayEnded {
+		h.seenChainEntry, h.replayEnded = true, h.replayEnded || (marker == "" && gjson.GetBytes(line, "type").Str == "user")
+		if marker != "" && !h.recordedTransition && !h.replayEnded {
 			h.parent = strings.Clone(marker)
 		}
 		return

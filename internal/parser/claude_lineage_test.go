@@ -1305,6 +1305,39 @@ func TestClaudeForkOfForkUsesNearestRecordedMarker(t *testing.T) {
 	}
 }
 
+func TestClaudeForkOfForkMarkerAfterUnmarkedAssistant(t *testing.T) {
+	dir := t.TempDir()
+	first := lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "a", "", "first")
+	answer := lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "a", "", "answer", "reply", 1)
+	second := lineageUserLine("u2", "a1", "2026-01-01T10:01:00Z", "b", "", "second")
+	copyFirst := strings.Replace(first, `"sessionId":"a"`, `"sessionId":"c","forkedFrom":{"sessionId":"a"}`, 1)
+	copyAnswer := strings.Replace(answer, `"sessionId":"a"`, `"sessionId":"c"`, 1)
+	copySecond := strings.Replace(second, `"sessionId":"b"`, `"sessionId":"c","forkedFrom":{"sessionId":"b"}`, 1)
+	last := lineageUserLine("u3", "u2", "2026-01-01T10:02:00Z", "c", "", "third")
+	for name, content := range map[string]string{
+		"a": first + "\n" + answer + "\n",
+		"b": strings.ReplaceAll(copyFirst+"\n"+copyAnswer, `"sessionId":"c"`, `"sessionId":"b"`) + "\n" + second + "\n",
+		"c": copyFirst + "\n" + copyAnswer + "\n" + copySecond + "\n" + last + "\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(content), 0o600))
+	}
+	path := filepath.Join(dir, "c.jsonl")
+	for _, tc := range []struct {
+		name string
+		opts claudeParseOptions
+	}{
+		{"local", claudeParseOptions{siblingLineage: true}},
+		{"standalone", claudeParseOptions{recordedLineage: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results, _, err := claudeParseFile(t.Context(), path, "project", "local", tc.opts)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, "b", results[0].Session.ParentSessionID)
+		})
+	}
+}
+
 func TestClaudeUnknownDerivedFromVersion(t *testing.T) {
 	_, path := writeLineageFixture(t, "other.jsonl", "", "child.jsonl", `{"type":"derived-from","v":2,"sessions":[{"id":"other","via":"fork"}]}`+"\n"+lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "child", "", "hello")+"\n")
 	head, err := claudeSniffHead(t.Context(), path)

@@ -99,7 +99,7 @@ func TestIsHarnessReportPrefix(t *testing.T) {
 		"Delegated tasks node:delegated-task:abc need input":                                            true,
 		"Update on pull request #1 (https://example.com/pull/1), which T3 Code is watching for you:\nx": true,
 		"Please quote: Delegated task node:delegated-task:abc":                                          false,
-		`[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]`:   false,
+		`[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]`:  false,
 		`<hook_prompt hook_run_id="stop:abc">x</hook_prompt>`:                                           false,
 	} {
 		assert.Equal(t, want, IsHarnessReportPrefix(text), text)

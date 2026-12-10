@@ -106,6 +106,8 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 
 			// A reparse during a T3 outage counts the command as typed. The
 			// next sync after T3 returns must classify it again.
+			// Close the cached reader so Windows can rename the state database.
+			engine.t3Origins.close()
 			require.NoError(t, os.Rename(statePath, statePath+".away"))
 			require.NoError(t, engine.SyncSingleSessionContext(t.Context(), tc.sessionID))
 			during, err := archive.GetSessionFull(t.Context(), tc.sessionID)

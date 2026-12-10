@@ -887,12 +887,9 @@ func (e *Engine) tryIncrementalJSONL(
 		}
 	}
 
-	// Reparse when the first title arrives; usage-only archives discard previews.
-	if !e.db.ArchiveContent().UsageOnly() &&
-		(agent == parser.AgentClaude || isCodexFormatAgent(agent)) && inc.FirstMessage == "" &&
-		chunkHasRealUserPrompt(agent, newMsgs) {
+	if reason := e.firstPromptReparseReason(ctx, inc, agent, newMsgs); reason != "" {
 		lease.Release()
-		return processResult{fullParseReason: "first real prompt after empty preview"}, false
+		return processResult{fullParseReason: reason}, false
 	}
 
 	newUserCount := countUserMsgs(newMsgs)
@@ -937,6 +934,37 @@ func (e *Engine) tryIncrementalJSONL(
 		},
 		retentionLease: lease,
 	}, true
+}
+
+// firstPromptReparseReason says why an appended prompt needs a full parse, or
+// returns "" when the append can stay incremental. A first prompt supplies the
+// preview. Usage-only archives discard previews, but a copied-only Claude fork
+// still needs the full parse to store its start time.
+func (e *Engine) firstPromptReparseReason(
+	ctx context.Context, inc *db.IncrementalInfo,
+	agent parser.AgentType, msgs []parser.ParsedMessage,
+) string {
+	if agent != parser.AgentClaude && !isCodexFormatAgent(agent) ||
+		!chunkHasRealUserPrompt(agent, msgs) {
+		return ""
+	}
+	if !e.db.ArchiveContent().UsageOnly() {
+		if inc.FirstMessage == "" {
+			return "first real prompt after empty preview"
+		}
+		return ""
+	}
+	if agent != parser.AgentClaude {
+		return ""
+	}
+	var unstarted bool
+	err := e.db.Reader().QueryRow(ctx,
+		`SELECT COALESCE(started_at, '') = '' FROM sessions WHERE id = ?`,
+		inc.ID).Scan(&unstarted)
+	if err != nil || unstarted {
+		return "first own prompt without a stored start time"
+	}
+	return ""
 }
 
 // tryClaudeSplitSuffixUpdate re-parses the same-message.id assistant run

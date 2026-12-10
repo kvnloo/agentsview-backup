@@ -463,3 +463,32 @@ func TestClickActivityForkReplayAndTypedHelper(t *testing.T) {
 		assert.Equal(t, tc.want, users, tc.project)
 	}
 }
+
+func TestClickActivityExcludesCopiedOnlyForkOnCopyDay(t *testing.T) {
+	store, syncer, local := newPushedStore(t)
+	ctx := t.Context()
+	copyTime := time.Now().UTC().Truncate(24 * time.Hour).Add(10 * time.Hour)
+	copyDay := copyTime.Format("2006-01-02")
+	const sessionID = "copied-only"
+	session := fixtureSession(sessionID, "copied-project", "copied prompt", copyTime.Format(time.RFC3339), 1)
+	session.StartedAt = nil
+	session.EndedAt = nil
+	message := fixtureMessage(sessionID, 0, "user", "copied prompt", copyTime.Format(time.RFC3339))
+	message.SourceSubtype = "fork_replay"
+	_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{
+		Session: session, Messages: []db.Message{message},
+		DataVersion: db.CurrentDataVersion(), ReplaceMessages: true,
+	}})
+	require.NoError(t, err)
+	_, err = syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+
+	q, err := activity.ResolveQuery(activity.QueryInput{
+		Preset: "day", Date: copyDay, Timezone: "UTC",
+	}, copyTime.Add(48*time.Hour))
+	require.NoError(t, err)
+	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
+	require.NoError(t, err)
+	assert.Zero(t, report.Totals.Sessions)
+	assert.Zero(t, report.Totals.InteractiveSessions)
+}

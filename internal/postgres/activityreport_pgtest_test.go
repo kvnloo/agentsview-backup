@@ -957,3 +957,24 @@ func TestPGActivityForkReplayAndTypedHelper(t *testing.T) {
 		assert.Equal(t, tc.want, users, tc.project)
 	}
 }
+
+func TestPGActivityExcludesCopiedOnlyForkOnCopyDay(t *testing.T) {
+	_, store := prepareUsageSchema(t, usageTestSchema)
+	ctx := t.Context()
+	_, err := store.DB().ExecContext(ctx, `INSERT INTO sessions
+		(id, machine, project, agent, created_at, message_count, user_message_count)
+		VALUES ('copied-only', 'test-machine', 'copied-project', 'claude',
+			'2026-06-16T10:00:00Z', 1, 0)`)
+	require.NoError(t, err)
+	_, err = store.DB().ExecContext(ctx, `INSERT INTO messages
+		(session_id, ordinal, role, content, timestamp, source_subtype)
+		VALUES ('copied-only', 0, 'user', 'copied prompt',
+			'2026-06-16T10:00:00Z', 'fork_replay')`)
+	require.NoError(t, err)
+
+	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"},
+		pgDayQuery(t, "2026-06-16", "UTC"))
+	require.NoError(t, err)
+	assert.Zero(t, report.Totals.Sessions)
+	assert.Zero(t, report.Totals.InteractiveSessions)
+}

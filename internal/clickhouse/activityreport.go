@@ -531,6 +531,18 @@ func (s *Store) activityReportSessions(
 	return sessions, ids, versions, nil
 }
 
+// chActivityNotCopiedOnlyForkSQL drops a fork that holds only copied history.
+// It has no times of its own, so the created_at fallback would place it on the
+// day it was archived. ClickHouse does not evaluate the correlated EXISTS the
+// other backends use, so the inner IN limits the message read to untimed
+// sessions.
+const chActivityNotCopiedOnlyForkSQL = `NOT (
+	s.started_at IS NULL AND s.ended_at IS NULL
+	AND s.id IN (SELECT session_id FROM messages
+		WHERE session_id IN (SELECT id FROM sessions
+				WHERE started_at IS NULL AND ended_at IS NULL)
+			AND 'fork_replay' IN (source_type, source_subtype)))`
+
 func clickActivityReportCandidateWhere(
 	f db.AnalyticsFilter, rangeStartUTC, rangeEndUTC string,
 ) (string, []any) {
@@ -543,7 +555,7 @@ func clickActivityReportCandidateWhere(
 			OR (s.id, s.push_version) IN (
 				SELECT session_id, push_version FROM terminal_event_snapshots
 				WHERE last_terminal_at >= ` + chTimestampSQL + `))
-		AND COALESCE(s.started_at, s.created_at) < ` + chTimestampSQL
+		AND COALESCE(s.started_at, s.created_at) < ` + chTimestampSQL + ` AND ` + chActivityNotCopiedOnlyForkSQL
 	return where, append(args, rangeStartUTC, rangeStartUTC, rangeEndUTC)
 }
 

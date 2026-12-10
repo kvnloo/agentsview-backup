@@ -2,15 +2,18 @@ package sync_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
@@ -353,6 +356,81 @@ func TestUsageOnlyStorageClaudeUserAppendStaysIncremental(t *testing.T) {
 		"discarded previews cannot force a full parse on every user append")
 	assert.Equal(t, 2, stored.UserMessageCount)
 	assert.Nil(t, stored.FirstMessage)
+}
+
+func TestUsageOnlyStorageClaudeCopiedForkStartsAtFirstOwnPrompt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const sessionID = "usage-only-copied-fork"
+	claudeRoot := t.TempDir()
+	path := filepath.Join(claudeRoot, "project", sessionID+".jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	initial := testjsonl.NewSessionBuilder().
+		AddClaudeUserWithSessionID(
+			"2026-08-30T10:00:00Z", "copied prompt", sessionID,
+			"/workspace/project",
+		).String()
+	initial = strings.Replace(initial, `"type":"user"`,
+		`"type":"user","uuid":"copied-u1","parentUuid":null`, 1)
+	initial = strings.Replace(initial,
+		`"sessionId":"`+sessionID+`"`,
+		`"sessionId":"`+sessionID+`","forkedFrom":{"sessionId":"parent"}`,
+		1,
+	)
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+	database := dbtest.OpenTestDB(t)
+	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeRoot}},
+		Machine:   "local", ArchiveContent: config.ArchiveContentUsage,
+	})
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(ctx, nil).Synced)
+	stored, err := database.GetSessionFull(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Nil(t, stored.StartedAt)
+
+	require.NoError(t, database.Update(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET created_at = ? WHERE id = ?`,
+			"2026-08-30T10:00:00Z", sessionID)
+		return err
+	}))
+	appendFile, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = appendFile.WriteString(
+		`{"type":"user","uuid":"own-u2","parentUuid":"copied-u1","timestamp":"2026-08-31T10:00:00Z","sessionId":"` +
+			sessionID + `","message":{"content":"first own prompt"}}` + "\n",
+	)
+	require.NoError(t, err)
+	require.NoError(t, appendFile.Close())
+	require.NoError(t, engine.SyncPathsContext(ctx, []string{path}))
+
+	stored, err = database.GetSessionFull(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NotNil(t, stored.StartedAt)
+	assert.Equal(t, "2026-08-31T10:00:00Z", *stored.StartedAt)
+
+	queryForDay := func(date string) activity.Query {
+		query, err := activity.ResolveQuery(activity.QueryInput{
+			Preset: "day", Date: date, Timezone: "UTC", BucketOverride: "1d",
+		}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		return query
+	}
+	early, err := database.GetActivityReport(ctx,
+		db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-08-30"))
+	require.NoError(t, err)
+	assert.Zero(t, early.Totals.Sessions)
+	assert.Zero(t, early.Totals.InteractiveSessions)
+	ownDay, err := database.GetActivityReport(ctx,
+		db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-08-31"))
+	require.NoError(t, err)
+	require.NotEmpty(t, ownDay.Buckets)
+	assert.Equal(t, 1, ownDay.Totals.Sessions)
+	assert.Equal(t, 1, ownDay.Totals.InteractiveSessions)
+	assert.Equal(t, 1, ownDay.Buckets[0].UserMessages)
 }
 
 func TestUsageOnlyStorageCodexFirstUserAppendStaysIncremental(t *testing.T) {

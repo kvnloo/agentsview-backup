@@ -491,6 +491,14 @@ func (s *Store) activityLaunchedSQL() string {
 	return launched
 }
 
+// activityNotCopiedOnlyForkSQL drops a fork that holds only copied history. It
+// has no times of its own, so the created_at fallback would place it on the day
+// it was archived.
+const activityNotCopiedOnlyForkSQL = `NOT (
+	s.started_at IS NULL AND s.ended_at IS NULL
+	AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id
+		AND 'fork_replay' IN (m.source_type, m.source_subtype)))`
+
 func (s *Store) activityReportSessionsWhere(ctx context.Context, f db.AnalyticsFilter, rangeStartUTC, rangeEndUTC string, only []string, onlySubagents bool) ([]activity.SessionMeta, []string, error) {
 	pb := &paramBuilder{}
 	where := buildAnalyticsWhereWithDate(f, "", pb, false, "s.id", s.sessionDialect())
@@ -534,7 +542,7 @@ func (s *Store) activityReportSessionsWhere(ctx context.Context, f db.AnalyticsF
 					AND tre.timestamp >= ` + lower + `::timestamptz
 			))
 		AND COALESCE(s.started_at, s.created_at) < ` +
-		upper + `::timestamptz`
+		upper + `::timestamptz AND ` + activityNotCopiedOnlyForkSQL
 
 	rows, err := s.pg.QueryContext(ctx, query, pb.args...)
 	if err != nil {

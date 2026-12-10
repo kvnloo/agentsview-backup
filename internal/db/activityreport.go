@@ -718,8 +718,16 @@ func activityReportSessionWindowPredicate() string {
 			)
 		)
 		AND COALESCE(NULLIF(s.started_at, ''), s.created_at) < ?
-	)`
+	) AND ` + activityNotCopiedOnlyForkSQL
 }
+
+// activityNotCopiedOnlyForkSQL drops a fork that holds only copied history. It
+// has no times of its own, so the created_at fallback would place it on the day
+// it was archived.
+const activityNotCopiedOnlyForkSQL = `NOT (
+	NULLIF(s.started_at, '') IS NULL AND NULLIF(s.ended_at, '') IS NULL
+	AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id
+		AND 'fork_replay' IN (m.source_type, m.source_subtype)))`
 
 func (db *DB) activityReportActivityFrom(
 	ctx context.Context, q sessionExportQuerier, ids []string,

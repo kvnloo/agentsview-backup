@@ -621,6 +621,9 @@ func (e *Engine) tryIncrementalJSONL(
 		lease.Release()
 		return processResult{forceReplace: true, fullParseReason: "T3 command attribution"}, false
 	}
+	// An untracked session has no origin evidence for appended sender
+	// headers, so they are classified like a full parse would.
+	e.markT3Deliveries(ctx, agent, inc.ID, file.Path, newMsgs, false)
 	if len(toolCallUpdates) > 0 {
 		positions := make([]db.ToolCallPosition, len(toolCallUpdates))
 		for i, update := range toolCallUpdates {

@@ -296,7 +296,7 @@ func newT3StateV2(t *testing.T, stateDir string) (*sql.DB, string) {
 		`CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, driver TEXT, provider_instance_id TEXT, payload_json TEXT)`,
 		`CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, node_id TEXT, payload_json TEXT)`,
 		`CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT)`,
-		`INSERT INTO effect_sql_migrations VALUES (` + strconv.Itoa(t3LatestMigrationID) + `, '', 'Latest')`,
+		`INSERT INTO effect_sql_migrations VALUES (127, '', 'Baseline')`,
 	} {
 		_, err := state.ExecContext(t.Context(), q)
 		require.NoError(t, err)
@@ -317,7 +317,206 @@ func harnessMessages(t *testing.T, archive *db.DB, id string) int {
 	return n
 }
 
-const t3HeaderPrompt = `[T3 Code: the agent in T3 thread "Planner" sent this message, not the user.]` + "\n" + `quoted by a person`
+const t3HeaderNote = `[T3 Code: the agent in T3 thread "Planner" sent this message, not the user.]`
+const t3HeaderBody = `quoted by a person`
+
+// t3HeaderPrompt is the transcript text T3 emits for an agent-sent body.
+const t3HeaderPrompt = t3HeaderNote + "\n\n" + t3HeaderBody
+
+// t3Row is one T3 message and the run that delivered it.
+type t3Row struct {
+	text, createdBy, creationSource, senderThreadID, scheduledTaskID string
+	linkedSender                                                     bool
+}
+
+func (r t3Row) payload(t *testing.T) string {
+	t.Helper()
+	m := map[string]any{"text": r.text, "createdBy": r.createdBy}
+	if r.linkedSender {
+		m["linkedSender"] = map[string]string{"threadId": "r", "environmentId": "e", "title": "x"}
+	}
+	if r.creationSource != "" {
+		m["creationSource"] = r.creationSource
+	}
+	if r.senderThreadID != "" {
+		m["senderThreadId"] = r.senderThreadID
+	}
+	if r.scheduledTaskID != "" {
+		m["scheduledTaskId"] = r.scheduledTaskID
+	}
+	b, err := json.Marshal(m)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// t3AgentHeaderRow is how T3 stores the message behind t3HeaderPrompt.
+func t3AgentHeaderRow() t3Row {
+	return t3Row{text: t3HeaderBody, createdBy: "agent", creationSource: "mcp", senderThreadID: "Planner"}
+}
+
+// newT3Archive syncs a new Claude session built from transcript texts against
+// a T3 database holding rows, and returns the archive and engine.
+func newT3Archive(t *testing.T, migration int, rows []t3Row, texts []string, cfg func(*EngineConfig)) (*db.DB, *Engine, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, _ := newT3StateV2(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata"))
+	exec := func(query string, args ...any) {
+		_, err := state.ExecContext(t.Context(), query, args...)
+		require.NoError(t, err)
+	}
+	if migration != 0 {
+		exec(`INSERT INTO effect_sql_migrations VALUES (?, '', 'Test')`, migration)
+	}
+	const id = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+	if rows != nil { // no rows leaves the session unmanaged by T3
+		exec(`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'claudeAgent', 'claude-workspace', ?)`, `{"nativeThreadRef":{"nativeId":"`+id+`"}}`)
+	}
+	for i, row := range rows {
+		mid := "m" + strconv.Itoa(i)
+		exec(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?)`, mid, mid, row.payload(t))
+		exec(`INSERT INTO orchestration_v2_projection_runs VALUES (?, 'p', ?)`, "r"+mid, `{"userMessageId":"`+mid+`"}`)
+	}
+	require.NoError(t, state.Close())
+	sourceDir := filepath.Join(root, "source", "project")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
+	var lines []byte
+	for i, text := range texts {
+		line, err := json.Marshal(map[string]any{
+			"type": "user", "timestamp": "2026-01-01T10:00:00Z", "uuid": "u" + strconv.Itoa(i), "sessionId": id,
+			"message": map[string]string{"role": "user", "content": text},
+		})
+		require.NoError(t, err)
+		lines = append(lines, append(line, '\n')...)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, id+".jsonl"), lines, 0o600))
+	archive := openTestDB(t)
+	config := EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {filepath.Join(root, "source")}}, Machine: "local"}
+	if cfg != nil {
+		cfg(&config)
+	}
+	engine := NewEngine(t.Context(), archive, config)
+	engine.homeDir = root
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	return archive, engine, id, filepath.Join(sourceDir, id+".jsonl")
+}
+
+func t3Counts(t *testing.T, archive *db.DB, id string) (typed, delivered int) {
+	t.Helper()
+	sessions, err := archive.ListSessions(t.Context(), db.SessionFilter{})
+	require.NoError(t, err)
+	require.Len(t, sessions.Sessions, 1)
+	session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
+	require.NoError(t, err)
+	return session.UserMessageCount, harnessMessages(t, archive, sessions.Sessions[0].ID)
+}
+
+// T3 stores the text as sent and prepends the sender note only when it hands
+// the message to the provider, so the stored row never contains the header.
+func TestT3MatchesStoredTextBehindEmittedSenderNote(t *testing.T) {
+	archive, _, id, _ := newT3Archive(t, 0, []t3Row{t3AgentHeaderRow()}, []string{t3HeaderPrompt}, nil)
+	typed, delivered := t3Counts(t, archive, id)
+	assert.Zero(t, typed)
+	assert.Equal(t, 1, delivered)
+}
+
+func TestT3AcceptsCurrentProducerMigrations(t *testing.T) {
+	for _, migration := range []int{128, t3LatestMigrationID} {
+		t.Run(strconv.Itoa(migration), func(t *testing.T) {
+			archive, _, id, _ := newT3Archive(t, migration, []t3Row{t3AgentHeaderRow()}, []string{t3HeaderPrompt}, nil)
+			typed, delivered := t3Counts(t, archive, id)
+			assert.Zero(t, typed)
+			assert.Equal(t, 1, delivered)
+		})
+	}
+}
+
+func TestT3DuplicateAgentDeliveriesStayDeliveries(t *testing.T) {
+	rows := []t3Row{t3AgentHeaderRow(), t3AgentHeaderRow()}
+	archive, _, id, _ := newT3Archive(t, 0, rows, []string{t3HeaderPrompt, t3HeaderPrompt}, nil)
+	typed, delivered := t3Counts(t, archive, id)
+	assert.Zero(t, typed)
+	assert.Equal(t, 2, delivered)
+
+	// A transcript copy T3 did not send leaves authorship unclear.
+	archive, _, id, _ = newT3Archive(t, 0, rows[:1], []string{t3HeaderPrompt, t3HeaderPrompt}, nil)
+	typed, delivered = t3Counts(t, archive, id)
+	assert.Equal(t, 2, typed)
+	assert.Zero(t, delivered)
+}
+
+// The same transcript must count the same whether it was synced locally
+// without T3 state, imported from another machine, or appended incrementally.
+func TestT3HeaderWithoutOriginEvidenceStaysTypedOnEveryPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  func(*EngineConfig)
+	}{
+		{"local without T3 state", nil},
+		{"remote import", func(c *EngineConfig) { c.IDPrefix = "host~" }},
+		{"path rewritten", func(c *EngineConfig) { c.PathRewriter = func(p string) string { return p } }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive, _, id, _ := newT3Archive(t, 0, nil, []string{t3HeaderPrompt}, tc.cfg)
+			typed, delivered := t3Counts(t, archive, id)
+			assert.Equal(t, 1, typed)
+			assert.Zero(t, delivered)
+			_ = id
+		})
+	}
+}
+
+func TestT3IncrementalHeaderWithoutOriginKeepsTypedPrompt(t *testing.T) {
+	archive, engine, id, path := newT3Archive(t, 0, nil, []string{"first typed prompt"}, nil)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	line, err := json.Marshal(map[string]any{
+		"type": "user", "timestamp": "2026-01-01T10:00:01Z", "uuid": "u1", "parentUuid": "u0", "sessionId": id,
+		"message": map[string]string{"role": "user", "content": t3HeaderPrompt},
+	})
+	require.NoError(t, err)
+	_, err = f.Write(append(line, '\n'))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	typed, delivered := t3Counts(t, archive, id)
+	assert.Equal(t, 2, typed)
+	assert.Zero(t, delivered)
+}
+
+// Vectors from T3 Code's withMessageSenderNote contract test
+// (packages/contracts/src/orchestrationV2.test.ts), which also pins its
+// LEADING_COMMAND rule. A drift in either breaks these.
+func TestT3ProducerContractVectors(t *testing.T) {
+	linkedNote := `[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]`
+	for _, tc := range []struct {
+		name      string
+		row       t3Row
+		emitted   string
+		delivered bool
+	}{
+		{"sender thread", t3Row{text: "Hi", createdBy: "agent", creationSource: "mcp", senderThreadID: "t"}, `[T3 Code: the agent in T3 thread "t" sent this message, not the user.]` + "\n\nHi", true},
+		{"leading slash command", t3Row{text: " /git/review staged", createdBy: "agent", creationSource: "mcp", senderThreadID: "t"}, " /git/review staged", true},
+		{"leading skill", t3Row{text: "$deploy ship it", createdBy: "agent", creationSource: "mcp", senderThreadID: "t"}, "$deploy ship it", true},
+		{"linked sender", t3Row{text: "Hi", createdBy: "agent", creationSource: "mcp", linkedSender: true}, linkedNote + "\n\nHi", true},
+		{"scheduled", t3Row{text: "Hi", createdBy: "user", creationSource: "web", scheduledTaskID: "s"}, `[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]` + "\n\nHi", true},
+		{"tools", t3Row{text: "Hi", createdBy: "agent", creationSource: "mcp"}, "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi", true},
+		{"typed", t3Row{text: "Hi", createdBy: "user", creationSource: "web"}, "Hi", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive, _, id, _ := newT3Archive(t, 0, []t3Row{tc.row}, []string{tc.emitted}, nil)
+			typed, delivered := t3Counts(t, archive, id)
+			if tc.delivered {
+				assert.Zero(t, typed)
+				assert.Equal(t, 1, delivered)
+			} else {
+				assert.Equal(t, 1, typed)
+				assert.Zero(t, delivered)
+			}
+		})
+	}
+}
 
 // syncT3HeaderSession syncs one Claude session whose only message opens with a
 // T3 sender header, against a T3 database holding that text from sender, and
@@ -333,9 +532,11 @@ func syncT3HeaderSession(t *testing.T, sender string, mutate func(state *sql.DB)
 		require.NoError(t, err)
 	}
 	exec(`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'claudeAgent', 'claude-workspace', ?)`, `{"nativeThreadRef":{"nativeId":"`+id+`"}}`)
-	message, err := json.Marshal(map[string]string{"text": t3HeaderPrompt, "createdBy": sender})
-	require.NoError(t, err)
-	exec(`INSERT INTO orchestration_v2_projection_messages VALUES ('m', 'm', 'user', ?)`, string(message))
+	row := t3Row{text: t3HeaderPrompt, createdBy: sender}
+	if sender == "agent" {
+		row = t3AgentHeaderRow()
+	}
+	exec(`INSERT INTO orchestration_v2_projection_messages VALUES ('m', 'm', 'user', ?)`, row.payload(t))
 	exec(`INSERT INTO orchestration_v2_projection_runs VALUES ('r', 'p', '{"userMessageId":"m"}')`)
 	if mutate != nil {
 		mutate(state)
@@ -373,9 +574,7 @@ func TestT3HeaderLeadingMessageCountsOnlyWithHumanOrigin(t *testing.T) {
 	})
 	t.Run("mixed origins stay typed", func(t *testing.T) {
 		typed, delivered := syncT3HeaderSession(t, "user", func(state *sql.DB) {
-			message, err := json.Marshal(map[string]string{"text": t3HeaderPrompt, "createdBy": "agent"})
-			require.NoError(t, err)
-			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 'm2', 'user', ?)`, string(message))
+			_, err := state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 'm2', 'user', ?)`, t3AgentHeaderRow().payload(t))
 			require.NoError(t, err)
 			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 'p', '{"userMessageId":"m2"}')`)
 			require.NoError(t, err)

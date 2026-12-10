@@ -12819,8 +12819,9 @@ func (e *Engine) prepareSessionNormalizedWithObserverContext(
 	touchObserver *batchTouchObserver,
 	recordAnomalies bool,
 ) (preparedSessionWrite, sessionWriteVerdict, error) {
-	if e.db != nil && !pw.sourceIdentityUnverified && e.idPrefix == "" && e.pathRewriter == nil {
-		e.markT3Deliveries(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path, pw.msgs)
+	if e.db != nil {
+		e.markT3Deliveries(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path, pw.msgs,
+			!pw.sourceIdentityUnverified && e.idPrefix == "" && e.pathRewriter == nil)
 	}
 	candidate, err := ingest.PrepareCandidate(ctx, parser.ParseResult{
 		Session: pw.sess, Messages: pw.msgs, UsageEvents: pw.usageEvents,

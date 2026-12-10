@@ -33,6 +33,26 @@ func IsHarnessSenderHeader(content string) bool {
 	return harnessSenderLine.MatchString(line)
 }
 
+// HarnessSenderBody returns the text T3 stored for a message whose transcript
+// copy opens with a sender header: T3 emits the header, a blank line, then the
+// stored text (or the header alone when the stored text is empty).
+func HarnessSenderBody(content string) (string, bool) {
+	text := trimClaudeSystemMessagePrefix(content)
+	text, _ = strings.CutPrefix(text, "Context handoff\n\nUser message:\n")
+	line, rest, hasRest := strings.Cut(text, "\n")
+	if !harnessSenderLine.MatchString(line) {
+		return "", false
+	}
+	if !hasRest {
+		return "", true
+	}
+	body, ok := strings.CutPrefix(rest, "\n")
+	if !ok {
+		return "", false
+	}
+	return body, true
+}
+
 // CountsAsPrompt reports whether a message subtype can count as a typed prompt.
 func CountsAsPrompt(subtype string) bool {
 	return subtype != SourceSubtypeToolResult && subtype != SourceSubtypeHarnessMessage

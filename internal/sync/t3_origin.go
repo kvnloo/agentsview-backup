@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -19,21 +20,24 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 )
 
+// t3OriginKey identifies the text a transcript copy carries. A wrapped key
+// holds the text T3 stored for a message it delivered behind a sender header.
 type t3OriginKey struct {
-	text string
-	turn string
+	text    string
+	turn    string
+	wrapped bool
+}
+
+// t3OriginCount counts the T3 runs that delivered a key's text per origin.
+type t3OriginCount struct {
+	human, agent uint32
+	hasTurn      bool
 }
 
 type t3OriginThreadKey struct {
 	agent parser.AgentType
 	id    string
 }
-
-const (
-	t3OriginHuman uint8 = 1 << iota
-	t3OriginAgent
-	t3OriginHasTurn
-)
 
 type t3FileStamp struct {
 	size  int64
@@ -46,7 +50,7 @@ type t3OriginCache struct {
 	dbStamp, walStamp t3FileStamp
 	database          *sql.DB
 	threads           map[t3OriginThreadKey][]string
-	origins           map[t3OriginThreadKey]map[t3OriginKey]uint8
+	origins           map[t3OriginThreadKey]map[t3OriginKey]t3OriginCount
 	pendingSignatures map[string]string
 	unsupported       bool // the database at path was written by a newer or unreadable producer
 }
@@ -56,7 +60,7 @@ func t3OriginStateKey(agent parser.AgentType, sessionID, path string) string {
 	return "t3_origin:" + hex.EncodeToString(hash[:])
 }
 
-func t3OriginSignature(origins map[t3OriginKey]uint8) string {
+func t3OriginSignature(origins map[t3OriginKey]t3OriginCount) string {
 	keys := make([]t3OriginKey, 0, len(origins))
 	for key := range origins {
 		keys = append(keys, key)
@@ -65,14 +69,18 @@ func t3OriginSignature(origins map[t3OriginKey]uint8) string {
 		if keys[i].text != keys[j].text {
 			return keys[i].text < keys[j].text
 		}
-		return keys[i].turn < keys[j].turn
+		if keys[i].turn != keys[j].turn {
+			return keys[i].turn < keys[j].turn
+		}
+		return !keys[i].wrapped && keys[j].wrapped
 	})
 	hash := sha256.New()
 	for _, key := range keys {
 		_, _ = hash.Write([]byte(key.text))
 		_, _ = hash.Write([]byte{0})
 		_, _ = hash.Write([]byte(key.turn))
-		_, _ = hash.Write([]byte{0, origins[key]})
+		count := origins[key]
+		_, _ = fmt.Fprintf(hash, "\x00%t\x00%d\x00%d\x00%t", key.wrapped, count.human, count.agent, count.hasTurn)
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -129,11 +137,12 @@ func t3Command(text string) bool {
 	return false
 }
 
-// t3LatestMigrationID is the newest T3 Code migration whose projection JSON
-// this reader was checked against (apps/server/src/persistence/Migrations,
-// recorded in effect_sql_migrations). A newer producer may change the fields
-// read here, so its database is not trusted.
-const t3LatestMigrationID = 127
+// t3LatestMigrationID is the newest T3 Code migration (recorded in
+// effect_sql_migrations) whose effect on the projection fields read here was
+// checked: migrations 128-133 only add indexes, other tables, or rewrite
+// tool-output items. A newer producer may change those fields, so its
+// database is not trusted until the pin is advanced after a re-check.
+const t3LatestMigrationID = 133
 
 func t3SupportedMigrations(ctx context.Context, database *sql.DB) bool {
 	var latest sql.NullInt64
@@ -212,12 +221,12 @@ func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 	}
 	c.path, c.dbStamp, c.walStamp = path, dbStamp, walStamp
 	c.database, c.threads, c.unsupported = database, threads, false
-	c.origins = make(map[t3OriginThreadKey]map[t3OriginKey]uint8)
+	c.origins = make(map[t3OriginThreadKey]map[t3OriginKey]t3OriginCount)
 	keepDatabase = true
 	return true
 }
 
-func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.AgentType, nativeID string) map[t3OriginKey]uint8 {
+func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.AgentType, nativeID string) map[t3OriginKey]t3OriginCount {
 	if !c.refresh(ctx, home) {
 		return nil
 	}
@@ -227,7 +236,7 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 	if origins, ok := c.origins[threadKey]; ok {
 		return origins
 	}
-	origins := make(map[t3OriginKey]uint8)
+	origins := make(map[t3OriginKey]t3OriginCount)
 	providerThreadIDs := c.threads[threadKey]
 	if len(providerThreadIDs) == 0 {
 		return origins
@@ -246,7 +255,8 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 			return nil
 		}
 	}
-	rows, err := c.database.QueryContext(ctx, `SELECT json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), r.provider_thread_id, json_extract(r.payload_json, '$.rootNodeId')
+	rows, err := c.database.QueryContext(ctx, `SELECT json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), r.provider_thread_id, json_extract(r.payload_json, '$.rootNodeId'),
+		json_extract(m.payload_json, '$.creationSource'), json_extract(m.payload_json, '$.senderThreadId'), json_type(m.payload_json, '$.linkedSender')
 		FROM orchestration_v2_projection_runs r
 		JOIN orchestration_v2_projection_messages m ON m.message_id=json_extract(r.payload_json, '$.userMessageId')
 		WHERE m.role='user' AND r.provider_thread_id IN (`+placeholders+`)`, args...)
@@ -255,24 +265,47 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var text, sender, scheduled, runThread, rootNode sql.NullString
-		if rows.Scan(&text, &sender, &scheduled, &runThread, &rootNode) != nil {
+		var text, sender, scheduled, runThread, rootNode, source, senderThread, linked sql.NullString
+		if rows.Scan(&text, &sender, &scheduled, &runThread, &rootNode, &source, &senderThread, &linked) != nil {
 			return nil
 		}
-		turn := turns[[2]string{runThread.String, rootNode.String}]
-		if !text.Valid || !t3Command(text.String) && !parser.IsHarnessSenderHeader(text.String) {
+		if !text.Valid {
 			continue
 		}
-		origin := t3OriginHuman
-		if sender.String == "agent" || scheduled.Valid && scheduled.String != "" {
-			origin = t3OriginAgent
+		turn := turns[[2]string{runThread.String, rootNode.String}]
+		isScheduled := scheduled.Valid && scheduled.String != ""
+		agentSent := sender.String == "agent"
+		// T3 stores the text as typed or sent and prepends a sender header
+		// only when it hands the message to the provider, so a delivery behind
+		// a header is found under the stored text, not the transcript text.
+		noted := isScheduled || agentSent && (source.String == "mcp" || senderThread.Valid && senderThread.String != "" || linked.Valid && linked.String == "object")
+		wrapped := noted && !t3Command(text.String)
+		direct := t3Command(text.String) || parser.IsHarnessSenderHeader(text.String)
+		if !wrapped && !direct {
+			continue
 		}
-		key := t3OriginKey{text.String, ""}
-		origins[key] |= origin
-		if turn != "" {
-			origins[key] |= t3OriginHasTurn
-			key.turn = turn
-			origins[key] |= origin
+		add := func(key t3OriginKey) {
+			count := origins[key]
+			if agentSent || isScheduled {
+				count.agent++
+			} else {
+				count.human++
+			}
+			origins[key] = count
+		}
+		for _, wrap := range []bool{false, true} {
+			if wrap && !wrapped || !wrap && !direct {
+				continue
+			}
+			key := t3OriginKey{text: text.String, wrapped: wrap}
+			add(key)
+			if turn != "" {
+				count := origins[key]
+				count.hasTurn = true
+				origins[key] = count
+				key.turn = turn
+				add(key)
+			}
 		}
 	}
 	if rows.Err() != nil {
@@ -321,42 +354,60 @@ func t3NativeThreadID(agent parser.AgentType, id, path string) string {
 	return id
 }
 
-// markT3Deliveries resolves commands against T3 state at parse time; later
-// attribution takes effect after a full transcript reparse.
-func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, id, path string, messages []parser.ParsedMessage) {
+// markT3Deliveries resolves commands and sender headers against T3 state at
+// parse time; later attribution takes effect after a full transcript reparse.
+// With useOrigins false (a remote or unverified copy, or no T3 state) the same
+// classification runs with no origin evidence, so one transcript counts the
+// same wherever it was synced: unclear authorship stays typed.
+func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, id, path string, messages []parser.ParsedMessage, useOrigins bool) {
 	if agent != parser.AgentClaude && agent != parser.AgentCodex {
 		return
 	}
-	nativeID := t3NativeThreadID(agent, id, path)
-	origins := e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
+	var origins map[t3OriginKey]t3OriginCount
+	if useOrigins {
+		origins = e.t3Origins.load(ctx, e.homeDir, agent, t3NativeThreadID(agent, id, path))
+		stateKey := t3OriginStateKey(agent, id, path)
+		storedSignature, err := e.db.GetSyncState(ctx, stateKey)
+		if err == nil && (len(origins) > 0 || storedSignature != "") {
+			e.t3Origins.stageSignature(stateKey, t3OriginSignature(origins))
+		}
+	}
+	classifyT3Deliveries(agent, origins, messages)
+}
+
+func classifyT3Deliveries(agent parser.AgentType, origins map[t3OriginKey]t3OriginCount, messages []parser.ParsedMessage) {
 	counts := make(map[string]int)
 	turnCounts := make(map[t3OriginKey]int)
 	for _, m := range messages {
 		if t3Candidate(m) {
 			counts[m.Content]++
-			turnCounts[t3OriginKey{m.Content, m.CodexOrigin.TurnID}]++
+			turnCounts[t3OriginKey{text: m.Content, turn: m.CodexOrigin.TurnID}]++
 		}
-	}
-	stateKey := t3OriginStateKey(agent, id, path)
-	storedSignature, err := e.db.GetSyncState(ctx, stateKey)
-	if err == nil && (len(origins) > 0 || storedSignature != "") {
-		e.t3Origins.stageSignature(stateKey, t3OriginSignature(origins))
 	}
 	for i := range messages {
 		m := &messages[i]
 		if !t3Candidate(*m) {
 			continue
 		}
-		key := t3OriginKey{m.Content, ""}
-		origin := origins[key]
-		unique := counts[m.Content] == 1
-		if agent == parser.AgentCodex && m.CodexOrigin.TurnID != "" && origin&t3OriginHasTurn != 0 {
-			key.turn = m.CodexOrigin.TurnID
-			origin = origins[key]
-			unique = turnCounts[key] == 1
+		body, wrapped := parser.HarnessSenderBody(m.Content)
+		wrapped = wrapped && !t3Command(body)
+		direct := t3OriginKey{text: m.Content}
+		wrap := t3OriginKey{text: body, wrapped: true}
+		perTurn := agent == parser.AgentCodex && m.CodexOrigin.TurnID != "" &&
+			(origins[direct].hasTurn || wrapped && origins[wrap].hasTurn)
+		copies := counts[m.Content]
+		if perTurn {
+			direct.turn, wrap.turn = m.CodexOrigin.TurnID, m.CodexOrigin.TurnID
+			copies = turnCounts[direct]
 		}
-		origin &^= t3OriginHasTurn
-		agentOrigin := unique && origin == t3OriginAgent
+		human, agentRuns := origins[direct].human, origins[direct].agent
+		if wrapped {
+			human += origins[wrap].human
+			agentRuns += origins[wrap].agent
+		}
+		// Every source agrees on an agent sender and T3 holds a run for each
+		// transcript copy; fewer runs than copies leave a copy unexplained.
+		agentOrigin := human == 0 && agentRuns > 0 && int(agentRuns) >= copies
 		if m.SourceSubtype == parser.SourceSubtypeHarnessMessage {
 			// A person can type or paste a sender header, so it stays a
 			// delivery only when T3 identifies this message as agent-sent.

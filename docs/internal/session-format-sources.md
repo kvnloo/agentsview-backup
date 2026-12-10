@@ -867,13 +867,22 @@ fixtures retain this field; missing identities remain source-local.
   repeated command text or both human and agent origins remain typed prompts.
   When the database is unavailable, or a Codex command has no unambiguous
   turn match and its text is repeated or has mixed origins, it remains typed.
-  A message that opens with a T3 sender header is a delivery only when T3 holds
-  exactly one matching message and it has `createdBy: agent` or a scheduled
-  task; a person can type the header, so any other case stays typed. T3 Code records
-  applied migrations in `effect_sql_migrations`; sync trusts the projections
-  only through migration 127 (checked against T3 Code's
-  `apps/server/src/persistence/Migrations` on 2026-12-10) and otherwise treats
-  the database as unavailable.
+  T3 stores a message's text as typed or sent and prepends the sender header
+  (`withMessageSenderNote` in `packages/contracts/src/orchestrationV2.ts`)
+  only when it hands the message to the provider, so sync matches the text
+  after a transcript copy's header to the stored text of an agent-sent or
+  scheduled run, and matches commands as stored. A copy is a delivery only
+  when every matching run is agent-sent or scheduled and there is at least one
+  run per transcript copy; a person can type the header, so any other case
+  stays typed. Sessions without T3 evidence (no database, an unmanaged thread,
+  or a remote import) classify the same way, so a header-only copy stays typed
+  on every path, including incremental appends.
+  T3 Code records applied migrations in `effect_sql_migrations`; sync trusts
+  the projections only through migration 133, the newest whose effect on the
+  fields read was checked (migrations 128-133 add indexes and unrelated tables
+  or rewrite tool-output items), and otherwise treats the database as
+  unavailable. Advance the pin only after re-reading newer migrations against
+  the `orchestration_v2_projection_*` fields this reader selects.
   A transcript parsed during a database outage is classified again once the
   database returns.
   An appended command makes sync reparse the whole transcript, so earlier

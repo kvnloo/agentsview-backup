@@ -83,7 +83,7 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	assert.Empty(t, messages[2].SourceSubtype)
 }
 
-func TestHarnessDeliveryAppendKeepsTypedPromptCount(t *testing.T) {
+func TestHarnessSenderHeaderAppendCountsAsTypedWithoutT3State(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -107,5 +107,7 @@ func TestHarnessDeliveryAppendKeepsTypedPromptCount(t *testing.T) {
 	after, err := database.GetSessionFull(t.Context(), "append")
 	require.NoError(t, err)
 	require.NotNil(t, after)
-	assert.Equal(t, 1, after.UserMessageCount)
+	// A full parse without T3 state keeps a sender-header prompt typed, so the
+	// incremental path must too.
+	assert.Equal(t, 2, after.UserMessageCount)
 }

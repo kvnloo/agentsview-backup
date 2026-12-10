@@ -1381,6 +1381,12 @@ func TestClaudeMarkedForkRunEndsAtOwnEntry(t *testing.T) {
 			lineageQueuedCommandLine("2026-01-01T10:01:00Z", "c", "queued prompt"),
 			lineageAssistantLine("a2", "a1", "2026-01-01T10:01:05Z", "c", "", "m2", "own answer", 1),
 		}, []string{"queued prompt", "own answer"}},
+		{"peer message ends the run", "parent", []string{
+			mark(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "c", "", "copied prompt"), "parent"),
+			mark(lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "c", "", "m1", "copied answer", 1), "parent"),
+			`{"type":"user","uuid":"peer1","parentUuid":"a1","timestamp":"2026-01-01T10:01:00Z","sessionId":"c","isMeta":true,"origin":{"kind":"peer"},"message":{"content":"peer message"}}`,
+			lineageAssistantLine("a2", "peer1", "2026-01-01T10:01:05Z", "c", "", "m2", "own answer", 1),
+		}, []string{"peer message", "own answer"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

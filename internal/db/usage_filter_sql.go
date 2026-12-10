@@ -1,6 +1,9 @@
 package db
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // BuildUsageSourceFilter renders model filters before session predicates.
 func BuildUsageSourceFilter(f UsageFilter, b *QueryBuilder, modelCol string) []string {
@@ -18,6 +21,16 @@ func BuildUsageSourceFilter(f UsageFilter, b *QueryBuilder, modelCol string) []s
 
 // BuildUsageSessionFilter preserves label arrays and the session-stage argument order.
 func BuildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) []string {
+	return buildUsageSessionFilter(f, b, sessionID, false)
+}
+
+// buildBakedUsageSessionFilter filters usage cache rows, whose user_message_count
+// holds a delivered sentinel for sessions with at most one typed prompt.
+func buildBakedUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) []string {
+	return buildUsageSessionFilter(f, b, sessionID, true)
+}
+
+func buildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string, baked bool) []string {
 	var preds []string
 	for _, item := range []struct {
 		col    string
@@ -45,13 +58,21 @@ func BuildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) [
 		preds = append(preds, "s.id = "+b.Add(sessionID))
 	}
 	if f.MinUserMessages > 0 {
-		preds = append(preds, "s.user_message_count >= "+b.Add(f.MinUserMessages))
+		pred := "s.user_message_count >= " + b.Add(f.MinUserMessages)
+		if baked && f.MinUserMessages <= 1 {
+			pred = "(" + pred + " OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) + ")"
+		}
+		preds = append(preds, pred)
 	}
 	scope := NormalizeAutomatedScope(f.AutomatedScope, f.ExcludeAutomated)
 	falseLiteral := b.dialect.falseLiteral
 	automated := "COALESCE(s.is_automated, " + falseLiteral + ")"
 	if f.ExcludeOneShot {
-		pred := MultiTurnSQL(b.dialect, "s.")
+		pred := "(s.user_message_count > 1 OR s.user_message_count = " + strconv.Itoa(usageDeliveredSingleTurn) +
+			" OR s.user_message_count = " + strconv.Itoa(usageDeliveredOnly) + ")"
+		if !baked {
+			pred = b.dialect.multiTurnSQL(func(col string) string { return "s." + col }, "s.id")
+		}
 		if scope != "human" {
 			pred = "(" + pred + " OR " + automated + " = " + b.dialect.trueLiteral + ")"
 		}

@@ -48,6 +48,7 @@ type t3OriginCache struct {
 	threads           map[t3OriginThreadKey][]string
 	origins           map[t3OriginThreadKey]map[t3OriginKey]uint8
 	pendingSignatures map[string]string
+	unsupported       bool // the database at path was written by a newer or unreadable producer
 }
 
 func t3OriginStateKey(agent parser.AgentType, sessionID, path string) string {
@@ -128,6 +129,18 @@ func t3Command(text string) bool {
 	return false
 }
 
+// t3LatestMigrationID is the newest T3 Code migration whose projection JSON
+// this reader was checked against (apps/server/src/persistence/Migrations,
+// recorded in effect_sql_migrations). A newer producer may change the fields
+// read here, so its database is not trusted.
+const t3LatestMigrationID = 127
+
+func t3SupportedMigrations(ctx context.Context, database *sql.DB) bool {
+	var latest sql.NullInt64
+	err := database.QueryRowContext(ctx, `SELECT MAX(migration_id) FROM effect_sql_migrations`).Scan(&latest)
+	return err == nil && latest.Valid && latest.Int64 <= t3LatestMigrationID
+}
+
 func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 	if home == "" {
 		return false
@@ -139,8 +152,13 @@ func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.path == path && c.dbStamp == dbStamp && c.walStamp == walStamp && c.database != nil && c.threads != nil {
-		return true
+	if c.path == path && c.dbStamp == dbStamp && c.walStamp == walStamp {
+		if c.unsupported {
+			return false
+		}
+		if c.database != nil && c.threads != nil {
+			return true
+		}
 	}
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?mode=ro&_busy_timeout=1000"
 	database, err := sql.Open("sqlite3", dsn)
@@ -154,6 +172,14 @@ func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 		}
 	}()
 	database.SetMaxOpenConns(1)
+	if !t3SupportedMigrations(ctx, database) {
+		if c.database != nil {
+			_ = c.database.Close()
+		}
+		c.path, c.dbStamp, c.walStamp = path, dbStamp, walStamp
+		c.database, c.threads, c.origins, c.unsupported = nil, nil, nil, true
+		return false
+	}
 	rows, err := database.QueryContext(ctx, `SELECT driver, provider_thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
 		FROM orchestration_v2_projection_provider_threads
 		WHERE driver IN ('codex', 'claudeAgent')`)
@@ -185,7 +211,7 @@ func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 		_ = c.database.Close()
 	}
 	c.path, c.dbStamp, c.walStamp = path, dbStamp, walStamp
-	c.database, c.threads = database, threads
+	c.database, c.threads, c.unsupported = database, threads, false
 	c.origins = make(map[t3OriginThreadKey]map[t3OriginKey]uint8)
 	keepDatabase = true
 	return true
@@ -211,21 +237,30 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 	for i, id := range providerThreadIDs {
 		args[i] = id
 	}
-	rows, err := c.database.QueryContext(ctx, `SELECT json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), json_extract(t.payload_json, '$.nativeTurnRef.nativeId')
+	// T3 indexes turns by thread and ordinal, so joining them to runs by node
+	// rescans the thread's turns per run. Read them once and join here.
+	var turns map[[2]string]string
+	if agent == parser.AgentCodex {
+		turns = c.loadTurns(ctx, placeholders, args)
+		if turns == nil {
+			return nil
+		}
+	}
+	rows, err := c.database.QueryContext(ctx, `SELECT json_extract(m.payload_json, '$.text'), json_extract(m.payload_json, '$.createdBy'), json_extract(m.payload_json, '$.scheduledTaskId'), r.provider_thread_id, json_extract(r.payload_json, '$.rootNodeId')
 		FROM orchestration_v2_projection_runs r
 		JOIN orchestration_v2_projection_messages m ON m.message_id=json_extract(r.payload_json, '$.userMessageId')
-		LEFT JOIN orchestration_v2_projection_provider_turns t ON t.provider_thread_id=r.provider_thread_id AND t.node_id=json_extract(r.payload_json, '$.rootNodeId')
 		WHERE m.role='user' AND r.provider_thread_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var text, sender, scheduled, turn sql.NullString
-		if rows.Scan(&text, &sender, &scheduled, &turn) != nil {
+		var text, sender, scheduled, runThread, rootNode sql.NullString
+		if rows.Scan(&text, &sender, &scheduled, &runThread, &rootNode) != nil {
 			return nil
 		}
-		if !text.Valid || !t3Command(text.String) {
+		turn := turns[[2]string{runThread.String, rootNode.String}]
+		if !text.Valid || !t3Command(text.String) && !parser.IsHarnessSenderHeader(text.String) {
 			continue
 		}
 		origin := t3OriginHuman
@@ -234,9 +269,9 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 		}
 		key := t3OriginKey{text.String, ""}
 		origins[key] |= origin
-		if agent == parser.AgentCodex && turn.Valid && turn.String != "" {
+		if turn != "" {
 			origins[key] |= t3OriginHasTurn
-			key.turn = turn.String
+			key.turn = turn
 			origins[key] |= origin
 		}
 	}
@@ -245,6 +280,32 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 	}
 	c.origins[threadKey] = origins
 	return origins
+}
+
+// loadTurns maps each provider thread and root node to the native turn ID.
+func (c *t3OriginCache) loadTurns(ctx context.Context, placeholders string, args []any) map[[2]string]string {
+	rows, err := c.database.QueryContext(ctx, `SELECT provider_thread_id, node_id, json_extract(payload_json, '$.nativeTurnRef.nativeId')
+		FROM orchestration_v2_projection_provider_turns
+		WHERE provider_thread_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	turns := make(map[[2]string]string)
+	for rows.Next() {
+		var thread, node string
+		var id sql.NullString
+		if rows.Scan(&thread, &node, &id) != nil {
+			return nil
+		}
+		if id.Valid {
+			turns[[2]string{thread, node}] = id.String
+		}
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return turns
 }
 
 func t3NativeThreadID(agent parser.AgentType, id, path string) string {
@@ -271,7 +332,7 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	counts := make(map[string]int)
 	turnCounts := make(map[t3OriginKey]int)
 	for _, m := range messages {
-		if m.Role == parser.RoleUser && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) && t3Command(m.Content) {
+		if t3Candidate(m) {
 			counts[m.Content]++
 			turnCounts[t3OriginKey{m.Content, m.CodexOrigin.TurnID}]++
 		}
@@ -283,7 +344,7 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	}
 	for i := range messages {
 		m := &messages[i]
-		if m.Role != parser.RoleUser || m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype) || !t3Command(m.Content) {
+		if !t3Candidate(*m) {
 			continue
 		}
 		key := t3OriginKey{m.Content, ""}
@@ -294,10 +355,32 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 			origin = origins[key]
 			unique = turnCounts[key] == 1
 		}
-		if unique && origin&^t3OriginHasTurn == t3OriginAgent {
+		if !unique {
+			continue
+		}
+		origin &^= t3OriginHasTurn
+		if m.SourceSubtype == parser.SourceSubtypeHarnessMessage {
+			// A header already marks this a delivery; only an unambiguous
+			// human origin in T3 overrides it.
+			if origin == t3OriginHuman {
+				m.SourceSubtype = ""
+			}
+		} else if origin == t3OriginAgent {
 			m.SourceSubtype = parser.SourceSubtypeHarnessMessage
 		}
 	}
+}
+
+// t3Candidate reports whether T3 origin can decide a message: a typed command,
+// or a delivery whose only marker is a sender header a person could have typed.
+func t3Candidate(m parser.ParsedMessage) bool {
+	if m.Role != parser.RoleUser || m.IsSystem {
+		return false
+	}
+	if parser.CountsAsPrompt(m.SourceSubtype) {
+		return t3Command(m.Content)
+	}
+	return m.SourceSubtype == parser.SourceSubtypeHarnessMessage && parser.IsHarnessSenderHeader(m.Content)
 }
 
 func (e *Engine) t3OriginStateChanged(ctx context.Context, source parser.SourceRef) (bool, error) {
@@ -387,7 +470,7 @@ func (e *Engine) t3AppendNeedsFullParse(ctx context.Context, agent parser.AgentT
 		return false
 	}
 	for _, m := range messages {
-		if m.Role == parser.RoleUser && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) && t3Command(m.Content) {
+		if t3Candidate(m) {
 			return e.t3Origins.hasThread(ctx, e.homeDir, agent, id, path)
 		}
 	}

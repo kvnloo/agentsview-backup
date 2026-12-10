@@ -867,6 +867,12 @@ fixtures retain this field; missing identities remain source-local.
   repeated command text or both human and agent origins remain typed prompts.
   When the database is unavailable, or a Codex command has no unambiguous
   turn match and its text is repeated or has mixed origins, it remains typed.
+  A message that opens with a T3 sender header is a delivery, unless T3 holds
+  exactly one matching message and it has `createdBy: user`. T3 Code records
+  applied migrations in `effect_sql_migrations`; sync trusts the projections
+  only through migration 127 (checked against T3 Code's
+  `apps/server/src/persistence/Migrations` on 2026-12-10) and otherwise treats
+  the database as unavailable.
   A transcript parsed during a database outage is classified again once the
   database returns.
   An appended command makes sync reparse the whole transcript, so earlier

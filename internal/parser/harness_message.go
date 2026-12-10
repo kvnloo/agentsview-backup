@@ -24,6 +24,15 @@ func isHarnessMessage(content string) bool {
 	return harnessSenderLine.MatchString(line) || strings.HasPrefix(text, "Delegated task node:delegated-task:") || strings.HasPrefix(text, "Delegated tasks node:delegated-task:") || harnessPullRequestLine.MatchString(line)
 }
 
+// IsHarnessSenderHeader reports whether the text opens with a T3 sender
+// header, the one delivery marker a person can also type or paste.
+func IsHarnessSenderHeader(content string) bool {
+	text := trimClaudeSystemMessagePrefix(content)
+	text, _ = strings.CutPrefix(text, "Context handoff\n\nUser message:\n")
+	line, _, _ := strings.Cut(text, "\n")
+	return harnessSenderLine.MatchString(line)
+}
+
 // CountsAsPrompt reports whether a message subtype can count as a typed prompt.
 func CountsAsPrompt(subtype string) bool {
 	return subtype != SourceSubtypeToolResult && subtype != SourceSubtypeHarnessMessage

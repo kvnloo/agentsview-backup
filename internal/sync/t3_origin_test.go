@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -294,6 +295,8 @@ func newT3StateV2(t *testing.T, stateDir string) (*sql.DB, string) {
 		`CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, provider_thread_id TEXT, payload_json TEXT)`,
 		`CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, driver TEXT, provider_instance_id TEXT, payload_json TEXT)`,
 		`CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, node_id TEXT, payload_json TEXT)`,
+		`CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT)`,
+		`INSERT INTO effect_sql_migrations VALUES (` + strconv.Itoa(t3LatestMigrationID) + `, '', 'Latest')`,
 	} {
 		_, err := state.ExecContext(t.Context(), q)
 		require.NoError(t, err)
@@ -312,4 +315,96 @@ func harnessMessages(t *testing.T, archive *db.DB, id string) int {
 		}
 	}
 	return n
+}
+
+const t3HeaderPrompt = `[T3 Code: the agent in T3 thread "Planner" sent this message, not the user.]` + "\n" + `quoted by a person`
+
+// syncT3HeaderSession syncs one Claude session whose only message opens with a
+// T3 sender header, against a T3 database holding that text from sender, and
+// reports whether the message was kept as a typed prompt.
+func syncT3HeaderSession(t *testing.T, sender string, mutate func(state *sql.DB)) (typed, delivered int) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, _ := newT3StateV2(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata"))
+	const id = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+	exec := func(query string, args ...any) {
+		_, err := state.ExecContext(t.Context(), query, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'claudeAgent', 'claude-workspace', ?)`, `{"nativeThreadRef":{"nativeId":"`+id+`"}}`)
+	message, err := json.Marshal(map[string]string{"text": t3HeaderPrompt, "createdBy": sender})
+	require.NoError(t, err)
+	exec(`INSERT INTO orchestration_v2_projection_messages VALUES ('m', 'm', 'user', ?)`, string(message))
+	exec(`INSERT INTO orchestration_v2_projection_runs VALUES ('r', 'p', '{"userMessageId":"m"}')`)
+	if mutate != nil {
+		mutate(state)
+	}
+	require.NoError(t, state.Close())
+
+	sourceDir := filepath.Join(root, "source", "project")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
+	line, err := json.Marshal(map[string]any{
+		"type": "user", "timestamp": "2026-01-01T10:00:00Z", "uuid": "u1", "sessionId": id,
+		"message": map[string]string{"role": "user", "content": t3HeaderPrompt},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, id+".jsonl"), append(line, '\n'), 0o600))
+	archive := openTestDB(t)
+	engine := NewEngine(t.Context(), archive, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {filepath.Join(root, "source")}}, Machine: "local"})
+	engine.homeDir = root
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	session, err := archive.GetSessionFull(t.Context(), id)
+	require.NoError(t, err)
+	return session.UserMessageCount, harnessMessages(t, archive, id)
+}
+
+func TestT3HeaderLeadingMessageCountsOnlyWithHumanOrigin(t *testing.T) {
+	t.Run("human origin counts once", func(t *testing.T) {
+		typed, delivered := syncT3HeaderSession(t, "user", nil)
+		assert.Equal(t, 1, typed)
+		assert.Zero(t, delivered)
+	})
+	t.Run("agent origin stays a delivery", func(t *testing.T) {
+		typed, delivered := syncT3HeaderSession(t, "agent", nil)
+		assert.Zero(t, typed)
+		assert.Equal(t, 1, delivered)
+	})
+	t.Run("mixed origins stay a delivery", func(t *testing.T) {
+		typed, delivered := syncT3HeaderSession(t, "user", func(state *sql.DB) {
+			message, err := json.Marshal(map[string]string{"text": t3HeaderPrompt, "createdBy": "agent"})
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 'm2', 'user', ?)`, string(message))
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 'p', '{"userMessageId":"m2"}')`)
+			require.NoError(t, err)
+		})
+		assert.Zero(t, typed)
+		assert.Equal(t, 1, delivered)
+	})
+}
+
+func TestT3RejectsUnsupportedProducerFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(state *sql.DB)
+		typed  int
+	}{
+		{"current", nil, 1},
+		{"newer", func(state *sql.DB) {
+			_, err := state.ExecContext(t.Context(), `INSERT INTO effect_sql_migrations VALUES (?, '', 'Newer')`, t3LatestMigrationID+1)
+			require.NoError(t, err)
+		}, 0},
+		{"unreadable", func(state *sql.DB) {
+			_, err := state.ExecContext(t.Context(), `DROP TABLE effect_sql_migrations`)
+			require.NoError(t, err)
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed, delivered := syncT3HeaderSession(t, "user", tc.mutate)
+			assert.Equal(t, tc.typed, typed)
+			assert.Equal(t, 1-tc.typed, delivered)
+		})
+	}
 }

@@ -22,7 +22,7 @@ func readUsageDayTotals(ctx context.Context, conn *sql.Conn, timezoneID int64, s
 	if to != "" {
 		where += ` AND s.local_date<=` + b.Add(to)
 	}
-	where = AppendUsagePredicates(where, BuildUsageSessionFilter(filter, b, ""), "")
+	where = AppendUsagePredicates(where, buildBakedUsageSessionFilter(filter, b, ""), "")
 	where = AppendUsagePredicates(where, BuildUsageSourceFilter(filter, b, "s.reported_model"), "")
 	rows, err := conn.QueryContext(ctx, `SELECT s.local_date, s.project, s.agent, s.machine,
         s.reported_model, s.provider_id, s.priced_model, s.pricing_timestamp,
@@ -124,12 +124,12 @@ func readUsageOwners(ctx context.Context, conn *sql.Conn, timezoneID int64, snap
 	// Include every exception owner before ranking; filtering earlier can change
 	// snapshot attribution. Authoritative sessions keep per-session allocation.
 	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
-	passing := strings.Join(BuildUsageSessionFilter(filter, b, ""), " AND ")
+	passing := strings.Join(buildBakedUsageSessionFilter(filter, b, ""), " AND ")
 	if passing == "" {
 		passing = "1=1"
 	}
 	where := `s.timezone_id=` + b.Add(timezoneID)
-	authoritativeScope := strings.Join(BuildUsageSessionFilter(filter, b, ""), " AND ")
+	authoritativeScope := strings.Join(buildBakedUsageSessionFilter(filter, b, ""), " AND ")
 	if authoritativeScope == "" {
 		authoritativeScope = "1=1"
 	}
@@ -199,7 +199,7 @@ func usageOrdinaryWindowWhere(b *QueryBuilder, timezoneID int64, snapshot usageQ
 	if to != "" {
 		where += ` AND r.local_date<=` + b.Add(to)
 	}
-	where = AppendUsagePredicates(where, BuildUsageSessionFilter(filter, b, ""), "")
+	where = AppendUsagePredicates(where, buildBakedUsageSessionFilter(filter, b, ""), "")
 	where = AppendUsagePredicates(where, BuildUsageSourceFilter(filter, b, "r.reported_model"), "")
 	return where, owner
 }

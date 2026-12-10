@@ -271,7 +271,7 @@ func verifyForwardUsageRollupSessions(
 	filterArgCount := 0
 	if canRefreshFilter {
 		b := NewQueryBuilder(SQLiteQueryDialect(), 0)
-		BuildUsageSessionFilter(filter, b, "")
+		buildBakedUsageSessionFilter(filter, b, "")
 		filterArgCount = len(b.Args())
 	}
 	chunkSize := max(1, maxSQLVars-filterArgCount-1)
@@ -280,7 +280,7 @@ func verifyForwardUsageRollupSessions(
 		b := NewQueryBuilder(SQLiteQueryDialect(), 0)
 		passingExpr := "0"
 		if canRefreshFilter {
-			passingExpr = strings.Join(BuildUsageSessionFilter(filter, b, ""), " AND ")
+			passingExpr = strings.Join(buildBakedUsageSessionFilter(filter, b, ""), " AND ")
 			if passingExpr == "" {
 				passingExpr = "1=1"
 			}

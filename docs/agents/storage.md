@@ -1029,9 +1029,9 @@ than warm reads. Native PostgreSQL serves its direct read instead whenever the
 cache lacks current coverage for the timezone, the catalog or account generation
 changed, or more than 64 sessions changed. A background worker then reads all
 history in that timezone to rebuild the cache and claim coverage; see
-[Usage cache backfill](background-work.md#usage-cache-backfill). Cache format 24
-converts SQLite caches from cache formats 21 through 23 and keeps their facts.
-Formats 21 and 22 rebuild daily rollups once; format 23 keeps them. Older
+[Usage cache backfill](background-work.md#usage-cache-backfill). Cache format 25
+converts SQLite caches from cache formats 21 through 24 and keeps their facts.
+Formats 21 and 22 rebuild daily rollups once; formats 23 and 24 keep them. Older
 formats and corrupt or incompatible caches rebuild. A copy failure leaves the
 old cache for a retry on the next launch. Both implementations are co-maintained
 under the same behavior contract: daily usage, top sessions, billed session
@@ -1045,7 +1045,11 @@ The usage cache filename is derived from its format version and the archive
 not migrate or rewrite the archive. Facts contain only message- and
 usage-event-derived data. Aggregate fingerprints bake session `agent`,
 `started_at`, `project`, `machine`, `git_branch`, `group_key`, the cron label
-derived from `session_name`, `is_automated`, and `user_message_count`. Those
+derived from `session_name`, `is_automated`, and `user_message_count`. For a session with at most one typed
+prompt and a harness delivery, the baked count is a negative sentinel that the
+one-shot filter reads as multi-turn and `MinUserMessages` reads as the typed
+count; cache readers use that filter, never the archive's `messages` subquery.
+Those
 fields determine deduplication, day bucketing, grouping, and the filter
 dimensions of stored day totals. Journaled changes rebuild the session's rows
 and totals; a separately named trigger journals `session_name` changes on

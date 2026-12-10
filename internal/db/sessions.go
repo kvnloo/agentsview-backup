@@ -2299,9 +2299,13 @@ func (db *DB) GetChildSessions(
 // make the row its own parent and drop it from the hierarchy roots. The
 // same guard is applied wherever spawn edges are enumerated (the driver
 // sets below, clearDanglingSubagentParentQuery, SubagentChildSessionIDs).
-// Push references remain transcript metadata and never grant hierarchy writes.
+// Push references and calls a fork copied from its source remain transcript
+// metadata and never grant hierarchy writes.
 const activeSubagentSpawnerSQL = `NOT EXISTS (
 	SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = tc.session_id
+) AND NOT EXISTS (
+	SELECT 1 FROM messages fr WHERE fr.id = tc.message_id
+	AND 'fork_replay' IN (fr.source_type, fr.source_subtype)
 )`
 
 const subagentSpawnerExpr = `

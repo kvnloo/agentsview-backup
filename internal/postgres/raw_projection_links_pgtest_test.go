@@ -454,6 +454,25 @@ func TestHostedRawSpawnLinkReconcilesAutomatedWorker(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.RelationshipType, "hosted upgrade spawn guard ignores cross-device alias collision")
 
+	// A fork's copy of an Agent call is not a spawn, even in the same scope.
+	fork, _ := f.acceptScoped(t, "device-a", "fork", "", parser.AgentCodex, "root-a", "fork.jsonl")
+	forkOutcome := projectionOutcome("fork")
+	forkOutcome.Outcome.Results[0].Result.Session.ID = "codex:fork"
+	forkOutcome.Outcome.Results[0].Result.Session.SourceSessionID = "fork"
+	forkOutcome.Outcome.Results[0].Result.Messages[1].ToolCalls[0].SubagentSessionID = "codex:worker"
+	forkOutcome.Outcome.Results[0].Result.Messages[1].HasToolUse = true
+	forkOutcome.Outcome.Results[0].Result.Messages[1].SourceSubtype = parser.SourceForkReplay
+	require.NoError(t, f.sink.Project(ctx, f.lease(t, fork), fork, forkOutcome))
+
+	got, err = h.GetSessionFull(ctx, "codex:worker")
+	require.NoError(t, err)
+	assert.Empty(t, got.RelationshipType, "copied spawn call must not mark worker as subagent")
+	copied, err := h.GetAllMessages(ctx, "codex:fork")
+	require.NoError(t, err)
+	require.Len(t, copied, 2)
+	require.Len(t, copied[1].ToolCalls, 1)
+	assert.Equal(t, "codex:worker", copied[1].ToolCalls[0].SubagentSessionID, "copied call keeps its link")
+
 	// A later-arriving launcher in the same capture scope moves the worker to
 	// Subagents immediately during projection.
 	realLauncher, _ := f.acceptScoped(t, "device-a", "real-launcher", "", parser.AgentCodex, "root-a", "launcher.jsonl")

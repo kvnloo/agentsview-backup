@@ -440,6 +440,8 @@ var hostedRawSpawnExistsPG = `EXISTS (
 			  AND e.kind IN ('call', 'event')
 			  AND target.session_id = sessions.id
 			  AND owner.session_id IS DISTINCT FROM sessions.id
+			  AND NOT EXISTS (SELECT 1 FROM messages fr WHERE fr.session_id = owner.session_id
+				AND fr.ordinal = e.ordinal AND 'fork_replay' IN (fr.source_type, fr.source_subtype))
 		  )`
 
 var hostedRawSpawnGuardPG = `

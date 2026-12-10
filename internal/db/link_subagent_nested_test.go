@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/agentsview/internal/friction"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/timeutil"
 )
 
@@ -1262,6 +1263,38 @@ func TestLinkSubagentSessionsForSessionsKeepsParentWhenSpawnerRemains(
 	assert.Equal(t, "spawner", parentOfSession(t, d, "kid"),
 		"an existing parent session must be kept when only the edge is "+
 			"gone: the parent may be path-derived and still valid")
+}
+
+// A fork keeps a readable copy of its source's Agent call. Once the source
+// transcript is gone, that copy must not become the child's spawn edge.
+func TestLinkSubagentSessionsIgnoresForkReplaySpawnCalls(t *testing.T) {
+	d := testDB(t)
+	for _, id := range []string{"launcher", "fork", "kid"} {
+		insertSession(t, d, id, "p", func(s *Session) {
+			s.MessageCount = 1
+			if id == "launcher" {
+				s.StartedAt = Ptr("2026-07-28T10:00:00Z")
+			}
+		})
+	}
+	copied := spawnEdgeTo("fork", "kid", "spawn")
+	copied.SourceSubtype = parser.SourceForkReplay
+	insertMessages(t, d, spawnEdgeTo("launcher", "kid", "spawn"), copied)
+	require.NoError(t, d.LinkSubagentSessions())
+	require.Equal(t, "launcher", parentOfSession(t, d, "kid"))
+
+	require.NoError(t, d.DeleteSession(t.Context(), "launcher"))
+	require.NoError(t, d.LinkSubagentSessions())
+
+	assert.NotEqual(t, "fork", parentOfSession(t, d, "kid"))
+	children, err := d.SubagentChildSessionIDs(t.Context(), []string{"fork"})
+	require.NoError(t, err)
+	assert.Empty(t, children)
+	messages, err := d.GetAllMessages(t.Context(), "fork")
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.Len(t, messages[0].ToolCalls, 1)
+	assert.Equal(t, "kid", messages[0].ToolCalls[0].SubagentSessionID)
 }
 
 // TestSubagentChildSessionIDs covers the pre-write capture helper: it must

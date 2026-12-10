@@ -297,6 +297,7 @@ func spawnEdgeExistsSQL(alias string) string {
 // SpawnEdgeExistsDialectSQL is spawnEdgeExistsSQL for any dialect. A pushed
 // transcript's tool calls only name other sessions, and a pushed session was
 // launched elsewhere, so neither side of an edge may be a pushed session.
+// A call a fork copied from its source is not an edge either.
 // SQLite keeps push receipts; PostgreSQL mirrors them as received_by_push.
 func SpawnEdgeExistsDialectSQL(alias string, dialect QueryDialect) string {
 	if dialect.name != "sqlite" {
@@ -306,6 +307,8 @@ func SpawnEdgeExistsDialectSQL(alias string, dialect QueryDialect) string {
 			AND NOT ` + alias + `.received_by_push
 			AND tc.session_id IS DISTINCT FROM tc.subagent_session_id
 			AND NOT EXISTS (SELECT 1 FROM sessions spr WHERE spr.id = tc.session_id AND spr.received_by_push)
+			AND NOT EXISTS (SELECT 1 FROM messages fr WHERE fr.session_id = tc.session_id
+				AND fr.ordinal = tc.message_ordinal AND 'fork_replay' IN (fr.source_type, fr.source_subtype))
 		)`
 	}
 	return `EXISTS (

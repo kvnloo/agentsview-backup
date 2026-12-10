@@ -106,7 +106,7 @@ func (h *claudeHeadLineage) add(line []byte) {
 		// A copied tool result or hidden metadata row can lack the marker;
 		// only a real prompt of the fork's own ends the copy.
 		ownPrompt := marker == "" && gjson.GetBytes(line, "type").Str == "user" &&
-			!hiddenMeta && origin != "peer" &&
+			!hiddenMeta &&
 			gjson.GetBytes(line, "message.content.0.type").Str != "tool_result"
 		h.seenChainEntry, h.replayEnded = true, h.replayEnded || ownPrompt
 		h.markerSeen = h.markerSeen || marker != ""

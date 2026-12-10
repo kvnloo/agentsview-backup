@@ -776,6 +776,11 @@ func (e *Engine) tryIncrementalJSONL(
 		}
 	}
 
+	if reason := e.firstPromptReparseReason(ctx, inc, agent, newMsgs, endedAt); reason != "" {
+		lease.Release()
+		return processResult{fullParseReason: reason}, false
+	}
+
 	if len(newMsgs) == 0 {
 		// No new messages, but advance the offset past
 		// non-message lines (progress events, metadata)
@@ -887,11 +892,6 @@ func (e *Engine) tryIncrementalJSONL(
 		}
 	}
 
-	if reason := e.firstPromptReparseReason(ctx, inc, agent, newMsgs); reason != "" {
-		lease.Release()
-		return processResult{fullParseReason: reason}, false
-	}
-
 	newUserCount := countUserMsgs(newMsgs)
 	nextOrdinal := nextParsedOrdinal(inc.NextOrdinal, newMsgs)
 	lastEntryUUID := lastParsedSourceUUID(inc.LastEntryUUID, newMsgs)
@@ -936,25 +936,23 @@ func (e *Engine) tryIncrementalJSONL(
 	}, true
 }
 
-// firstPromptReparseReason says why an appended user turn needs a full parse,
-// or returns "" when the append can stay incremental. A first prompt supplies
-// the preview. Usage-only archives discard previews, but a copied-only Claude
-// fork needs its first counted turn, even a slash command, to store a start time.
+// firstPromptReparseReason says why an append needs a full parse, or returns ""
+// when it can stay incremental. A first prompt supplies the preview, which
+// usage-only archives discard. A copied-only Claude fork has no start time until
+// a full parse reads its first own timestamped record, with or without a message.
 func (e *Engine) firstPromptReparseReason(
 	ctx context.Context, inc *db.IncrementalInfo,
-	agent parser.AgentType, msgs []parser.ParsedMessage,
+	agent parser.AgentType, msgs []parser.ParsedMessage, endedAt time.Time,
 ) string {
 	if agent != parser.AgentClaude &&
 		!isCodexFormatAgent(agent) {
 		return ""
 	}
-	if !e.db.ArchiveContent().UsageOnly() {
-		if inc.FirstMessage == "" && chunkHasRealUserPrompt(agent, msgs) {
-			return "first real prompt after empty preview"
-		}
-		return ""
+	if !e.db.ArchiveContent().UsageOnly() &&
+		inc.FirstMessage == "" && chunkHasRealUserPrompt(agent, msgs) {
+		return "first real prompt after empty preview"
 	}
-	if agent != parser.AgentClaude || countUserMsgs(msgs) == 0 {
+	if agent != parser.AgentClaude || endedAt.IsZero() {
 		return ""
 	}
 	var unstarted bool
@@ -962,7 +960,7 @@ func (e *Engine) firstPromptReparseReason(
 		`SELECT COALESCE(started_at, '') = '' FROM sessions WHERE id = ?`,
 		inc.ID).Scan(&unstarted)
 	if err != nil || unstarted {
-		return "first own prompt without a stored start time"
+		return "append without a stored start time"
 	}
 	return ""
 }

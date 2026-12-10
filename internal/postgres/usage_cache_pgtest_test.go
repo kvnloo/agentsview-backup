@@ -1791,15 +1791,19 @@ func TestPGUsageCacheKeepsDeliveredSessionForOneShotFilter(t *testing.T) {
 	local, syncer, store := newUsageJournalFixture(t)
 	ctx := t.Context()
 	for _, id := range []string{"typed-only", "delivered", "delivered-only"} {
-		userMessages, messageCount := 1, 3
+		userMessages := 1
 		if id == "delivered-only" {
-			userMessages, messageCount = 0, 2
+			userMessages = 0
 		}
-		require.NoError(t, local.UpsertSession(ctx, db.Session{ID: id, Project: "project-a", Machine: "test-machine", Agent: "claude", StartedAt: new("2026-01-01T09:00:00Z"), MessageCount: messageCount, UserMessageCount: userMessages}))
-		messages := []db.Message{{SessionID: id, Ordinal: 0, Role: "assistant", Content: "answer", Model: "model-a", Timestamp: "2026-01-01T09:00:00Z", TokenUsage: []byte(`{"input_tokens":1000}`)}}
+		messages := make([]db.Message, 0, 3)
+		if userMessages == 1 {
+			messages = append(messages, db.Message{SessionID: id, Ordinal: 0, Role: "user", Content: "typed prompt", Timestamp: "2026-01-01T08:59:00Z"})
+		}
 		if id == "delivered" || id == "delivered-only" {
-			messages = append(messages, db.Message{SessionID: id, Ordinal: 1, Role: "user", Content: "delivery", Timestamp: "2026-01-01T09:01:00Z", SourceSubtype: "harness_message"})
+			messages = append(messages, db.Message{SessionID: id, Ordinal: len(messages), Role: "user", Content: "delivery", Timestamp: "2026-01-01T09:00:00Z", SourceSubtype: "harness_message"})
 		}
+		messages = append(messages, db.Message{SessionID: id, Ordinal: len(messages), Role: "assistant", Content: "answer", Model: "model-a", Timestamp: "2026-01-01T09:00:00Z", TokenUsage: []byte(`{"input_tokens":1000}`)})
+		require.NoError(t, local.UpsertSession(ctx, db.Session{ID: id, Project: "project-a", Machine: "test-machine", Agent: "claude", StartedAt: new("2026-01-01T09:00:00Z"), MessageCount: len(messages), UserMessageCount: userMessages}))
 		require.NoError(t, local.InsertMessages(ctx, messages))
 	}
 	result, err := syncer.Push(ctx, false, nil)
@@ -1807,19 +1811,8 @@ func TestPGUsageCacheKeepsDeliveredSessionForOneShotFilter(t *testing.T) {
 	require.Empty(t, result.Errors)
 	require.NoError(t, store.ConfigureUsageCache(ctx, t.TempDir(), testPGURL(t), syncer.schema))
 	t.Cleanup(func() { require.NoError(t, store.usageCache.Close()) })
-	for _, tc := range []struct {
-		name   string
-		filter db.UsageFilter
-		want   int
-	}{
-		{"one-shot excluded", db.UsageFilter{ExcludeOneShot: true}, 2000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			filter := tc.filter
-			filter.From, filter.To, filter.Timezone = "2026-01-01", "2026-01-01", "UTC"
-			got := readWarmedUsage(t, store, filter)
-			assert.Equal(t, tc.want, got.Totals.InputTokens)
-			requireCachedUsageMatchesDirect(t, store, filter)
-		})
-	}
+	filter := db.UsageFilter{From: "2026-01-01", To: "2026-01-01", Timezone: "UTC", ExcludeOneShot: true}
+	got := readWarmedUsage(t, store, filter)
+	assert.Equal(t, 2000, got.Totals.InputTokens)
+	requireCachedUsageMatchesDirect(t, store, filter)
 }

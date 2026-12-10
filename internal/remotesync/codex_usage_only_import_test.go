@@ -68,36 +68,39 @@ func TestUsageOnlyImportSkipsUnchangedTitledCodexThread(t *testing.T) {
 }
 
 func TestHTTPSyncUpgradeReparsesClaudeOnDataVersion218(t *testing.T) {
-	remote := newMirrorTestRemote(t)
-	claudeDir := filepath.Join(remote.dir, "claude")
-	projectDir := filepath.Join(claudeDir, "proj")
-	require.NoError(t, os.MkdirAll(projectDir, 0o755))
-	builder := testjsonl.NewSessionBuilder()
-	builder.AddRaw(testjsonl.ClaudeUserJSON("read file", "2026-07-28T12:00:00Z", "/work/app"))
-	builder.AddRaw(testjsonl.ClaudeAssistantJSON([]map[string]any{
-		{"type": "tool_use", "id": "r1", "name": "Read", "input": map[string]any{"file_path": "/work/lib/file.go"}},
-	}, "2026-07-28T12:01:00Z"))
-	builder.AddClaudeAssistantUsage("2026-07-28T12:01:01Z", "done", testjsonl.ClaudeAssistantUsage{
-		MessageID: "m1", RequestID: "req1", Model: "model-a", OutputTokens: 5,
-	})
-	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "s1.jsonl"), []byte(builder.String()), 0o600))
-	remote.targets = TargetSet{Dirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeDir}}}
+	for _, policy := range []config.ArchiveContent{config.ArchiveContentFull, config.ArchiveContentUsage} {
+		t.Run(string(policy), func(t *testing.T) {
+			remote := newMirrorTestRemote(t)
+			claudeDir := filepath.Join(remote.dir, "claude")
+			projectDir := filepath.Join(claudeDir, "proj")
+			require.NoError(t, os.MkdirAll(projectDir, 0o755))
+			builder := testjsonl.NewSessionBuilder()
+			builder.AddRaw(testjsonl.ClaudeUserJSON("read file", "2026-07-28T12:00:00Z", "/work/app"))
+			builder.AddRaw(testjsonl.ClaudeAssistantJSON([]map[string]any{
+				{"type": "tool_use", "id": "r1", "name": "Read", "input": map[string]any{"file_path": "/work/lib/file.go"}},
+			}, "2026-07-28T12:01:00Z"))
+			builder.AddClaudeAssistantUsage("2026-07-28T12:01:01Z", "done", testjsonl.ClaudeAssistantUsage{
+				MessageID: "m1", RequestID: "req1", Model: "model-a", OutputTokens: 5,
+			})
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, "s1.jsonl"), []byte(builder.String()), 0o600))
+			remote.targets = TargetSet{Dirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeDir}}}
 
-	database, hs := newMirrorSync(t, remote, t.TempDir())
-	database.SetArchiveContent(config.ArchiveContentFull)
-	stats, err := hs.Run(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, stats.SessionsSynced)
+			database, hs := newMirrorSync(t, remote, t.TempDir())
+			database.SetArchiveContent(policy)
+			stats, err := hs.Run(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, stats.SessionsSynced)
 
-	// Simulate a completed version-212 mirror before upgrading to 218.
-	require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 212))
-	require.NoError(t, database.SetSessionDataVersion(t.Context(), "devbox~s1", 212))
-	remote.archiveRequests = nil
+			// Simulate a completed version-212 mirror before upgrading to 218.
+			require.NoError(t, database.SetRemoteImportDataVersion(t.Context(), hs.Host, 212))
+			require.NoError(t, database.SetSessionDataVersion(t.Context(), "devbox~s1", 212))
+			remote.archiveRequests = nil
 
-	stats, err = hs.Run(t.Context())
-	require.NoError(t, err)
-	assert.Zero(t, stats.Failed)
-	assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
-	// Version 218 reparses Claude sessions so their prompt counts are rebuilt.
-	assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v218")
+			stats, err = hs.Run(t.Context())
+			require.NoError(t, err)
+			assert.Zero(t, stats.Failed)
+			assert.Empty(t, remote.archiveRequests, "unchanged mirror files must not be refetched")
+			assert.Equal(t, 1, stats.SessionsSynced, "mirror must reparse unchanged Claude sessions on v218")
+		})
+	}
 }

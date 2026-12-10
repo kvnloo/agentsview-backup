@@ -14,116 +14,85 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 )
 
-func TestT3DeliverySync(t *testing.T) {
-	testT3HeaderlessDeliverySync(t)
-}
-
 func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
-	stateDir := filepath.Join(root, "t3", "userdata")
-	state, statePath := newT3StateV2(t, stateDir)
-	require.NoError(t, state.Close())
+	const codexThread = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+	const codexRollout = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name, sessionID, nativeID, filename, transcript, driver, instance string
+		agent                                                             parser.AgentType
+	}{
+		{
+			name:      "Claude",
+			sessionID: "late-claude", nativeID: "late-claude", filename: "late-claude.jsonl",
+			transcript: `{"type":"user","timestamp":"2026-01-01T10:00:00Z","uuid":"u1","sessionId":"late-claude","message":{"role":"user","content":"/agent task"}}` + "\n",
+			driver:     "claudeAgent", instance: "claude-workspace", agent: parser.AgentClaude,
+		},
+		{
+			name:      "Codex archived rollout",
+			sessionID: "codex:" + codexThread + "_" + codexRollout,
+			nativeID:  codexThread, agent: parser.AgentCodex,
+			filename: "rollout-2026-01-01T10-00-00-" + codexThread + "_" + codexRollout + ".jsonl",
+			transcript: `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + codexThread + `_` + codexRollout + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
+				`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n",
+			driver: "codex", instance: "custom-codex",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+			stateDir := filepath.Join(os.Getenv("T3CODE_HOME"), "userdata")
+			state, statePath := newT3StateV2(t, stateDir)
+			require.NoError(t, state.Close())
 
-	const sessionID = "late-claude"
-	sourceDir := filepath.Join(root, "source", "project")
-	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
-	path := filepath.Join(sourceDir, sessionID+".jsonl")
-	transcript := `{"type":"user","timestamp":"2026-01-01T10:00:00Z","uuid":"u1","sessionId":"late-claude","message":{"role":"user","content":"/agent task"}}` + "\n"
-	require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+			sourceDir := filepath.Join(root, "source", "project")
+			if tc.agent == parser.AgentCodex {
+				sourceDir = filepath.Join(root, "source", "2026", "01", "01")
+			}
+			require.NoError(t, os.MkdirAll(sourceDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(sourceDir, tc.filename), []byte(tc.transcript), 0o600))
 
-	archive := openTestDB(t)
-	engine := NewEngine(t.Context(), archive, EngineConfig{
-		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {filepath.Join(root, "source")}},
-		Machine:   "local",
-	})
-	engine.homeDir = root
-	t.Cleanup(engine.Close)
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	before, err := archive.GetSessionFull(t.Context(), sessionID)
-	require.NoError(t, err)
-	require.Equal(t, 1, before.UserMessageCount)
-	require.Zero(t, harnessMessages(t, archive, sessionID))
+			archive := openTestDB(t)
+			engine := NewEngine(t.Context(), archive, EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{tc.agent: {filepath.Join(root, "source")}},
+				Machine:   "local",
+			})
+			engine.homeDir = root
+			t.Cleanup(engine.Close)
+			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			before, err := archive.GetSessionFull(t.Context(), tc.sessionID)
+			require.NoError(t, err)
+			require.Equal(t, 1, before.UserMessageCount)
+			require.Zero(t, harnessMessages(t, archive, tc.sessionID))
 
-	state, err = sql.Open("sqlite3", statePath)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads
-		(provider_thread_id, driver, provider_instance_id, payload_json)
-		VALUES ('p', 'claudeAgent', 'claude-workspace', '{"nativeThreadRef":{"nativeId":"late-claude"}}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages
-		(message_id, run_id, role, payload_json)
-		VALUES ('m', 'r', 'user', '{"text":"/agent task", "createdBy":"agent"}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs
-		(run_id, provider_thread_id, payload_json)
-		VALUES ('r', 'p', '{"userMessageId":"m"}')`)
-	require.NoError(t, err)
-	require.NoError(t, state.Close())
+			state, err = sql.Open("sqlite3", statePath)
+			require.NoError(t, err)
+			threadPayload, err := json.Marshal(map[string]any{
+				"nativeThreadRef": map[string]string{"nativeId": tc.nativeID},
+			})
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads
+				(provider_thread_id, driver, provider_instance_id, payload_json)
+				VALUES ('p', ?, ?, ?)`, tc.driver, tc.instance, string(threadPayload))
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages
+				(message_id, run_id, role, payload_json)
+				VALUES ('m', 'r', 'user', '{"text":"/agent task", "createdBy":"agent"}')`)
+			require.NoError(t, err)
+			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs
+				(run_id, provider_thread_id, payload_json)
+				VALUES ('r', 'p', '{"userMessageId":"m"}')`)
+			require.NoError(t, err)
+			require.NoError(t, state.Close())
 
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	after, err := archive.GetSessionFull(t.Context(), sessionID)
-	require.NoError(t, err)
-	assert.Zero(t, after.UserMessageCount)
-	assert.Equal(t, 1, harnessMessages(t, archive, sessionID))
-	stats := engine.SyncAll(t.Context(), nil)
-	assert.Zero(t, stats.Synced, "unchanged T3 origin state should skip after it is recorded")
-}
-
-func TestT3CodexLateAttributionReparsesArchivedRollout(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
-	state, statePath := newT3StateV2(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata"))
-	require.NoError(t, state.Close())
-
-	const (
-		threadID  = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
-		rolloutID = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
-		sessionID = "codex:" + threadID + "_" + rolloutID
-	)
-	sourceDir := filepath.Join(root, "source", "2026", "01", "01")
-	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
-	path := filepath.Join(sourceDir, "rollout-2026-01-01T10-00-00-"+threadID+"_"+rolloutID+".jsonl")
-	transcript := `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + threadID + `_` + rolloutID + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
-		`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n"
-	require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
-
-	archive := openTestDB(t)
-	engine := NewEngine(t.Context(), archive, EngineConfig{
-		AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {filepath.Join(root, "source")}},
-		Machine:   "local",
-	})
-	engine.homeDir = root
-	t.Cleanup(engine.Close)
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	before, err := archive.GetSessionFull(t.Context(), sessionID)
-	require.NoError(t, err)
-	require.Equal(t, 1, before.UserMessageCount)
-	require.Zero(t, harnessMessages(t, archive, sessionID))
-
-	state, err = sql.Open("sqlite3", statePath)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads
-		(provider_thread_id, driver, provider_instance_id, payload_json)
-		VALUES ('p', 'codex', 'custom-codex', '{"nativeThreadRef":{"nativeId":"`+threadID+`"}}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages
-		(message_id, role, payload_json)
-		VALUES ('m', 'user', '{"text":"/agent task", "createdBy":"agent"}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs
-		(run_id, provider_thread_id, payload_json)
-		VALUES ('r', 'p', '{"userMessageId":"m"}')`)
-	require.NoError(t, err)
-	require.NoError(t, state.Close())
-
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	after, err := archive.GetSessionFull(t.Context(), sessionID)
-	require.NoError(t, err)
-	assert.Zero(t, after.UserMessageCount)
-	assert.Equal(t, 1, harnessMessages(t, archive, sessionID))
-	assert.Zero(t, engine.SyncAll(t.Context(), nil).Synced,
-		"unchanged T3 origin state should skip after it is recorded")
+			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			after, err := archive.GetSessionFull(t.Context(), tc.sessionID)
+			require.NoError(t, err)
+			assert.Zero(t, after.UserMessageCount)
+			assert.Equal(t, 1, harnessMessages(t, archive, tc.sessionID))
+			assert.Zero(t, engine.SyncAll(t.Context(), nil).Synced,
+				"unchanged T3 origin state should skip after it is recorded")
+		})
+	}
 }
 
 func TestT3CodexMixedOriginsByTurn(t *testing.T) {
@@ -176,10 +145,6 @@ func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
 	state, _ := newT3StateV2(t, filepath.Join(root, "t3", "userdata"))
 	_, err := state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, driver, provider_instance_id, payload_json) VALUES ('claude', 'claudeAgent', 'claude-workspace', '{"nativeThreadRef":{"nativeId":"managed-claude"}}'), ('codex', 'codex', 'custom-codex', '{"nativeThreadRef":{"nativeId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"}}')`)
 	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, run_id, role, payload_json) VALUES ('claude-message', 'claude-run', 'user', '{"text":"/old task", "createdBy":"agent"}'), ('codex-message', 'codex-run', 'user', '{"text":"/old task", "createdBy":"agent"}')`)
-	require.NoError(t, err)
-	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('claude-run', 'claude', '{"userMessageId":"claude-message"}'), ('codex-run', 'codex', '{"userMessageId":"codex-message"}')`)
-	require.NoError(t, err)
 	require.NoError(t, state.Close())
 
 	engine := &Engine{homeDir: root}
@@ -191,8 +156,7 @@ func TestT3AppendNeedsFullParseOnlyForManagedSessions(t *testing.T) {
 	assert.True(t, engine.t3AppendNeedsFullParse(t.Context(), parser.AgentCodex, "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_22222222-2222-4222-8222-222222222222", "", messages))
 }
 
-func testT3HeaderlessDeliverySync(t *testing.T) {
-	t.Helper()
+func TestT3DeliverySync(t *testing.T) {
 	for _, agent := range []parser.AgentType{parser.AgentClaude, parser.AgentCodex} {
 		t.Run(string(agent), func(t *testing.T) {
 			root := t.TempDir()

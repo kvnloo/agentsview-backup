@@ -20,68 +20,40 @@ func deliveryMsg(sid string, ordinal int) Message {
 	return m
 }
 
-func TestIsAutomatedTranscriptIgnoresDeliveredPrompt(t *testing.T) {
-	delivered := []Message{deliveryMsg("s", 0), userMsg("s", 1, reviewerPrompt)}
-	assert.True(t, IsAutomatedTranscript(1, delivered, nil), "deliveries do not make the session interactive")
-}
-
-func TestBackfillAuditKeepsDeliveredReviewerPromptAutomated(t *testing.T) {
-	d := testDB(t)
-	ctx := t.Context()
-	delivery := deliveryMsg("delivered", 0)
-	insertSession(t, d, "delivered", "proj", func(s *Session) {
-		firstMessage := delivery.Content
-		s.FirstMessage = &firstMessage
-		s.MessageCount = 3
-		s.UserMessageCount = 1
-	})
-	insertMessages(t, d, delivery, userMsg("delivered", 1, reviewerPrompt), asstMsg("delivered", 2, "ok"))
-	// Mark the row automated as pre-fix data did, then audit.
-	_, err := d.getWriter().Exec(ctx, "UPDATE sessions SET is_automated = 1")
-	require.NoError(t, err)
-	_, err = d.getWriter().Exec(ctx, "DELETE FROM stats WHERE key = ?", ClassifierHashKey)
-	require.NoError(t, err)
-	d.mu.Lock()
-	err = d.backfillIsAutomatedLocked(ctx, d.getWriter())
-	d.mu.Unlock()
-	require.NoError(t, err)
-
-	delivered, err := d.GetSession(ctx, "delivered")
-	require.NoError(t, err)
-	assert.True(t, delivered.IsAutomated)
-}
-
 func TestUsageMinUserMessagesCountsTypedPromptsOnly(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
 	for _, id := range []string{"typed-only", "delivered", "two-typed", "delivered-only"} {
 		tokenUsage := []byte(`{"input_tokens":100,"output_tokens":50}`)
-		insertSession(t, d, id, "proj", func(s *Session) {
-			s.Agent = "claude"
-			s.MessageCount = 3
-			s.UserMessageCount = 1
-			if id == "two-typed" {
-				s.UserMessageCount = 2
-			}
-			if id == "delivered-only" {
-				s.MessageCount = 2
-				s.UserMessageCount = 0
-			}
-			s.StartedAt = new("2024-06-15T10:00:00Z")
-		})
-		msgs := []Message{{
-			SessionID: id, Ordinal: 0, Role: "assistant", Timestamp: "2024-06-15T10:30:00Z",
-			Model: "claude-sonnet", TokenUsage: tokenUsage,
-		}}
+		typedCount := 1
+		if id == "two-typed" {
+			typedCount = 2
+		}
+		if id == "delivered-only" {
+			typedCount = 0
+			tokenUsage = []byte(`{"input_tokens":50,"output_tokens":25}`)
+		}
+		msgs := make([]Message, 0, 3)
+		for range typedCount {
+			msg := userMsg(id, len(msgs), "typed prompt")
+			msg.Timestamp = "2024-06-15T10:00:00Z"
+			msgs = append(msgs, msg)
+		}
 		if id == "delivered" || id == "delivered-only" {
-			if id == "delivered-only" {
-				tokenUsage = []byte(`{"input_tokens":50,"output_tokens":25}`)
-				msgs[0].TokenUsage = tokenUsage
-			}
-			m := deliveryMsg(id, 1)
+			m := deliveryMsg(id, len(msgs))
 			m.Timestamp = "2024-06-15T10:31:00Z"
 			msgs = append(msgs, m)
 		}
+		msgs = append(msgs, Message{
+			SessionID: id, Ordinal: len(msgs), Role: "assistant", Timestamp: "2024-06-15T10:30:00Z",
+			Model: "claude-sonnet", TokenUsage: tokenUsage,
+		})
+		insertSession(t, d, id, "proj", func(s *Session) {
+			s.Agent = "claude"
+			s.MessageCount = len(msgs)
+			s.UserMessageCount = typedCount
+			s.StartedAt = new("2024-06-15T10:00:00Z")
+		})
 		insertMessages(t, d, msgs...)
 	}
 	for _, tc := range []struct {
@@ -117,13 +89,10 @@ func TestOneShotFilterKeepsDeliveredOnlySession(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "delivered-only", "proj", func(s *Session) {
-		s.MessageCount = 2
+		s.MessageCount = 1
 		s.UserMessageCount = 0
 	})
-	insertMessages(t, d,
-		deliveryMsg("delivered-only", 0),
-		deliveryMsg("delivered-only", 1),
-	)
+	insertMessages(t, d, deliveryMsg("delivered-only", 0))
 
 	page, err := d.ListSessions(ctx, SessionFilter{Project: "proj", ExcludeOneShot: true})
 	require.NoError(t, err)

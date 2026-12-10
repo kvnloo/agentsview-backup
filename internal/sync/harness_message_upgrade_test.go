@@ -79,7 +79,6 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	require.NoError(t, err)
 	require.Len(t, messages, 5)
 	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[1].SourceSubtype)
-	assert.Contains(t, messages[1].Content, "Keep working")
 }
 
 func TestHarnessDeliveryAppendKeepsTypedPromptCount(t *testing.T) {

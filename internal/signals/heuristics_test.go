@@ -144,22 +144,15 @@ func TestAnalyzeHeuristics_RepeatedPrompts(t *testing.T) {
 			Role:    "user",
 			Content: "yes",
 		},
+		{
+			Role:          "user",
+			Content:       "Please fix the failing tests in the backend scorer and keep the changes small.",
+			SourceSubtype: parser.SourceSubtypeHarnessMessage,
+		},
 	}}
 
 	got := AnalyzeHeuristics(in)
 	assert.Equal(t, 1, got.DuplicatePromptCount)
-}
-
-func TestAnalyzeHeuristicsIgnoresHarnessDeliveries(t *testing.T) {
-	content := "Please review the authentication changes and explain the security risks."
-	in := HeuristicInput{Messages: []HeuristicMessage{
-		{Role: "user", Content: content},
-		{Role: "assistant", Content: "I will review the changes."},
-		{Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: content},
-	}}
-
-	got := AnalyzeHeuristics(in)
-	assert.Zero(t, got.DuplicatePromptCount)
 }
 
 func distinctSharedPrefixPrompts(count int) []promptInfo {

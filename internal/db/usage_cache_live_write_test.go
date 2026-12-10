@@ -1020,60 +1020,6 @@ func TestUsageSummarySurvivesContinuousLiveSyncBeforeRead(t *testing.T) {
 // and must apply refreshed baked metadata/filter membership from accepted
 // forward installs.
 func TestUsageRollupForwardInstallSafety(t *testing.T) {
-	t.Run("refreshes delivery filter from baked cache fields", func(t *testing.T) {
-		database := testDB(t)
-		ctx := t.Context()
-		const day = "2026-08-10T09:00:00Z"
-		insertSession(t, database, "delivered", "keep", func(session *Session) {
-			session.StartedAt = new(day)
-			session.Agent = "claude"
-			session.MessageCount = 3
-			session.UserMessageCount = 1
-		})
-		insertMessages(t, database,
-			userMsg("delivered", 0, "review this change"),
-			deliveryMsg("delivered", 1),
-			Message{
-				SessionID: "delivered", Ordinal: 2, Role: "assistant",
-				Timestamp: day, Model: "model-a",
-				TokenUsage:      []byte(`{"input_tokens":10,"output_tokens":5}`),
-				ClaudeMessageID: "delivered-message", ClaudeRequestID: "delivered-request",
-			},
-		)
-		filter := UsageFilter{
-			From: "2026-08-10", To: "2026-08-10", Timezone: "UTC",
-			MinUserMessages: 1, ExcludeOneShot: true,
-		}
-		snapshot, err := database.captureUsageQuery(ctx, filter, usageQueryKindToken)
-		require.NoError(t, err)
-		cache, err := database.usageCache.Generation(ctx, snapshot.DatabaseID)
-		require.NoError(t, err)
-		fills, err := cache.fill.Ensure(ctx, snapshot.Versions, 0)
-		require.NoError(t, err)
-		resolver := export.NewPricingResolverWithDigest(snapshot.PricingRows, snapshot.PricingDigest)
-		installs, _, err := cache.rollup.Ensure(ctx, snapshot, fills, resolver)
-		require.NoError(t, err)
-		require.Contains(t, installs, "delivered")
-
-		_, err = database.getWriter().ExecContext(ctx,
-			`UPDATE sessions SET machine = 'machine-b' WHERE id = 'delivered'`)
-		require.NoError(t, err)
-		database.usageBackfillMu.Lock()
-		database.usageBackfillEnabled = true
-		database.usageBackfillMu.Unlock()
-		cache.fill.processNotificationBatch(map[string]bool{"delivered": true}, false)
-
-		prepared := usagePreparedWindow{
-			snapshot: snapshot, installs: installs, allowForwardInstalls: true,
-		}
-		facts, err := cache.usageRollupQuery(ctx, prepared, filter, resolver, 0)
-		require.NoError(t, err)
-		daily, err := database.assembleDailyUsageFacts(ctx, filter, facts, resolver)
-		require.NoError(t, err)
-		assert.Equal(t, 10, daily.Totals.InputTokens,
-			"one typed prompt plus its delivery remains eligible in a refreshed rollup")
-	})
-
 	t.Run("rejects older revision and foreign pricing", func(t *testing.T) {
 		database := testDB(t)
 		ctx := t.Context()
@@ -1127,10 +1073,28 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 		ctx := t.Context()
 		const day = "2026-08-10T09:00:00Z"
 		seedLiveWriteSession(t, database, "moving", "keep", day, 0, 10)
-		seedLiveWriteSession(t, database, "steady", "keep", day, 0, 20)
+		insertSession(t, database, "steady", "keep", func(session *Session) {
+			session.StartedAt = new(day)
+			session.Agent = "claude"
+			session.MessageCount = 3
+			session.UserMessageCount = 1
+		})
+		prompt := userMsg("steady", 0, "typed prompt")
+		prompt.Timestamp = day
+		delivery := deliveryMsg("steady", 1)
+		delivery.Timestamp = day
+		require.NoError(t, database.InsertMessages(ctx, []Message{
+			prompt,
+			delivery,
+			{
+				SessionID: "steady", Ordinal: 2, Role: "assistant", Timestamp: day,
+				Model: "model-a", TokenUsage: json.RawMessage(`{"input_tokens":20}`),
+				ClaudeMessageID: "steady-message", ClaudeRequestID: "steady-request",
+			},
+		}))
 		filter := UsageFilter{
 			From: "2026-08-10", To: "2026-08-10", Timezone: "UTC",
-			Project: "keep", SkipSessionCounts: true,
+			Project: "keep", SkipSessionCounts: true, ExcludeOneShot: true,
 		}
 		snapshot, err := database.captureUsageQuery(ctx, filter, usageQueryKindToken)
 		require.NoError(t, err)

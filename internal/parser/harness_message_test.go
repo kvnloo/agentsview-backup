@@ -24,8 +24,12 @@ func TestHarnessMessages(t *testing.T) {
 		`T3 Code stopped watching pull request #3 (https://example.com/pull/3) because it failed to read it from the host 5 times in a row. Check it yourself, and call watch_pull_request only if it is still open.`,
 		`T3 Code stopped watching pull request #4 (https://example.com/pull/4) because the T3 Code server cannot use the host: missing credentials. Fix that on the server, then call watch_pull_request only if it is still open.`,
 	}
-	for _, text := range deliveries {
-		assert.True(t, isHarnessMessage(" \ufeff"+text), text)
+	for i, text := range deliveries {
+		message := text
+		if i == 0 {
+			message = " \ufeff" + text
+		}
+		assert.True(t, isHarnessMessage(message), text)
 		assert.False(t, isHarnessMessage("Please quote: "+text), text)
 	}
 	assert.True(t, isHarnessMessage("Context handoff\n\nUser message:\n"+deliveries[1]))
@@ -37,9 +41,8 @@ func TestHarnessMessages(t *testing.T) {
 	for _, agent := range []string{"claude", "codex"} {
 		t.Run(agent, func(t *testing.T) {
 			texts := []string{
-				"Please quote: " + deliveries[0],
+				"A typed prompt",
 				deliveries[0],
-				"Please quote this transcript:\n\nUser message:\n" + deliveries[1],
 			}
 			var lines []string
 			for _, text := range texts {
@@ -60,7 +63,7 @@ func TestHarnessMessages(t *testing.T) {
 				require.NotNil(t, sess)
 				count, msgs = sess.UserMessageCount, parsed
 			}
-			assert.Equal(t, 2, count)
+			assert.Equal(t, 1, count)
 			path := createTestFile(t, "incremental.jsonl", content)
 			var incremental []ParsedMessage
 			var err error

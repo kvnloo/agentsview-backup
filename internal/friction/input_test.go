@@ -26,6 +26,7 @@ func TestBuildSessionInput(t *testing.T) {
 			{Ordinal: 3, Role: "user", Content: "continuation", IsSystem: true, Timestamp: inputAt(3)},
 			{Ordinal: 4, Role: "assistant", IsCompactBoundary: true, IsSystem: true, Timestamp: inputAt(4)},
 			{Ordinal: 6, Role: "user", Content: "result", SourceSubtype: "tool_result", Timestamp: inputAt(6)},
+			{Ordinal: 2, Role: "user", Content: "agent supplied note", SourceSubtype: parser.SourceSubtypeHarnessMessage, Timestamp: inputAt(2)},
 			{Ordinal: 7, Role: "assistant", Content: "Fixed.", Timestamp: inputAt(7)},
 			{Ordinal: 8, Role: "user", Content: "[Request interrupted by user]", IsSystem: true, SourceSubtype: "interrupted", Timestamp: inputAt(8)},
 		}
@@ -114,15 +115,6 @@ func TestBuildSessionInput(t *testing.T) {
 		assert.Equal(t, []time.Time{{}}, in.Patterns.CallTimes)
 		assert.Empty(t, in.Patterns.UserOrdinals)
 	})
-}
-
-func TestBuildSessionInputSkipsHarnessDelivery(t *testing.T) {
-	in := BuildSessionInput("s1", Dims{}, false, []RawMessage{
-		{Ordinal: 0, Role: "user", Content: "agent supplied note", SourceSubtype: parser.SourceSubtypeHarnessMessage},
-		{Ordinal: 1, Role: "user", Content: "typed prompt"},
-	}, nil, BuildOptions{})
-	assert.Equal(t, []Message{{Ordinal: 1, Role: "user", Text: "typed prompt"}}, in.Messages)
-	assert.Equal(t, []int{1}, in.Patterns.UserOrdinals)
 }
 
 func messageOrdinals(msgs []Message) []int {

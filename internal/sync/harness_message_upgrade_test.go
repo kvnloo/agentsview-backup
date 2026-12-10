@@ -88,7 +88,7 @@ func TestHarnessDeliveryAppendKeepsTypedPromptCount(t *testing.T) {
 	require.NoError(t, os.MkdirAll(project, 0o755))
 	path := filepath.Join(project, "append.jsonl")
 	typed := `{"type":"user","timestamp":"2026-01-01T10:00:00Z","uuid":"u0","sessionId":"append-example","message":{"role":"user","content":"A typed prompt"}}` + "\n"
-	delivery := `{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u1","parentUuid":"u0","sessionId":"append-example","message":{"role":"user","content":"<hook_prompt hook_run_id=\"stop:abc\">Keep working</hook_prompt>"}}` + "\n"
+	delivery := `{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u1","parentUuid":"u0","sessionId":"append-example","message":{"role":"user","content":"[T3 Code: the agent in T3 thread \"abc\" sent this message, not the user.]\nhello"}}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(typed), 0o600))
 	database, err := db.OpenIsolated(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
 	require.NoError(t, err)

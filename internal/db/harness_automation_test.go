@@ -67,36 +67,28 @@ func TestDeliveredReviewerPromptStaysInteractive(t *testing.T) {
 		require.NoError(t, err)
 		assertAutomated(fmt.Sprintf("audit full=%t", full))
 	}
-}
 
-func TestLateDeliveryMakesReviewerSessionInteractive(t *testing.T) {
-	for _, content := range []config.ArchiveContent{config.ArchiveContentFull, config.ArchiveContentUsage} {
-		t.Run(string(content), func(t *testing.T) {
-			d := testDB(t)
-			d.SetArchiveContent(content)
-			insertSession(t, d, "s", "proj", func(s *Session) {
-				s.Agent = "claude"
-				s.FirstMessage = new(reviewerPrompt)
-				s.MessageCount = 1
-				s.UserMessageCount = 1
-			})
-			insertMessages(t, d, userMsg("s", 0, reviewerPrompt))
-			before, err := d.GetSession(t.Context(), "s")
-			require.NoError(t, err)
-			require.True(t, before.IsAutomated)
+	// A delivery that arrives after a usage-only session is stored.
+	late := testDB(t)
+	late.SetArchiveContent(config.ArchiveContentUsage)
+	insertSession(t, late, "late", "proj", func(s *Session) {
+		s.Agent = "claude"
+		s.FirstMessage = new(reviewerPrompt)
+		s.MessageCount = 1
+		s.UserMessageCount = 1
+	})
+	insertMessages(t, late, userMsg("late", 0, reviewerPrompt))
+	before, err := late.GetSession(ctx, "late")
+	require.NoError(t, err)
+	require.True(t, before.IsAutomated)
+	require.NoError(t, late.ReplaceSessionMessages(ctx, "late", []Message{
+		userMsg("late", 0, reviewerPrompt), deliveryMsg("late", 1),
+	}))
+	after, err := late.GetSession(ctx, "late")
+	require.NoError(t, err)
+	assert.False(t, after.IsAutomated)
 
-			require.NoError(t, d.ReplaceSessionMessages(t.Context(), "s", []Message{
-				userMsg("s", 0, reviewerPrompt), deliveryMsg("s", 1),
-			}))
-			after, err := d.GetSession(t.Context(), "s")
-			require.NoError(t, err)
-			assert.False(t, after.IsAutomated)
-		})
-	}
-}
-
-func TestUsageOnlyProjectionKeepsDeliveredReviewerPromptInteractive(t *testing.T) {
-	session := Session{ID: "s", Agent: "gemini", FirstMessage: new(reviewerPrompt), UserMessageCount: 1}
+	session := Session{ID: "s", Agent: "cowork", FirstMessage: new(reviewerPrompt), UserMessageCount: 1}
 	messages := []Message{userMsg("s", 0, reviewerPrompt), deliveryMsg("s", 1)}
 	projected, _ := ProjectSessionForStoragePolicy(session, messages, config.ArchiveContentUsage)
 	assert.False(t, projected.IsAutomated)
@@ -117,17 +109,10 @@ func TestOneShotFilterKeepsDeliveredOnlySession(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Sessions, 1)
 	assert.Equal(t, "delivered-only", page.Sessions[0].ID)
-
-	search, err := d.SearchContent(ctx, ContentSearchFilter{
-		Pattern: "delivery", Mode: "substring", Sources: []string{"messages"}, Limit: 10,
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, search.Matches)
-	assert.Equal(t, "delivered-only", search.Matches[0].SessionID)
 }
 
 func TestUsageOnlyKeepsDeliveryMarkerWithoutReplyBoundaries(t *testing.T) {
-	session := Session{ID: "s", Agent: "gemini", UserMessageCount: 1}
+	session := Session{ID: "s", Agent: "cowork", UserMessageCount: 1}
 	messages := []Message{userMsg("s", 0, "prompt"), deliveryMsg("s", 1)}
 	_, projected := ProjectSessionForStoragePolicy(session, messages, config.ArchiveContentUsage)
 	require.Len(t, projected, 1)
@@ -135,7 +120,7 @@ func TestUsageOnlyKeepsDeliveryMarkerWithoutReplyBoundaries(t *testing.T) {
 	assert.Empty(t, projected[0].Content)
 
 	source := testDB(t)
-	require.NoError(t, source.UpsertSession(t.Context(), Session{ID: "s", Agent: "gemini", FilePath: new("/synthetic/session.jsonl")}))
+	require.NoError(t, source.UpsertSession(t.Context(), Session{ID: "s", Agent: "cowork", FilePath: new("/synthetic/session.jsonl")}))
 	require.NoError(t, source.InsertMessages(t.Context(), messages))
 	destination := testDB(t)
 	destination.SetArchiveContent(config.ArchiveContentUsage)

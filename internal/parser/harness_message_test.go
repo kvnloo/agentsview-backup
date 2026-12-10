@@ -40,10 +40,11 @@ func TestHarnessMessages(t *testing.T) {
 
 	for _, agent := range []string{"claude", "codex"} {
 		t.Run(agent, func(t *testing.T) {
-			texts := []string{
-				"A typed prompt",
-				deliveries[0],
+			delivery := deliveries[0]
+			if agent == "claude" {
+				delivery = deliveries[1]
 			}
+			texts := []string{"A typed prompt", delivery}
 			var lines []string
 			for _, text := range texts {
 				if agent == "claude" {

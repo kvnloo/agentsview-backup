@@ -26,6 +26,9 @@ func TestActivityPairingWithReversedMessageTimes(t *testing.T) {
 		`INSERT INTO tool_result_events (session_id,tool_call_message_ordinal,call_index,event_index,source,status,timestamp,push_version) VALUES
 		('pair-order',0,0,0,'tool_execution','completed','2026-01-10 12:01:00',1),
 		('pair-order',2,0,0,'tool_execution','completed','2026-01-10 12:04:00',1)`,
+		`INSERT INTO messages (session_id,ordinal,timestamp,role,source_subtype,push_version) VALUES
+		('harness-count',0,'2026-01-10 12:00:00','user','',1),
+		('harness-count',1,'2026-01-10 12:01:00','user','harness_message',1)`,
 	} {
 		_, err := store.DB().ExecContext(ctx, query)
 		require.NoError(t, err)
@@ -45,16 +48,8 @@ func TestActivityPairingWithReversedMessageTimes(t *testing.T) {
 		{SessionID: "pair-order", StartOrdinal: 2, EndOrdinal: 3, Start: at(4), End: at(12), ClosingRole: "user", PriorModel: "backwards-model"},
 		{SessionID: "pair-order", StartOrdinal: 1, EndOrdinal: 2, Start: at(10), End: at(3), ClosingRole: "assistant", ClosingModel: "backwards-model", PriorModel: "future-model"},
 	}, got)
-}
 
-func TestActivityPairingHarnessMessageCount(t *testing.T) {
-	t.Parallel()
-	store, _, _ := newPushedStore(t)
-	_, err := store.DB().ExecContext(t.Context(), `INSERT INTO messages (session_id,ordinal,timestamp,role,source_subtype,push_version) VALUES
-		('harness-count',0,'2026-01-10 12:00:00','user','',1),
-		('harness-count',1,'2026-01-10 12:01:00','user','harness_message',1)`)
-	require.NoError(t, err)
-	rows, err := store.readActivityMessages(t.Context(), []string{"harness-count"})
+	rows, err := store.readActivityMessages(ctx, []string{"harness-count"})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Len(t, rows[0].messages, 2)

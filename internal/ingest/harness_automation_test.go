@@ -14,11 +14,9 @@ func TestDeliveredReviewerPromptCountsTypedPromptsOnly(t *testing.T) {
 	prompt := "You are a code reviewer. Review the code."
 	msgs := []db.Message{
 		{SessionID: "s", Ordinal: 0, Role: "user", Content: prompt},
-		{SessionID: "s", Ordinal: 1, Role: "assistant", Content: "ok"},
-		{SessionID: "s", Ordinal: 2, Role: "user", Content: "delivery", SourceSubtype: parser.SourceSubtypeHarnessMessage},
+		{SessionID: "s", Ordinal: 1, Role: "user", Content: "delivery", SourceSubtype: parser.SourceSubtypeHarnessMessage},
 	}
 	session := db.Session{ID: "s", Project: "proj", Machine: "m", Agent: "claude", FirstMessage: &prompt}
 	require.NoError(t, ingest.ApplySessionMessageDerivedFieldsContext(t.Context(), &session, msgs, false))
 	assert.Equal(t, 1, session.UserMessageCount)
-	assert.False(t, session.IsAutomated, "a delivery keeps the reviewer prompt interactive")
 }

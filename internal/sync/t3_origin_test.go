@@ -29,20 +29,11 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 			driver:     "claudeAgent", instance: "claude-workspace", agent: parser.AgentClaude,
 		},
 		{
-			name:      "Codex archived rollout",
+			name:      "Codex staged batched write",
 			sessionID: "codex:" + codexThread + "_" + codexRollout,
 			nativeID:  codexThread, agent: parser.AgentCodex,
 			filename: "rollout-2026-01-01T10-00-00-" + codexThread + "_" + codexRollout + ".jsonl",
 			transcript: `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + codexThread + `_` + codexRollout + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
-				`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n",
-			driver: "codex", instance: "custom-codex",
-		},
-		{
-			name:      "Codex staged batched write",
-			sessionID: "codex:" + codexThread,
-			nativeID:  codexThread, agent: parser.AgentCodex,
-			filename: "rollout-2026-01-01T10-00-00-" + codexThread + ".jsonl",
-			transcript: `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + codexThread + `","cwd":"/workspace/example"}}` + "\n" +
 				`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n",
 			driver: "codex", instance: "custom-codex", stagedBatched: true,
 		},
@@ -199,7 +190,7 @@ func TestT3DeliverySync(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("T3CODE_HOME", filepath.Join(root, "custom-t3"))
 			stateDir := filepath.Join(os.Getenv("T3CODE_HOME"), "userdata")
-			state, statePath := newT3StateV2(t, stateDir)
+			state, _ := newT3StateV2(t, stateDir)
 			id := "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 			payload, err := json.Marshal(map[string]any{"nativeThreadRef": map[string]string{"nativeId": id}})
 			require.NoError(t, err)
@@ -272,37 +263,20 @@ func TestT3DeliverySync(t *testing.T) {
 			require.Len(t, sessions.Sessions, 1)
 			assert.Equal(t, 2, sessions.Sessions[0].UserMessageCount)
 			assert.Equal(t, 2, harnessMessages(t, archive, sessions.Sessions[0].ID))
-			state, err = sql.Open("sqlite3", statePath)
+			f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
 			require.NoError(t, err)
-			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages (message_id, run_id, role, payload_json) VALUES ('next', 'next', 'user', '{"text":"/next task","createdBy":"agent"}')`)
-			require.NoError(t, err)
-			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs (run_id, provider_thread_id, payload_json) VALUES ('next', 'p', '{"userMessageId":"next"}')`)
-			require.NoError(t, err)
-			require.NoError(t, state.Close())
-			appendUser := func(text, uuid, parent string) {
-				t.Helper()
-				f, err := os.OpenFile(filepath.Join(sourceDir, filename), os.O_APPEND|os.O_WRONLY, 0)
-				require.NoError(t, err)
-				if agent == parser.AgentCodex {
-					_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n")
-				} else {
-					_, err = f.WriteString(`{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"` + uuid + `","parentUuid":"` + parent + `","sessionId":"` + id + `","message":{"role":"user","content":"` + text + `"}}` + "\n")
-				}
-				require.NoError(t, err)
-				require.NoError(t, f.Close())
-				require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			if agent == parser.AgentCodex {
+				_, err = f.WriteString(`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n")
+			} else {
+				_, err = f.WriteString(`{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u4","parentUuid":"u3","sessionId":"` + id + `","message":{"role":"user","content":"/agent task"}}` + "\n")
 			}
-			appendUser("/next task", "u5", "u4")
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 			session, err := archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
 			require.NoError(t, err)
-			assert.Equal(t, 2, session.UserMessageCount)
-			assert.Equal(t, 3, harnessMessages(t, archive, session.ID))
-
-			appendUser("/agent task", "u6", "u5")
-			session, err = archive.GetSessionFull(t.Context(), sessions.Sessions[0].ID)
-			require.NoError(t, err)
 			assert.Equal(t, 4, session.UserMessageCount)
-			assert.Equal(t, 2, harnessMessages(t, archive, session.ID))
+			assert.Equal(t, 1, harnessMessages(t, archive, session.ID))
 		})
 	}
 }

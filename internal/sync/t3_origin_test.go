@@ -371,7 +371,7 @@ func TestT3HeaderLeadingMessageCountsOnlyWithHumanOrigin(t *testing.T) {
 		assert.Zero(t, typed)
 		assert.Equal(t, 1, delivered)
 	})
-	t.Run("mixed origins stay a delivery", func(t *testing.T) {
+	t.Run("mixed origins stay typed", func(t *testing.T) {
 		typed, delivered := syncT3HeaderSession(t, "user", func(state *sql.DB) {
 			message, err := json.Marshal(map[string]string{"text": t3HeaderPrompt, "createdBy": "agent"})
 			require.NoError(t, err)
@@ -380,8 +380,8 @@ func TestT3HeaderLeadingMessageCountsOnlyWithHumanOrigin(t *testing.T) {
 			_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 'p', '{"userMessageId":"m2"}')`)
 			require.NoError(t, err)
 		})
-		assert.Zero(t, typed)
-		assert.Equal(t, 1, delivered)
+		assert.Equal(t, 1, typed)
+		assert.Zero(t, delivered)
 	})
 }
 
@@ -395,11 +395,11 @@ func TestT3RejectsUnsupportedProducerFormat(t *testing.T) {
 		{"newer", func(state *sql.DB) {
 			_, err := state.ExecContext(t.Context(), `INSERT INTO effect_sql_migrations VALUES (?, '', 'Newer')`, t3LatestMigrationID+1)
 			require.NoError(t, err)
-		}, 0},
+		}, 1},
 		{"unreadable", func(state *sql.DB) {
 			_, err := state.ExecContext(t.Context(), `DROP TABLE effect_sql_migrations`)
 			require.NoError(t, err)
-		}, 0},
+		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			typed, delivered := syncT3HeaderSession(t, "user", tc.mutate)

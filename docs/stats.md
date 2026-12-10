@@ -46,7 +46,10 @@ The command gathers several categories of data:
 ## Automation scope
 
 By default, `agentsview report stats` excludes one-shot sessions (one user
-message or fewer) and automated sessions. Pass `--include-one-shot` to add
+message or fewer) and automated sessions. Harness deliveries such as stop-hook
+replies and T3 agent messages are not user messages, but a session with one
+typed prompt and at least one delivery is not one-shot, so it stays in default
+lists and search. Pass `--include-one-shot` to add
 one-shot sessions back, and pass `--include-automated` to add automated
 sessions back.
 

@@ -355,17 +355,15 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 			origin = origins[key]
 			unique = turnCounts[key] == 1
 		}
-		if !unique {
-			continue
-		}
 		origin &^= t3OriginHasTurn
+		agentOrigin := unique && origin == t3OriginAgent
 		if m.SourceSubtype == parser.SourceSubtypeHarnessMessage {
-			// A header already marks this a delivery; only an unambiguous
-			// human origin in T3 overrides it.
-			if origin == t3OriginHuman {
+			// A person can type or paste a sender header, so it stays a
+			// delivery only when T3 identifies this message as agent-sent.
+			if !agentOrigin {
 				m.SourceSubtype = ""
 			}
-		} else if origin == t3OriginAgent {
+		} else if agentOrigin {
 			m.SourceSubtype = parser.SourceSubtypeHarnessMessage
 		}
 	}

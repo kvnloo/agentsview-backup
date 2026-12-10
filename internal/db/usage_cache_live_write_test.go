@@ -1043,6 +1043,14 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 			allowForwardInstalls: true,
 		}
 
+		// Positive control: a clean forward install is accepted, so the
+		// rejections below are caused by the mutations and not by the fixture.
+		_, err = cache.db.ExecContext(ctx, `UPDATE usage_rollup_installs
+			SET source_change_revision = ? WHERE id = ?`, snapshot.ChangeRevision+1, required.ID)
+		require.NoError(t, err)
+		_, err = cache.usageRollupQuery(ctx, prepared, filter, resolver, 0)
+		require.NoError(t, err)
+
 		// A delayed install from an older archive revision must be rejected.
 		_, err = cache.db.ExecContext(ctx, `UPDATE usage_rollup_installs
 			SET install_revision = install_revision + 1, source_change_revision = ?

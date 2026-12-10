@@ -3,6 +3,7 @@
 package clickhouse
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -443,7 +444,23 @@ func TestClickActivityForkReplayAndTypedHelper(t *testing.T) {
 		_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: sess, Messages: []db.Message{first, second}, DataVersion: db.CurrentDataVersion(), ReplaceMessages: true}})
 		require.NoError(t, err)
 	}
-	_, err := syncer.Push(ctx, false, nil)
+	// A fork holding only copied rows has no times and is not a session on the copy day.
+	const copyTime = "2026-10-02T10:00:00Z"
+	copiedOnly := fixtureSession("copied-only", "copied-project", "copied prompt", copyTime, 1)
+	copiedOnly.StartedAt = nil
+	copiedOnly.EndedAt = nil
+	copied := fixtureMessage("copied-only", 0, "user", "copied prompt", copyTime)
+	copied.SourceSubtype = "fork_replay"
+	_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{
+		Session: copiedOnly, Messages: []db.Message{copied},
+		DataVersion: db.CurrentDataVersion(), ReplaceMessages: true,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, local.Update(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE sessions SET created_at = ? WHERE id = ?", copyTime, "copied-only")
+		return err
+	}))
+	_, err = syncer.Push(ctx, false, nil)
 	require.NoError(t, err)
 	q, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-10-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
@@ -462,32 +479,9 @@ func TestClickActivityForkReplayAndTypedHelper(t *testing.T) {
 		}
 		assert.Equal(t, tc.want, users, tc.project)
 	}
-}
-
-func TestClickActivityExcludesCopiedOnlyForkOnCopyDay(t *testing.T) {
-	store, syncer, local := newPushedStore(t)
-	ctx := t.Context()
-	copyTime := time.Now().UTC().Truncate(24 * time.Hour).Add(10 * time.Hour)
-	copyDay := copyTime.Format("2006-01-02")
-	const sessionID = "copied-only"
-	session := fixtureSession(sessionID, "copied-project", "copied prompt", copyTime.Format(time.RFC3339), 1)
-	session.StartedAt = nil
-	session.EndedAt = nil
-	message := fixtureMessage(sessionID, 0, "user", "copied prompt", copyTime.Format(time.RFC3339))
-	message.SourceSubtype = "fork_replay"
-	_, err := local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{
-		Session: session, Messages: []db.Message{message},
-		DataVersion: db.CurrentDataVersion(), ReplaceMessages: true,
-	}})
+	copyDay, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-10-02", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
-	_, err = syncer.Push(ctx, false, nil)
-	require.NoError(t, err)
-
-	q, err := activity.ResolveQuery(activity.QueryInput{
-		Preset: "day", Date: copyDay, Timezone: "UTC",
-	}, copyTime.Add(48*time.Hour))
-	require.NoError(t, err)
-	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, q)
+	report, err := store.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC", Project: "copied-project"}, copyDay)
 	require.NoError(t, err)
 	assert.Zero(t, report.Totals.Sessions)
 	assert.Zero(t, report.Totals.InteractiveSessions)

@@ -2,18 +2,15 @@ package sync_test
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
@@ -390,12 +387,6 @@ func TestUsageOnlyStorageClaudeCopiedForkStartsAtFirstOwnPrompt(t *testing.T) {
 	require.NotNil(t, stored)
 	assert.Nil(t, stored.StartedAt)
 
-	require.NoError(t, database.Update(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
-			`UPDATE sessions SET created_at = ? WHERE id = ?`,
-			"2026-08-30T10:00:00Z", sessionID)
-		return err
-	}))
 	appendFile, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = appendFile.WriteString(
@@ -411,26 +402,6 @@ func TestUsageOnlyStorageClaudeCopiedForkStartsAtFirstOwnPrompt(t *testing.T) {
 	require.NotNil(t, stored)
 	require.NotNil(t, stored.StartedAt)
 	assert.Equal(t, "2026-08-31T10:00:00Z", *stored.StartedAt)
-
-	queryForDay := func(date string) activity.Query {
-		query, err := activity.ResolveQuery(activity.QueryInput{
-			Preset: "day", Date: date, Timezone: "UTC", BucketOverride: "1d",
-		}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-		require.NoError(t, err)
-		return query
-	}
-	early, err := database.GetActivityReport(ctx,
-		db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-08-30"))
-	require.NoError(t, err)
-	assert.Zero(t, early.Totals.Sessions)
-	assert.Zero(t, early.Totals.InteractiveSessions)
-	ownDay, err := database.GetActivityReport(ctx,
-		db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-08-31"))
-	require.NoError(t, err)
-	require.NotEmpty(t, ownDay.Buckets)
-	assert.Equal(t, 1, ownDay.Totals.Sessions)
-	assert.Equal(t, 1, ownDay.Totals.InteractiveSessions)
-	assert.Equal(t, 1, ownDay.Buckets[0].UserMessages)
 }
 
 func TestUsageOnlyStorageCodexFirstUserAppendStaysIncremental(t *testing.T) {

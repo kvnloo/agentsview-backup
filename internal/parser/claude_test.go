@@ -599,31 +599,42 @@ func TestClaudeIncrementalSessionIdentityTriggersFullParse(t *testing.T) {
 			"content": "hello",
 		},
 	}) + "\n"
-	path := createTestFile(t, "identity-incremental.jsonl", initial)
 
-	info, err := os.Stat(path)
-	require.NoError(t, err)
+	for _, tt := range []struct {
+		name, appended string
+	}{
+		{"late identity", buildMetadataLine(map[string]any{
+			"type":         "user",
+			"uuid":         "u2",
+			"parentUuid":   "u1",
+			"timestamp":    tsLate,
+			"agentSetting": "triage",
+			"entrypoint":   "sdk-cli",
+			"message": map[string]any{
+				"content": "late identity",
+			},
+		})},
+		{"forkedFrom marker", buildMetadataLine(map[string]any{
+			"type":       "user",
+			"uuid":       "u2",
+			"parentUuid": "u1",
+			"timestamp":  tsLate,
+			"forkedFrom": map[string]any{"sessionId": "parent"},
+			"message": map[string]any{
+				"content": "copied",
+			},
+		})},
+		{"derived-from record", `{"type":"derived-from","v":1,"sessions":[]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := createTestFile(t, "identity-incremental.jsonl", initial+tt.appended+"\n")
 
-	appended := buildMetadataLine(map[string]any{
-		"type":         "user",
-		"uuid":         "u2",
-		"parentUuid":   "u1",
-		"timestamp":    tsLate,
-		"agentSetting": "triage",
-		"entrypoint":   "sdk-cli",
-		"message": map[string]any{
-			"content": "late identity",
-		},
-	}) + "\n"
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	require.NoError(t, err)
-	_, err = f.WriteString(appended)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-
-	_, _, _, parseErr := callParseClaudeSessionFrom(path, info.Size(), 1, "u1")
-	require.Error(t, parseErr)
-	assert.True(t, IsIncrementalFullParseFallback(parseErr))
+			_, _, _, parseErr := callParseClaudeSessionFrom(path, int64(len(initial)), 1, "u1")
+			require.Error(t, parseErr)
+			assert.True(t, IsIncrementalFullParseFallback(parseErr))
+		})
+	}
 }
 
 func TestClaudeIncrementalStoredIdentityAppendStaysIncremental(t *testing.T) {

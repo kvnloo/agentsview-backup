@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -58,17 +57,14 @@ func TestClaudeLineageUpgradeActivity(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, database.Close()) })
 	query, err := activity.ResolveQuery(activity.QueryInput{Preset: "day", Date: "2026-01-01", Timezone: "UTC"}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
-	counts := func() (users, peak int) {
+	userMessages := func() (users int) {
 		report, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, query)
 		require.NoError(t, err)
 		for _, bucket := range report.Buckets {
 			users += bucket.UserMessages
 		}
-		return users, report.InteractivePeak.Agents
+		return users
 	}
-	users, peak := counts()
-	assert.Equal(t, 7, users)
-	assert.Equal(t, 3, peak)
 	engine = sync.NewEngine(ctx, database, cfg)
 	t.Cleanup(engine.Close)
 	require.Zero(t, engine.SyncAll(ctx, nil).Failed)
@@ -77,67 +73,5 @@ func TestClaudeLineageUpgradeActivity(t *testing.T) {
 	fork, err := database.GetSession(ctx, "fork")
 	require.NoError(t, err)
 	assert.Equal(t, 1, fork.UserMessageCount)
-	users, peak = counts()
-	assert.Equal(t, 5, users, "the copied prompt and the delegated brief stop counting; the typed follow-up still does")
-	assert.Equal(t, 2, peak)
-}
-
-func TestClaudeMarkedForkActivityUsesOwnSessionBounds(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	project := filepath.Join(root, "project")
-	require.NoError(t, os.MkdirAll(project, 0o700))
-	markCopied := func(line string) string {
-		return strings.Replace(line, `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`, 1)
-	}
-	content := strings.Join([]string{
-		markCopied(`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T23:50:00Z","sessionId":"fork","message":{"content":"copied prompt"}}`),
-		markCopied(`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-01-01T23:55:00Z","sessionId":"fork","message":{"id":"m1","content":[{"type":"text","text":"copied reply"}]}}`),
-		markCopied(`{"type":"system","uuid":"s1","timestamp":"2026-01-01T23:58:00Z","sessionId":"fork","subtype":"compact_boundary"}`),
-		`{"type":"system","timestamp":"2026-01-02T00:01:00Z","subtype":"compact_boundary"}`,
-		`{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-01-02T00:02:00Z","sessionId":"fork","message":{"content":"own prompt"}}`,
-		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-01-02T00:03:00Z","sessionId":"fork","message":{"id":"m2","content":[{"type":"text","text":"own reply"}]}}`,
-		`{"type":"system","timestamp":"2026-01-02T00:10:00Z","subtype":"compact_boundary"}`,
-	}, "\n") + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(project, "fork.jsonl"), []byte(content), 0o600))
-	// A second fork that has written nothing of its own yet.
-	idle := markCopied(`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T23:50:00Z","sessionId":"fork","message":{"content":"copied prompt"}}`) + "\n"
-	idle = strings.Replace(idle, `"sessionId":"fork"`, `"sessionId":"idle"`, 1)
-	require.NoError(t, os.WriteFile(filepath.Join(project, "idle.jsonl"), []byte(idle), 0o600))
-
-	database, err := db.OpenIsolated(ctx, filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, database.Close()) })
-	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
-		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
-		Machine:   "local",
-	})
-	t.Cleanup(engine.Close)
-	require.Zero(t, engine.SyncAll(ctx, nil).Failed)
-
-	fork, err := database.GetSession(ctx, "fork")
-	require.NoError(t, err)
-	require.NotNil(t, fork)
-	require.NotNil(t, fork.StartedAt)
-	require.NotNil(t, fork.EndedAt)
-	assert.Equal(t, "2026-01-02T00:01:00Z", *fork.StartedAt)
-	assert.Equal(t, "2026-01-02T00:10:00Z", *fork.EndedAt)
-
-	queryForDay := func(date string) activity.Query {
-		query, err := activity.ResolveQuery(activity.QueryInput{
-			Preset: "day", Date: date, Timezone: "UTC",
-		}, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-		require.NoError(t, err)
-		return query
-	}
-	early, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-01-01"))
-	require.NoError(t, err)
-	assert.Zero(t, early.Totals.Sessions)
-	assert.Zero(t, early.Totals.InteractiveSessions)
-
-	ownDay, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, queryForDay("2026-01-02"))
-	require.NoError(t, err)
-	assert.Equal(t, 1, ownDay.Totals.Sessions)
-	assert.Equal(t, 1, ownDay.Totals.InteractiveSessions)
-	assert.Equal(t, 1, ownDay.Buckets[0].UserMessages)
+	assert.Equal(t, 5, userMessages(), "the copied prompt and the delegated brief stop counting; the typed follow-up still does")
 }

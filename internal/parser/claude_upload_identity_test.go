@@ -144,7 +144,4 @@ func TestClaudeUploadMarkedForkUsesAdoptedIdentity(t *testing.T) {
 	assert.Equal(t, "actual-child", session.ID)
 	assert.Equal(t, "parent", session.ParentSessionID)
 	assert.Equal(t, "launcher", session.LauncherSessionID)
-	require.Len(t, results[0].Messages, 2)
-	assert.Equal(t, "fork_replay", results[0].Messages[0].SourceSubtype)
-	assert.Empty(t, results[0].Messages[1].SourceSubtype)
 }

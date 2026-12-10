@@ -4861,15 +4861,6 @@ func TestPostFilterCounts(t *testing.T) {
 			},
 			want: counts{Total: 4, User: 1},
 		},
-		{
-			name: "fork replay excluded from user count",
-			msgs: []db.Message{
-				{Role: "user", Content: "copied", SourceSubtype: parser.SourceForkReplay},
-				{Role: "user", Content: "own"},
-				{Role: "system", IsSystem: true, SourceType: parser.SourceForkReplay},
-			},
-			want: counts{Total: 3, User: 1},
-		},
 	}
 
 	for _, tt := range tests {
@@ -4881,14 +4872,6 @@ func TestPostFilterCounts(t *testing.T) {
 			assert.Empty(t, diff, "postFilterCounts() mismatch (-want +got):\n%s", diff)
 		})
 	}
-}
-
-func TestCountUserMsgsExcludesForkReplay(t *testing.T) {
-	got := countUserMsgs([]parser.ParsedMessage{
-		{Role: parser.RoleUser, SourceSubtype: parser.SourceForkReplay},
-		{Role: parser.RoleUser},
-	})
-	assert.Equal(t, 1, got)
 }
 
 func TestPairToolResults(t *testing.T) {

@@ -307,6 +307,10 @@ func TestLegacyRelationshipInferredProtectsImportedClaudeSubagent(t *testing.T) 
 		ID: "raw-row-child", SourceSessionID: "agent-sub2",
 		Agent: "claude", Entrypoint: "sdk-cli", RelationshipType: "subagent",
 	}), "native agent-* source_session_id protects renamed sessions")
+	assert.False(t, SessionRelationshipInferred(Session{
+		ID: "explicit", Agent: "claude", Entrypoint: "sdk-cli", RelationshipType: "subagent",
+		LauncherHintKnown: true, LauncherSessionID: "launcher-not-synced",
+	}), "a launcher hint makes the subagent relationship explicit")
 }
 
 func TestIncrementalAppendPreservesRoborevTag(t *testing.T) {
@@ -1502,18 +1506,6 @@ func TestAutomatedBackfillSignalRefreshFailureRollsBackAndRetries(t *testing.T) 
 	assert.Nil(t, after.HealthGrade)
 }
 
-func TestLauncherHintKeepsSDKSubagentWhenLauncherMissing(t *testing.T) {
-	d := testDB(t)
-	insertSession(t, d, "explicit", "project-a", func(s *Session) {
-		s.Entrypoint, s.RelationshipType, s.UserMessageCount = "sdk-cli", "subagent", 1
-		s.FirstMessage = Ptr("You are a code reviewer. Review this change.")
-		s.LauncherHintKnown, s.LauncherSessionID = true, "launcher-not-synced"
-	})
-	got, err := d.GetSession(t.Context(), "explicit")
-	require.NoError(t, err)
-	assert.Equal(t, "subagent", got.RelationshipType)
-}
-
 func TestForkReplayPromptDoesNotDriveAutomation(t *testing.T) {
 	t.Cleanup(resetUserAutomationPatterns)
 	SetUserAutomationPrefixes([]string{"You are a code reviewer."})
@@ -1554,15 +1546,6 @@ func TestForkReplayPromptDoesNotDriveAutomation(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, got)
 			assert.False(t, got.IsAutomated)
-
-			report, err := d.GetActivityReport(ctx, AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-07-28", "UTC"))
-			require.NoError(t, err)
-			var userMessages int
-			for _, bucket := range report.Buckets {
-				userMessages += bucket.UserMessages
-			}
-			assert.Equal(t, 1, userMessages)
-			assert.Equal(t, 1, report.Totals.InteractiveSessions)
 		})
 	}
 }

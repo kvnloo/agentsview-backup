@@ -221,30 +221,6 @@ func TestActivityReportMessageCounts(t *testing.T) {
 	}
 }
 
-func TestActivityReportExcludesCopiedOnlyForkOnCopyDay(t *testing.T) {
-	d := testDB(t)
-	insertSession(t, d, "copied-only", "project-a", func(s *Session) {
-		s.Agent = "claude"
-		s.StartedAt = nil
-		s.EndedAt = nil
-	})
-	insertMessages(t, d, Message{
-		SessionID: "copied-only", Ordinal: 0, Role: "user",
-		Content: "copied prompt", Timestamp: "2026-06-16T10:00:00Z",
-		SourceSubtype: "fork_replay",
-	})
-	_, err := d.getWriter().Exec(t.Context(),
-		`UPDATE sessions SET created_at = ? WHERE id = ?`,
-		"2026-06-16T10:00:00Z", "copied-only")
-	require.NoError(t, err)
-
-	report, err := d.GetActivityReport(t.Context(),
-		AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-06-16", "UTC"))
-	require.NoError(t, err)
-	assert.Zero(t, report.Totals.Sessions)
-	assert.Zero(t, report.Totals.InteractiveSessions)
-}
-
 func seedMessage(
 	t *testing.T, d *DB, sid string, ordinal int, role, ts, model string,
 ) {

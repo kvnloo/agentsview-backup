@@ -1470,4 +1470,25 @@ func TestActivityReportSkipsForkReplayAndCountsTypedHelperPrompts(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.Equal(t, 2, events[0].Ordinal)
+
+	// A fork holding only copied rows has no times and is not a session on the copy day.
+	insertSession(t, d, "copied-only", "copied-project", func(s *Session) {
+		s.Agent = "claude"
+		s.StartedAt = nil
+		s.EndedAt = nil
+	})
+	insertMessages(t, d, Message{
+		SessionID: "copied-only", Ordinal: 0, Role: "user",
+		Content: "copied prompt", Timestamp: "2026-06-16T10:00:00Z",
+		SourceSubtype: "fork_replay",
+	})
+	_, err = d.getWriter().Exec(t.Context(),
+		`UPDATE sessions SET created_at = ? WHERE id = ?`,
+		"2026-06-16T10:00:00Z", "copied-only")
+	require.NoError(t, err)
+	report, err := d.GetActivityReport(t.Context(),
+		AnalyticsFilter{Timezone: "UTC", Project: "copied-project"}, dayQuery(t, "2026-06-16", "UTC"))
+	require.NoError(t, err)
+	assert.Zero(t, report.Totals.Sessions)
+	assert.Zero(t, report.Totals.InteractiveSessions)
 }

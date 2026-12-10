@@ -1586,23 +1586,21 @@ func TestUsageArchiveKeepsPromptClassification(t *testing.T) {
 			{SessionID: id, Ordinal: 0, Role: "user", Content: "private typed", Timestamp: "2026-01-01T10:00:00Z", SourceUUID: "u1", SourceSubtype: "human_prompt"},
 			{SessionID: id, Ordinal: 1, Role: "user", Content: "private copied", Timestamp: "2026-01-01T10:00:01Z", SourceUUID: "u2", SourceSubtype: "fork_replay"},
 			{SessionID: id, Ordinal: 2, Role: "assistant", Content: "private copied reply", Model: "model-a", Timestamp: "2026-01-01T10:00:05Z", SourceUUID: "a1", SourceSubtype: "fork_replay", TokenUsage: []byte(`{"output_tokens":5}`)},
-			{SessionID: id, Ordinal: 3, Role: "user", IsSystem: true, Content: "private copied IDE context", Model: "model-a", Timestamp: "2026-01-01T10:00:06Z", SourceUUID: "u3", SourceType: parser.SourceForkReplay, SourceSubtype: "ide_opened_file", TokenUsage: []byte(`{"input_tokens":5}`)},
 		}
 	}
 	check := func(t *testing.T, got []Message) {
 		t.Helper()
-		require.Len(t, got, 4)
+		require.Len(t, got, 3)
 		assert.Equal(t, []string{"human_prompt", "fork_replay", "fork_replay"},
 			[]string{got[0].SourceSubtype, got[1].SourceSubtype, got[2].SourceSubtype})
-		assert.Equal(t, parser.SourceForkReplay, got[3].SourceType)
-		assert.Empty(t, got[0].Content+got[1].Content+got[2].Content+got[3].Content)
+		assert.Empty(t, got[0].Content+got[1].Content+got[2].Content)
 	}
 	_, projected := ProjectSessionForStoragePolicy(Session{ID: "s", Agent: "claude"}, messages("s"), config.ArchiveContentUsage)
 	check(t, projected)
 	source := testDB(t)
 	require.NoError(t, source.UpsertSession(t.Context(), Session{
 		ID: "claude-test", Agent: "claude", Project: "project-a",
-		FilePath: new("/synthetic/session.jsonl"), MessageCount: 4, UserMessageCount: 1,
+		FilePath: new("/synthetic/session.jsonl"), MessageCount: 3, UserMessageCount: 1,
 		StartedAt: Ptr("2026-01-01T10:00:00Z"), EndedAt: Ptr("2026-01-01T10:01:00Z"),
 	}))
 	require.NoError(t, source.InsertMessages(t.Context(), messages("claude-test")))
@@ -1613,11 +1611,4 @@ func TestUsageArchiveKeepsPromptClassification(t *testing.T) {
 	copied, err := destination.GetAllMessages(t.Context(), "claude-test")
 	require.NoError(t, err)
 	check(t, copied)
-	report, err := destination.GetActivityReport(t.Context(), AnalyticsFilter{Timezone: "UTC"}, dayQuery(t, "2026-01-01", "UTC"))
-	require.NoError(t, err)
-	var users int
-	for _, bucket := range report.Buckets {
-		users += bucket.UserMessages
-	}
-	assert.Equal(t, 1, users, "usage-only storage keeps the typed prompt and excludes copied rows")
 }

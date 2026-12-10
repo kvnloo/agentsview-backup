@@ -3422,16 +3422,6 @@ func sessionUsageBreakdownLabel(r usageScanRow) string {
 		NullInt64Pointer(r.messageOrdinal), r.usageSource)
 }
 
-// getSessionUsageLegacy is the wide-row test oracle. It starts from GetSession
-// (so metadata and session-level
-// token aggregates are reported even when there are no per-message
-// usage rows), then aggregates cost over the session's own usage
-// rows. Dedup is intra-session only; this reports the session's own
-// usage, which can diverge from the dashboard's cross-session
-// credited total for fork/subagent sessions. Returns (nil, nil) when
-// the session does not exist. BreakdownCount is always populated;
-// per-row Breakdown entries are built only when includeBreakdown is
-// true so callers that need just the totals avoid the row payload.
 // sessionForkReplayOrdinals lists a session's copied (fork_replay) message
 // ordinals.
 func (db *DB) sessionForkReplayOrdinals(
@@ -3455,6 +3445,29 @@ func (db *DB) sessionForkReplayOrdinals(
 	return out, rows.Err()
 }
 
+// sessionSnapshotSelection selects a session's surviving Claude snapshot rows
+// and the output tokens deducted for the dropped ones; see
+// SessionSnapshotSelection.
+func (db *DB) sessionSnapshotSelection(
+	ctx context.Context, sessionID string, rows []activity.UsageRow,
+) ([]bool, []int, int, error) {
+	replayOrdinals, err := db.sessionForkReplayOrdinals(ctx, sessionID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return SessionSnapshotSelection(ctx, rows, replayOrdinals)
+}
+
+// getSessionUsageLegacy is the wide-row test oracle. It starts from GetSession
+// (so metadata and session-level
+// token aggregates are reported even when there are no per-message
+// usage rows), then aggregates cost over the session's own usage
+// rows. Dedup is intra-session only; this reports the session's own
+// usage, which can diverge from the dashboard's cross-session
+// credited total for fork/subagent sessions. Returns (nil, nil) when
+// the session does not exist. BreakdownCount is always populated;
+// per-row Breakdown entries are built only when includeBreakdown is
+// true so callers that need just the totals avoid the row payload.
 func (db *DB) getSessionUsageLegacy(
 	ctx context.Context, sessionID string, includeBreakdown bool,
 ) (*SessionUsage, error) {
@@ -3537,22 +3550,10 @@ func (db *DB) getSessionUsageLegacy(
 			ClaudeRequestID:   r.claudeRequestID,
 		}
 	}
-	snapshotMask, _, snapshotWebSearchRequests, err := activity.ClaudeSnapshotSurvivorSelectionContext(ctx, snapshotRows)
+	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err :=
+		db.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
 	if err != nil {
 		return nil, err
-	}
-	deduplicatedOutputTokens := 0
-	replayOrdinals, err := db.sessionForkReplayOrdinals(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	copiedSnapshots := len(replayOrdinals) > 0
-	if copiedSnapshots {
-		deduplicatedOutputTokens, err = OwnSnapshotDedupOutput(
-			ctx, snapshotRows, replayOrdinals)
-		if err != nil {
-			return nil, err
-		}
 	}
 	seen := make(map[activity.UsageDedupToken]struct{})
 	for i, r := range usageRows {
@@ -3560,9 +3561,6 @@ func (db *DB) getSessionUsageLegacy(
 			return nil, err
 		}
 		if !snapshotMask[i] {
-			if !copiedSnapshots {
-				deduplicatedOutputTokens += snapshotRows[i].OutputTokens
-			}
 			continue
 		}
 		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {

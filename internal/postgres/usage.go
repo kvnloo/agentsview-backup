@@ -1439,29 +1439,14 @@ func (s *Store) GetSessionUsage(
 			ClaudeRequestID: r.claudeRequestID,
 		}
 	}
-	snapshotMask, _, snapshotWebSearchRequests, err := activity.ClaudeSnapshotSurvivorSelectionContext(ctx, snapshotRows)
+	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err :=
+		s.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
 	if err != nil {
 		return nil, err
-	}
-	deduplicatedOutputTokens := 0
-	replayOrdinals, err := s.sessionForkReplayOrdinals(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	copiedSnapshots := len(replayOrdinals) > 0
-	if copiedSnapshots {
-		deduplicatedOutputTokens, err = db.OwnSnapshotDedupOutput(
-			ctx, snapshotRows, replayOrdinals)
-		if err != nil {
-			return nil, err
-		}
 	}
 	seen := make(map[activity.UsageDedupToken]struct{})
 	for i, r := range usageRows {
 		if !snapshotMask[i] {
-			if !copiedSnapshots {
-				deduplicatedOutputTokens += snapshotRows[i].OutputTokens
-			}
 			continue
 		}
 		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {
@@ -1565,7 +1550,6 @@ func (s *Store) GetSessionUsage(
 	return out, nil
 }
 
-// querySessionUsageRows reads one session's usage rows in rollup order.
 // sessionForkReplayOrdinals lists a session's copied (fork_replay) message
 // ordinals.
 func (s *Store) sessionForkReplayOrdinals(
@@ -1589,6 +1573,20 @@ func (s *Store) sessionForkReplayOrdinals(
 	return out, rows.Err()
 }
 
+// sessionSnapshotSelection selects a session's surviving Claude snapshot rows
+// and the output tokens deducted for the dropped ones; see
+// db.SessionSnapshotSelection.
+func (s *Store) sessionSnapshotSelection(
+	ctx context.Context, sessionID string, rows []activity.UsageRow,
+) ([]bool, []int, int, error) {
+	replayOrdinals, err := s.sessionForkReplayOrdinals(ctx, sessionID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return db.SessionSnapshotSelection(ctx, rows, replayOrdinals)
+}
+
+// querySessionUsageRows reads one session's usage rows in rollup order.
 func (s *Store) querySessionUsageRows(
 	ctx context.Context, sessionID string,
 ) ([]pgUsageScanRow, error) {

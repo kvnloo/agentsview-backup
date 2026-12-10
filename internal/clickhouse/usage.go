@@ -3312,6 +3312,23 @@ func (s *Store) ownSnapshotDedupOutput(
 	return db.OwnSnapshotDedupOutput(ctx, usage, replay)
 }
 
+// sessionUsagePricingRows loads the pricing resolver and, when asked, the
+// breakdown rows for a session that may have usage rows. It returns nothing
+// for a session without them.
+func (s *Store) sessionUsagePricingRows(
+	ctx context.Context, sessionID string, mayHaveRows, includeBreakdown bool,
+) (*export.PricingResolver, []chSessionUsageRow, error) {
+	if !mayHaveRows {
+		return nil, nil, nil
+	}
+	rateResolver, err := s.loadPricingResolver(ctx)
+	if err != nil || !includeBreakdown {
+		return rateResolver, nil, err
+	}
+	breakdownRows, err := s.sessionUsageRows(ctx, sessionID)
+	return rateResolver, breakdownRows, err
+}
+
 func (s *Store) GetSessionUsage(
 	ctx context.Context, sessionID string, includeBreakdown bool,
 ) (*db.SessionUsage, error) {
@@ -3328,17 +3345,10 @@ func (s *Store) GetSessionUsage(
 	}
 	// Without usage rows there is nothing to price: the session's own
 	// token totals and plan usage are the whole response.
-	var rateResolver *export.PricingResolver
-	var breakdownRows []chSessionUsageRow
-	if mayHaveRows {
-		if rateResolver, err = s.loadPricingResolver(ctx); err != nil {
-			return nil, err
-		}
-		if includeBreakdown {
-			if breakdownRows, err = s.sessionUsageRows(ctx, sessionID); err != nil {
-				return nil, err
-			}
-		}
+	rateResolver, breakdownRows, err := s.sessionUsagePricingRows(
+		ctx, sessionID, mayHaveRows, includeBreakdown)
+	if err != nil {
+		return nil, err
 	}
 	// Without the breakdown, its length is counted from the aggregate rows,
 	// which read the same usage_localized rows.

@@ -1440,10 +1440,10 @@ func TestClaudeMarkedForkMetadataUsesOwnEntries(t *testing.T) {
 	located := func(line, cwd, branch string) string {
 		return strings.Replace(line, `"type":"user"`, fmt.Sprintf(`"type":"user","cwd":%q,"gitBranch":%q`, cwd, branch), 1)
 	}
-	prompt := located(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "orig-1111", "", "copied prompt"), "/work/parent", "parent-branch")
-	copied := strings.Replace(prompt, `"sessionId":"orig-1111"`, `"sessionId":"fork-2222","forkedFrom":{"sessionId":"orig-1111"}`, 1)
-	own := located(lineageUserLine("u2", "u1", "2026-01-01T11:00:00Z", "fork-2222", "", "own prompt"), "/work/fork", "fork-branch")
-	_, forkPath := writeLineageFixture(t, "orig-1111.jsonl", prompt+"\n", "fork-2222.jsonl", copied+"\n"+own+"\n")
+	prompt := located(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "00000000-0000-4000-8000-000000000001", "", "copied prompt"), "/work/parent", "parent-branch")
+	copied := strings.Replace(prompt, `"sessionId":"00000000-0000-4000-8000-000000000001"`, `"sessionId":"00000000-0000-4000-8000-000000000002","forkedFrom":{"sessionId":"00000000-0000-4000-8000-000000000001"}`, 1)
+	own := located(lineageUserLine("u2", "u1", "2026-01-01T11:00:00Z", "00000000-0000-4000-8000-000000000002", "", "own prompt"), "/work/fork", "fork-branch")
+	_, forkPath := writeLineageFixture(t, "00000000-0000-4000-8000-000000000001.jsonl", prompt+"\n", "00000000-0000-4000-8000-000000000002.jsonl", copied+"\n"+own+"\n")
 
 	results, _, err := claudeParseFile(t.Context(), forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true})
 	require.NoError(t, err)

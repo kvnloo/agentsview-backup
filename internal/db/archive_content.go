@@ -393,16 +393,9 @@ func usageOnlyMessages(messages []Message, keepBoundaries, keepCodexType bool) [
 	return stored
 }
 
-const (
-	usageReplyBoundarySource    = "usage_reply_boundary"
-	usageOnlyHumanPromptSubtype = "human_prompt"
-	usageOnlyReplaySourceType   = parser.SourceForkReplay
-)
+const usageReplyBoundarySource = "usage_reply_boundary"
 
-var usageOnlyRetainedSubtypes = [...]string{
-	usageOnlyHumanPromptSubtype,
-	parser.SourceForkReplay,
-}
+var usageOnlyRetainedSubtypes = [...]string{"human_prompt", parser.SourceForkReplay}
 
 // usageOnlyMessage retains only content-free reply boundaries and usage facts.
 func usageOnlyMessage(message Message, keepBoundaries, keepCodexType bool) (Message, bool) {
@@ -441,7 +434,7 @@ func usageOnlySubtype(subtype string) string {
 }
 
 func usageOnlySourceType(sourceType string) string {
-	if sourceType == usageOnlyReplaySourceType {
+	if sourceType == parser.SourceForkReplay {
 		return sourceType
 	}
 	return ""
@@ -920,7 +913,7 @@ func compactCopiedSessionsForUsageTx(
 			    content_length = 0, is_system = CASE WHEN session_id IN (` + codexSessions + `) THEN is_system ELSE 0 END,
 			    source_uuid = CASE WHEN role='user' THEN '' ELSE source_uuid END,
 			    source_type = CASE WHEN role='user' AND is_system=0 AND source_subtype!='tool_result' AND session_id IN (` + boundarySessions + `) THEN 'usage_reply_boundary'
-			        WHEN source_type='` + usageOnlyReplaySourceType + `' THEN source_type ELSE '' END,
+			        WHEN source_type='` + parser.SourceForkReplay + `' THEN source_type ELSE '' END,
 			    source_subtype = CASE WHEN source_subtype IN (` + usageOnlySubtypeSQL() + `) THEN source_subtype ELSE '' END, prompt_source = '',
 			    source_parent_uuid = '', is_sidechain = 0,
 			    is_compact_boundary = 0

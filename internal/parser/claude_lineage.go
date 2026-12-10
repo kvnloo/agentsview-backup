@@ -134,6 +134,11 @@ func (h *claudeHeadLineage) add(line []byte) {
 	}
 }
 
+func (h *claudeHeadLineage) copies(uuid string) bool {
+	_, copied := h.copiedPrefix[uuid]
+	return copied
+}
+
 type claudeSniffCacheEntry struct {
 	size    int64
 	mtimeNS int64
@@ -202,58 +207,37 @@ func (r *claudeTimeRange) add(timestamp time.Time) {
 	}
 }
 
-type claudeLineageTimes struct {
-	unkeyed claudeTimeRange
-	byUUID  map[string]claudeTimeRange
-}
-
-func (times *claudeLineageTimes) add(uuid string, timestamp time.Time) {
-	if uuid == "" {
-		times.unkeyed.add(timestamp)
-		return
+// copies reports whether a transcript entry uuid is in the plan's matched run.
+func (p *claudeLineagePlan) copies(uuid string) bool {
+	if p == nil {
+		return false
 	}
-	if times.byUUID == nil {
-		times.byUUID = make(map[string]claudeTimeRange)
-	}
-	byUUID := times.byUUID[uuid]
-	byUUID.add(timestamp)
-	times.byUUID[uuid] = byUUID
-}
-
-func (times *claudeLineageTimes) excluding(copied map[string]struct{}) claudeTimeRange {
-	bounds := times.unkeyed
-	for uuid, source := range times.byUUID {
-		if _, isCopied := copied[uuid]; isCopied {
-			continue
-		}
-		bounds.add(source.start)
-		bounds.add(source.end)
-	}
-	return bounds
+	_, copied := p.dropUUIDs[uuid]
+	return copied
 }
 
 // applyToResults links the fork and tags the copied run so Activity skips it.
 // Copied turns also leave the fork's preview and token totals.
-func (p *claudeLineagePlan) applyToResults(results []ParseResult, times claudeLineageTimes) {
+func (p *claudeLineagePlan) applyToResults(results []ParseResult, own claudeTimeRange) {
 	if p.retainReplay {
 		for i := range results {
 			p.tagCopied(results[i].Messages)
 			results[i].Session.LaunchedRuns = launchedRuns(results[i].Messages)
-			p.recountOwnFork(&results[i], i == 0, times)
+			p.recountOwnFork(&results[i], i == 0, own)
 		}
 	}
 	results[0].Session.RelationshipType = RelContinuation
 }
 
-// recountOwnFork takes the fork's totals and times from what it wrote itself.
-// A fork with nothing of its own yet gets no times, so Activity doesn't place
-// it on the day of the copied history.
-func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool, times claudeLineageTimes) {
+// recountOwnFork takes the fork's totals and times from what it wrote itself;
+// own holds the times of the transcript lines outside the copied run. A fork
+// with nothing of its own yet gets no times, so Activity doesn't place it on
+// the day of the copied history.
+func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool, own claudeTimeRange) {
 	recountOwnTurns(result)
-	var bounds claudeTimeRange
-	if main {
-		bounds = times.excluding(p.dropUUIDs)
-	} else {
+	bounds := own
+	if !main {
+		bounds = claudeTimeRange{}
 		for _, message := range result.Messages {
 			if message.SourceType != SourceForkReplay && message.SourceSubtype != SourceForkReplay {
 				bounds.add(message.Timestamp)
@@ -266,7 +250,7 @@ func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool, times
 func (p *claudeLineagePlan) tagCopied(messages []ParsedMessage) {
 	for j := range messages {
 		message := &messages[j]
-		if _, copied := p.dropUUIDs[claudeEntryUUID(message.SourceUUID)]; !copied {
+		if !p.copies(claudeEntryUUID(message.SourceUUID)) {
 			continue
 		}
 		if message.IsSystem {

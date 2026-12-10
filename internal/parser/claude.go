@@ -189,7 +189,7 @@ func claudeParseFile(
 		lastLineValid    bool
 		subagentMap      = map[string]string{}
 		globalTimes      claudeTimeRange
-		lineageTimes     claudeLineageTimes
+		ownTimes         claudeTimeRange
 	)
 	allHaveUUID = true
 	if !opts.uploadIdentity {
@@ -280,8 +280,8 @@ func claudeParseFile(
 		// bounds, including non-message events.
 		if ts := extractTimestampBytes(lineBytes); !ts.IsZero() {
 			globalTimes.add(ts)
-			if uuid := gjson.GetBytes(lineBytes, "uuid").Str; uuid == "" || lineage != nil || head.recorded || head.markerSeen {
-				lineageTimes.add(uuid, ts)
+			if uuid := gjson.GetBytes(lineBytes, "uuid").Str; !head.copies(uuid) && !lineage.copies(uuid) {
+				ownTimes.add(ts)
 			}
 		}
 
@@ -627,7 +627,7 @@ func claudeParseFile(
 	// parent transcript. In-file DAG forks (results[1:]) keep their
 	// fork relationship to the main branch.
 	if lineage != nil && len(results) > 0 {
-		lineage.applyToResults(results, lineageTimes)
+		lineage.applyToResults(results, ownTimes)
 	}
 
 	// Classify termination status for each result. All forks

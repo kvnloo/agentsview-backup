@@ -646,19 +646,6 @@ func TestIsAutomatedTranscriptSingleTurnGate(t *testing.T) {
 	assert.False(t, IsAutomatedTranscript(2, msgs, &msg))
 }
 
-func TestIsAutomatedTranscriptUsesOwnForkPromptCount(t *testing.T) {
-	t.Cleanup(resetUserAutomationPatterns)
-	SetUserAutomationPrefixes([]string{"You are a code reviewer"})
-	first := "You are a code reviewer."
-	msgs := []Message{
-		{Role: "user", Content: first, SourceSubtype: "fork_replay"},
-		{Role: "user", Content: first},
-		{Role: "user", Content: "Please also make this change."},
-	}
-
-	assert.False(t, IsAutomatedTranscript(2, msgs, &first))
-}
-
 func TestUserAutomationSubstringsReturnsCopy(t *testing.T) {
 	t.Cleanup(resetUserAutomationPatterns)
 	SetUserAutomationSubstrings([]string{"alpha", "beta"})

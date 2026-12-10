@@ -145,6 +145,8 @@ func ProjectSessionForStoragePolicy(
 		return sessionForStoragePolicy(session, policy), usageOnlyMessages(messages, usageBoundaryAgent(session.Agent), codexUsageAgent(session.Agent))
 	case config.ArchiveContentTranscripts:
 		return session, transcriptMessages(messages)
+	case config.ArchiveContentFull:
+		return session, messages
 	}
 	return session, messages
 }

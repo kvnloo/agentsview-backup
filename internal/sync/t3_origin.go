@@ -390,7 +390,6 @@ func classifyT3Deliveries(agent parser.AgentType, origins map[t3OriginKey]t3Orig
 			continue
 		}
 		body, wrapped := parser.HarnessSenderBody(m.Content)
-		wrapped = wrapped && !t3Command(body)
 		direct := t3OriginKey{text: m.Content}
 		wrap := t3OriginKey{text: body, wrapped: true}
 		perTurn := agent == parser.AgentCodex && m.CodexOrigin.TurnID != "" &&

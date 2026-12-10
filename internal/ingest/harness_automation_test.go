@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,4 +20,16 @@ func TestDeliveredReviewerPromptCountsTypedPromptsOnly(t *testing.T) {
 	session := db.Session{ID: "s", Project: "proj", Machine: "m", Agent: "claude", FirstMessage: &prompt}
 	require.NoError(t, ingest.ApplySessionMessageDerivedFieldsContext(t.Context(), &session, msgs, false))
 	assert.Equal(t, 1, session.UserMessageCount)
+	assert.False(t, session.IsAutomated, "a delivery keeps the reviewer-prompt session interactive")
+
+	// The stored verdict is recomputed at upsert from the delivery
+	// RecordHarnessDelivery noted on the session.
+	archive, err := db.OpenIsolated(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, archive.Close()) })
+	require.NoError(t, archive.UpsertSession(t.Context(), session))
+	stored, err := archive.GetSession(t.Context(), "s")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.False(t, stored.IsAutomated, "the stored session stays interactive")
 }

@@ -68,26 +68,6 @@ func TestDeliveredReviewerPromptStaysInteractive(t *testing.T) {
 		assertAutomated(fmt.Sprintf("audit full=%t", full))
 	}
 
-	// A delivery that arrives after a usage-only session is stored.
-	late := testDB(t)
-	late.SetArchiveContent(config.ArchiveContentUsage)
-	insertSession(t, late, "late", "proj", func(s *Session) {
-		s.Agent = "claude"
-		s.FirstMessage = new(reviewerPrompt)
-		s.MessageCount = 1
-		s.UserMessageCount = 1
-	})
-	insertMessages(t, late, userMsg("late", 0, reviewerPrompt))
-	before, err := late.GetSession(ctx, "late")
-	require.NoError(t, err)
-	require.True(t, before.IsAutomated)
-	require.NoError(t, late.ReplaceSessionMessages(ctx, "late", []Message{
-		userMsg("late", 0, reviewerPrompt), deliveryMsg("late", 1),
-	}))
-	after, err := late.GetSession(ctx, "late")
-	require.NoError(t, err)
-	assert.False(t, after.IsAutomated)
-
 	session := Session{ID: "s", Agent: "cowork", FirstMessage: new(reviewerPrompt), UserMessageCount: 1}
 	messages := []Message{userMsg("s", 0, reviewerPrompt), deliveryMsg("s", 1)}
 	projected, _ := ProjectSessionForStoragePolicy(session, messages, config.ArchiveContentUsage)

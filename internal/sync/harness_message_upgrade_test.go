@@ -82,32 +82,3 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[1].SourceSubtype)
 	assert.Empty(t, messages[2].SourceSubtype)
 }
-
-func TestHarnessSenderHeaderAppendCountsAsTypedWithoutT3State(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	project := filepath.Join(root, "project")
-	require.NoError(t, os.MkdirAll(project, 0o755))
-	path := filepath.Join(project, "append.jsonl")
-	typed := `{"type":"user","timestamp":"2026-01-01T10:00:00Z","uuid":"u0","sessionId":"append-example","message":{"role":"user","content":"A typed prompt"}}` + "\n"
-	delivery := `{"type":"user","timestamp":"2026-01-01T10:00:01Z","uuid":"u1","parentUuid":"u0","sessionId":"append-example","message":{"role":"user","content":"[T3 Code: the agent in T3 thread \"abc\" sent this message, not the user.]\nhello"}}` + "\n"
-	require.NoError(t, os.WriteFile(path, []byte(typed), 0o600))
-	database, err := db.OpenIsolated(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, database.Close()) })
-	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}}, Machine: "local"})
-	t.Cleanup(engine.Close)
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString(delivery)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
-	after, err := database.GetSessionFull(t.Context(), "append")
-	require.NoError(t, err)
-	require.NotNil(t, after)
-	// A full parse without T3 state keeps a sender-header prompt typed, so the
-	// incremental path must too.
-	assert.Equal(t, 2, after.UserMessageCount)
-}

@@ -3714,13 +3714,24 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 		s.StartedAt = new("2024-06-15T10:00:00Z")
 	})
 
+	insertSession(t, d, "usage-one-typed-no-delivery", "proj", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount = 2
+		s.UserMessageCount = 1
+		s.StartedAt = new("2024-06-15T10:00:00Z")
+	})
+
 	for _, sid := range []string{
 		"usage-one-user-message",
 		"usage-two-user-messages",
+		"usage-one-typed-no-delivery",
 	} {
 		ordinal := 0
-		if sid == "usage-one-user-message" {
+		switch sid {
+		case "usage-one-user-message":
 			ordinal = 2
+		case "usage-one-typed-no-delivery":
+			ordinal = 1
 		}
 		insertMessages(t, d, Message{
 			SessionID:  sid,
@@ -3734,6 +3745,7 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 	insertMessages(t, d,
 		Message{SessionID: "usage-one-user-message", Ordinal: 0, Role: "user", Timestamp: "2024-06-15T10:00:00Z", Content: "typed prompt"},
 		Message{SessionID: "usage-one-user-message", Ordinal: 1, Role: "user", Timestamp: "2024-06-15T10:01:00Z", SourceSubtype: "harness_message", Content: "delivered prompt"},
+		Message{SessionID: "usage-one-typed-no-delivery", Ordinal: 0, Role: "user", Timestamp: "2024-06-15T10:00:00Z", Content: "only prompt"},
 	)
 
 	filter := UsageFilter{
@@ -3744,7 +3756,7 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 
 	daily, err := d.GetDailyUsage(ctx, filter)
 	requireNoError(t, err, "GetDailyUsage exclude one-shot")
-	assert.Equal(t, 2000, daily.Totals.InputTokens, "typed prompt plus delivery remains interactive")
+	assert.Equal(t, 2000, daily.Totals.InputTokens, "typed prompt plus delivery remains interactive; the lone typed prompt is excluded")
 	direct, err := d.getDailyUsageLegacy(ctx, filter)
 	requireNoError(t, err, "getDailyUsageLegacy exclude one-shot")
 	rollup := getDailyUsageRollupForTest(t, d, filter)

@@ -222,7 +222,7 @@ func (p *claudeLineagePlan) applyToResults(results []ParseResult, own claudeTime
 			results[i].Session.LaunchedRuns = launchedRuns(results[i].Messages)
 			recountOwnTurns(&results[i])
 		}
-		results[0].Session.StartedAt, results[0].Session.EndedAt = own.start, own.end
+		results[0].Session.StartedAt, results[0].Session.EndedAt, results[0].Session.StartCwd = own.start, own.end, results[0].Session.Cwd
 	}
 	results[0].Session.RelationshipType = RelContinuation
 }

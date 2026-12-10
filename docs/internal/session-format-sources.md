@@ -711,8 +711,9 @@ fixtures retain this field; missing identities remain source-local.
   needs none of that: the leading run of marked entries, up to the first
   unmarked user entry, is copied history, and the last marker in it names the
   parent when no record does. Copied rows stay readable and searchable, are
-  tagged `fork_replay`, and do not count toward Activity or launch detection;
-  Claude Code 2.1.337 keeps inherited markers when copying a branch (checked
+  tagged `fork_replay`, and do not count toward Activity or launch detection.
+  Copied rows also don't supply a fork's starting folder or git branch. Claude
+  Code 2.1.337 keeps inherited markers when copying a branch (checked
   2026-12-08). A version 1 `subprocess` entry whose `started` field names the
   current session identifies its launcher; entries inherited from an earlier
   session do not. Reverified 2026-08-09 by fork-resuming a transcript

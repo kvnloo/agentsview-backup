@@ -423,11 +423,13 @@ func claudeParseFile(
 		// Collect subagent links and cwd/gitBranch from user entries.
 		if entryType == "user" {
 			collectToolResultAgentID(line, savedOutputs, subagentMap)
-			if cwd == "" {
-				cwd = strings.Clone(gjson.GetBytes(lineBytes, "cwd").Str)
-			}
-			if gitBranch == "" {
-				gitBranch = strings.Clone(gjson.GetBytes(lineBytes, "gitBranch").Str)
+			if uuid := gjson.GetBytes(lineBytes, "uuid").Str; !head.copies(uuid) && !lineage.copies(uuid) {
+				if cwd == "" {
+					cwd = strings.Clone(gjson.GetBytes(lineBytes, "cwd").Str)
+				}
+				if gitBranch == "" {
+					gitBranch = strings.Clone(gjson.GetBytes(lineBytes, "gitBranch").Str)
+				}
 			}
 		}
 

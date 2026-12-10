@@ -135,18 +135,18 @@ func ProjectSessionForStoragePolicy(
 ) (Session, []Message) {
 	switch policy {
 	case config.ArchiveContentUsage:
-		// Some importers do not precompute IsAutomated. Classify from the raw
-		// messages before the storage projection drops user text.
+		// Classify from raw messages; an own prompt overrides the stored verdict.
 		session.IsAutomated = sessionIsAutomated(session) ||
 			IsAutomatedTranscript(
 				session.UserMessageCount, messages, session.FirstMessage,
 			)
+		_, ownPrompt := FirstUserMessageContent(messages)
+		session.UsageAutomationProjected = session.UsageAutomationProjected || ownPrompt
 		return sessionForStoragePolicy(session, policy), usageOnlyMessages(messages, usageBoundaryAgent(session.Agent), codexUsageAgent(session.Agent))
 	case config.ArchiveContentTranscripts:
 		return session, transcriptMessages(messages)
-	default:
-		return session, messages
 	}
+	return session, messages
 }
 
 func sessionForStoragePolicy(

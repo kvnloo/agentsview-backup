@@ -122,6 +122,31 @@ func TestUsageOnlyUpsertsPreserveAutomationWithoutPreview(t *testing.T) {
 	}
 }
 
+func TestUsageOnlyReparseDropsAutomationWhenForkHasOwnPrompt(t *testing.T) {
+	database := testDB(t)
+	database.SetArchiveContent(config.ArchiveContentUsage)
+	prompt := "You are a code reviewer. Review the code changes shown below."
+	session := Session{
+		ID: "fork", Project: "project", Agent: "claude", Machine: "local",
+		FirstMessage: &prompt, UserMessageCount: 1,
+	}
+	require.NoError(t, database.UpsertSession(t.Context(), session))
+	session.FirstMessage = nil
+	_, err := database.WriteSessionBatch([]SessionBatchWrite{{
+		Session: session,
+		Messages: []Message{
+			{SessionID: session.ID, Ordinal: 0, Role: "user", Content: prompt, SourceSubtype: "fork_replay"},
+			{SessionID: session.ID, Ordinal: 1, Role: "user", Content: "/clear"},
+		},
+		ReplaceMessages: true,
+	}})
+	require.NoError(t, err)
+	stored, err := database.GetSessionFull(t.Context(), session.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.False(t, stored.IsAutomated)
+}
+
 func TestUsageOnlyStoragePolicyOwnsDirectAndBatchWrites(t *testing.T) {
 	database := testDB(t)
 	database.SetArchiveContent(config.ArchiveContentUsage)

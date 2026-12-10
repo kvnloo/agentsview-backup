@@ -1434,3 +1434,24 @@ func TestClaudeRecordedForkWithBranchesTagsCopiedPrefixWhenTrimFailsOpen(t *test
 	assert.Equal(t, "fork_replay", got["first answer"])
 	assert.Empty(t, got["branch two"])
 }
+
+func TestClaudeMarkedForkMetadataUsesOwnEntries(t *testing.T) {
+	t.Parallel()
+	located := func(line, cwd, branch string) string {
+		return strings.Replace(line, `"type":"user"`, fmt.Sprintf(`"type":"user","cwd":%q,"gitBranch":%q`, cwd, branch), 1)
+	}
+	prompt := located(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "orig-1111", "", "copied prompt"), "/work/parent", "parent-branch")
+	copied := strings.Replace(prompt, `"sessionId":"orig-1111"`, `"sessionId":"fork-2222","forkedFrom":{"sessionId":"orig-1111"}`, 1)
+	own := located(lineageUserLine("u2", "u1", "2026-01-01T11:00:00Z", "fork-2222", "", "own prompt"), "/work/fork", "fork-branch")
+	_, forkPath := writeLineageFixture(t, "orig-1111.jsonl", prompt+"\n", "fork-2222.jsonl", copied+"\n"+own+"\n")
+
+	results, _, err := claudeParseFile(t.Context(), forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Messages, 2)
+	assert.Equal(t, "copied prompt", results[0].Messages[0].Content)
+	assert.Equal(t, SourceForkReplay, results[0].Messages[0].SourceSubtype)
+	assert.Equal(t, "/work/fork", results[0].Session.Cwd)
+	assert.Equal(t, "fork-branch", results[0].Session.GitBranch)
+	assert.Equal(t, "/work/fork", results[0].Session.StartCwd)
+}

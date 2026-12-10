@@ -297,7 +297,7 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 			origin = origins[key]
 			unique = turnCounts[key] == 1
 		}
-		if unique && origin == t3OriginAgent {
+		if unique && origin&^t3OriginHasTurn == t3OriginAgent {
 			m.SourceSubtype = parser.SourceSubtypeHarnessMessage
 		}
 	}

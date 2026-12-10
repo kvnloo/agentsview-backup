@@ -120,9 +120,9 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	var err error
 	for _, q := range []string{
 		`INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, driver, provider_instance_id, payload_json) VALUES ('p', 'codex', 'custom-codex', '{"nativeThreadRef":{"nativeId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"}}')`,
-		`INSERT INTO orchestration_v2_projection_messages (message_id, role, payload_json) VALUES ('agent', 'user', '{"text":"/same", "createdBy":"agent"}'), ('human', 'user', '{"text":"/same", "createdBy":"user"}'), ('duplicate', 'user', '{"text":"/duplicate", "createdBy":"agent"}')`,
-		`INSERT INTO orchestration_v2_projection_runs (provider_thread_id, payload_json) VALUES ('p', '{"userMessageId":"agent", "rootNodeId":"node-agent"}'), ('p', '{"userMessageId":"human", "rootNodeId":"node-human"}'), ('p', '{"userMessageId":"duplicate", "rootNodeId":"node-duplicate"}')`,
-		`INSERT INTO orchestration_v2_projection_provider_turns (provider_thread_id, node_id, payload_json) VALUES ('p', 'node-agent', '{"nativeTurnRef":{"nativeId":"turn-agent"}}'), ('p', 'node-human', '{"nativeTurnRef":{"nativeId":"turn-human"}}'), ('p', 'node-duplicate', '{"nativeTurnRef":{"nativeId":"turn-duplicate"}}')`,
+		`INSERT INTO orchestration_v2_projection_messages (message_id, role, payload_json) VALUES ('agent', 'user', '{"text":"/same", "createdBy":"agent"}'), ('human', 'user', '{"text":"/same", "createdBy":"user"}'), ('duplicate', 'user', '{"text":"/duplicate", "createdBy":"agent"}'), ('no-turn', 'user', '{"text":"/no-turn", "createdBy":"agent"}')`,
+		`INSERT INTO orchestration_v2_projection_runs (provider_thread_id, payload_json) VALUES ('p', '{"userMessageId":"agent", "rootNodeId":"node-agent"}'), ('p', '{"userMessageId":"human", "rootNodeId":"node-human"}'), ('p', '{"userMessageId":"duplicate", "rootNodeId":"node-duplicate"}'), ('p', '{"userMessageId":"no-turn", "rootNodeId":"node-no-turn"}')`,
+		`INSERT INTO orchestration_v2_projection_provider_turns (provider_thread_id, node_id, payload_json) VALUES ('p', 'node-agent', '{"nativeTurnRef":{"nativeId":"turn-agent"}}'), ('p', 'node-human', '{"nativeTurnRef":{"nativeId":"turn-human"}}'), ('p', 'node-duplicate', '{"nativeTurnRef":{"nativeId":"turn-duplicate"}}'), ('p', 'node-no-turn', '{"nativeTurnRef":{"nativeId":"turn-no-turn"}}')`,
 	} {
 		_, err := state.ExecContext(t.Context(), q)
 		require.NoError(t, err)
@@ -131,6 +131,7 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	sourceDir := filepath.Join(root, "source", "2026", "01", "01")
 	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
 	lines := `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
+		`{"timestamp":"2026-01-01T10:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/no-turn"}]}}` + "\n" +
 		`{"timestamp":"2026-01-01T10:00:01Z","type":"turn_context","payload":{"turn_id":"turn-agent"}}` + "\n" +
 		`{"timestamp":"2026-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/same"}]}}` + "\n" +
 		`{"timestamp":"2026-01-01T10:00:03Z","type":"turn_context","payload":{"turn_id":"turn-human"}}` + "\n" +
@@ -149,9 +150,10 @@ func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 	messages, err := archive.GetAllMessages(t.Context(), "codex:aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa_bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb")
 	require.NoError(t, err)
-	require.Len(t, messages, 5)
-	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[0].SourceSubtype)
-	for _, message := range messages[1:] {
+	require.Len(t, messages, 6)
+	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[0].SourceSubtype, "no turn ID in transcript")
+	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[1].SourceSubtype, "matching turn ID")
+	for _, message := range messages[2:] {
 		assert.Empty(t, message.SourceSubtype)
 	}
 }

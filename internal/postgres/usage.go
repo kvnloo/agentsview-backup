@@ -1444,10 +1444,24 @@ func (s *Store) GetSessionUsage(
 		return nil, err
 	}
 	deduplicatedOutputTokens := 0
+	replayOrdinals, err := s.sessionForkReplayOrdinals(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	copiedSnapshots := len(replayOrdinals) > 0
+	if copiedSnapshots {
+		deduplicatedOutputTokens, err = db.OwnSnapshotDedupOutput(
+			ctx, snapshotRows, replayOrdinals)
+		if err != nil {
+			return nil, err
+		}
+	}
 	seen := make(map[activity.UsageDedupToken]struct{})
 	for i, r := range usageRows {
 		if !snapshotMask[i] {
-			deduplicatedOutputTokens += snapshotRows[i].OutputTokens
+			if !copiedSnapshots {
+				deduplicatedOutputTokens += snapshotRows[i].OutputTokens
+			}
 			continue
 		}
 		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {
@@ -1552,6 +1566,29 @@ func (s *Store) GetSessionUsage(
 }
 
 // querySessionUsageRows reads one session's usage rows in rollup order.
+// sessionForkReplayOrdinals lists a session's copied (fork_replay) message
+// ordinals.
+func (s *Store) sessionForkReplayOrdinals(
+	ctx context.Context, sessionID string,
+) (map[int64]struct{}, error) {
+	rows, err := s.pg.QueryContext(ctx,
+		`SELECT ordinal FROM messages WHERE session_id = $1
+		AND 'fork_replay' IN (source_type, source_subtype)`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("querying pg fork replay ordinals: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]struct{}{}
+	for rows.Next() {
+		var o int64
+		if err := rows.Scan(&o); err != nil {
+			return nil, fmt.Errorf("scanning pg fork replay ordinal: %w", err)
+		}
+		out[o] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) querySessionUsageRows(
 	ctx context.Context, sessionID string,
 ) ([]pgUsageScanRow, error) {

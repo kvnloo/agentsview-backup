@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
@@ -3250,6 +3251,67 @@ func (s *Store) sessionMayHaveUsageRows(ctx context.Context, sess *db.Session) (
 	return found > 0, nil
 }
 
+// ownSnapshotDedupOutput replaces the SQL snapshot deduction with one over the
+// session's own rows when the session holds copied (fork_replay) rows, which
+// its stored total leaves out. Otherwise it returns deduced unchanged.
+func (s *Store) ownSnapshotDedupOutput(
+	ctx context.Context, sessionID string, deduced int,
+) (int, error) {
+	replay := map[int64]struct{}{}
+	rows, err := s.queryContext(ctx, `SELECT ordinal FROM messages
+		WHERE session_id = ? AND 'fork_replay' IN (source_type, source_subtype)`,
+		sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("querying clickhouse fork replay ordinals: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o int64
+		if err := rows.Scan(&o); err != nil {
+			return 0, fmt.Errorf("scanning clickhouse fork replay ordinal: %w", err)
+		}
+		replay[o] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(replay) == 0 {
+		return deduced, nil
+	}
+	snaps, err := s.queryContext(ctx, `SELECT m.ordinal, m.timestamp,
+			m.claude_message_id, m.claude_request_id, m.usage_output
+		FROM usage_messages m JOIN sessions s ON s.id = m.session_id
+		WHERE m.session_id = ? AND m.claude_message_id != '' AND `+
+		chUsageStoredMessageEligibility, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("querying clickhouse claude snapshots: %w", err)
+	}
+	defer snaps.Close()
+	var usage []activity.UsageRow
+	for snaps.Next() {
+		var ordinal int64
+		var ts sql.NullTime
+		var msgID, reqID string
+		var output int64
+		if err := snaps.Scan(&ordinal, &ts, &msgID, &reqID, &output); err != nil {
+			return 0, fmt.Errorf("scanning clickhouse claude snapshot: %w", err)
+		}
+		row := activity.UsageRow{
+			SessionID: sessionID, MessageOrdinal: ordinal,
+			OutputTokens:    int(max(output, 0)),
+			ClaudeMessageID: msgID, ClaudeRequestID: reqID,
+		}
+		if ts.Valid {
+			row.Timestamp = ts.Time.UTC().Format(time.RFC3339Nano)
+		}
+		usage = append(usage, row)
+	}
+	if err := snaps.Err(); err != nil {
+		return 0, err
+	}
+	return db.OwnSnapshotDedupOutput(ctx, usage, replay)
+}
+
 func (s *Store) GetSessionUsage(
 	ctx context.Context, sessionID string, includeBreakdown bool,
 ) (*db.SessionUsage, error) {
@@ -3341,6 +3403,12 @@ func (s *Store) GetSessionUsage(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if mayHaveRows {
+		if deduplicatedOutputTokens, err = s.ownSnapshotDedupOutput(
+			ctx, sessionID, deduplicatedOutputTokens); err != nil {
+			return nil, err
+		}
 	}
 	breakdown := make([]db.SessionUsageBreakdownEntry, 0, len(breakdownRows))
 	for _, r := range breakdownRows {

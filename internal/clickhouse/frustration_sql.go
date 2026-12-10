@@ -1,9 +1,6 @@
 package clickhouse
 
-import (
-	"go.kenn.io/agentsview/internal/db"
-	"go.kenn.io/agentsview/internal/signals"
-)
+import "go.kenn.io/agentsview/internal/signals"
 
 // chFrustrationPromptsSQL reads the prompts of the sessions in the set its
 // %s names. A plain prompt, valid UTF-8 made of ASCII and
@@ -30,7 +27,7 @@ import (
 // It runs last, over the few rows left, because it joins the parallel
 // streams into one. The explicit PREWHERE keeps ClickHouse from evaluating
 // the marker expression ahead of it over every message.
-var chFrustrationPromptsSQL = `
+const chFrustrationPromptsSQL = `
 	WITH
 		if(position(content, '` + "```" + `') > 0, replaceRegexpAll(content, ?, ' '), content) AS stripped,
 		replaceRegexpAll(replaceRegexpAll(lower(stripped), ?, ' '), '^ | $', '') AS normalized,
@@ -45,7 +42,7 @@ var chFrustrationPromptsSQL = `
 		PREWHERE (session_id, ordinal, push_version) IN (
 			SELECT session_id, ordinal, push_version
 			FROM messages
-			WHERE role = 'user' AND ` + db.CountsAsPromptSQL("COALESCE(source_subtype, '')") + `
+			WHERE role = 'user' AND COALESCE(source_subtype, '') <> 'tool_result'
 				AND NOT is_system AND session_id IN %[1]s
 			SETTINGS final = 1)
 		WHERE session_id IN %[1]s

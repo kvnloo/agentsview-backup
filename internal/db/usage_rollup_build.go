@@ -742,7 +742,7 @@ func buildUsageRollupSessions(
 		builds = append(builds, usageRollupBuild{
 			SessionID: id, Agent: sessions[id].Agent, StartedAt: sessions[id].StartedAt,
 			Project: sessions[id].Project, Machine: sessions[id].Machine, GitBranch: sessions[id].GitBranch, GroupKey: sessions[id].GroupKey, GroupLabel: bakedUsageSession(sessions[id]).GroupLabel,
-			IsAutomated: sessions[id].IsAutomated, UserMessageCount: bakedUserMessageCount(sessions[id]),
+			IsAutomated: sessions[id].IsAutomated, UserMessageCount: sessions[id].UserMessageCount,
 			HasAuthoritative: hasAuthoritative,
 			PricingInputs:    pricingInputs, PricingHash: pricingHash,
 			Source: versions[id], FactRevision: fills[id].InstallRevision,

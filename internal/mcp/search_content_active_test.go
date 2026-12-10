@@ -214,11 +214,6 @@ func TestSearchContent_HintsApplyLegacyActivityFilter(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/v1/sessions" {
-					if r.URL.Query().Get("include_one_shot") == "false" {
-						// Neither one-prompt session passes the one-shot gate.
-						_, _ = w.Write([]byte(`{"sessions":[]}`))
-						return
-					}
 					_, _ = w.Write([]byte(`{"sessions":[{"id":"active","user_message_count":1},{"id":"idle","user_message_count":1}]}`))
 					return
 				}

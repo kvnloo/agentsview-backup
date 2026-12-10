@@ -59,7 +59,6 @@ type usageQuerySession struct {
 	StartedAtMillis   *int64
 	StartedAtNanos    *int64
 	UserMessageCount  int
-	HarnessDelivered  bool // a harness delivery; a turn for the one-shot filter only
 	TotalOutputTokens int
 	PeakContextTokens int
 	HasTotalOutput    bool
@@ -417,7 +416,7 @@ func loadUsageQuerySessionRecords(
 	records := make([]usageQuerySessionRecord, 0, len(candidateIDs))
 	filterWhere, filterArgs := filter.appendUsageSessionFilterClauses("1=1", nil)
 	var record usageQuerySessionRecord
-	var passes, automated, hasTotalOutput, hasPeakContext, delivered int
+	var passes, automated, hasTotalOutput, hasPeakContext int
 	// Keep each expression beside its scan target. Window reads select only
 	// the shared metadata needed for attribution and archive-side filters.
 	columns := []struct {
@@ -437,7 +436,6 @@ func loadUsageQuerySessionRecords(
 		{"COALESCE(s.ended_at, '')", &record.session.EndedAt, false},
 		{"COALESCE(NULLIF(COALESCE(s.display_name, s.session_name), ''), NULLIF(s.first_message, ''), NULLIF(s.project, ''), s.id)", &record.session.DisplayName, true},
 		{"s.user_message_count", &record.session.UserMessageCount, false},
-		{"CASE WHEN s.user_message_count <= 1 AND " + MultiTurnSQL(SQLiteQueryDialect(), "s.") + " THEN 1 ELSE 0 END", &delivered, false},
 		{"s.total_output_tokens", &record.session.TotalOutputTokens, false},
 		{"s.peak_context_tokens", &record.session.PeakContextTokens, false},
 		{"s.has_total_output_tokens", &hasTotalOutput, false},
@@ -484,7 +482,6 @@ func loadUsageQuerySessionRecords(
 				record.session.IsAutomated = automated != 0
 				record.session.HasTotalOutput = hasTotalOutput != 0
 				record.session.HasPeakContext = hasPeakContext != 0
-				record.session.HarnessDelivered = delivered != 0
 				record.session.PassesFilter = passes != 0
 				if millis, _, _ := usagefacts.ParseTimestamp(record.session.StartedAt); millis != nil {
 					record.session.StartedAtMillis = millis

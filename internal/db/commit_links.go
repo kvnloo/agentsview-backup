@@ -663,7 +663,7 @@ func markCommitLinksBackfilled(ctx context.Context, tx *sql.Tx) error {
 
 // The time fallback adapts Pando's turnThatWrote; see
 // docs/internal/pando-adaptation.md for attribution and changes.
-var commitUserPrompt = `m.role='user' AND m.is_system=0 AND ` + CountsAsPromptSQL("m.source_subtype") + ` AND TRIM(m.content)<>''`
+const commitUserPrompt = `m.role='user' AND m.is_system=0 AND m.source_subtype<>'tool_result' AND TRIM(m.content)<>''`
 
 var commitLinkSelect = `WITH trailer_owners AS (SELECT key AS trailer_id,value AS session_id FROM json_each(?)),
  resolved_trailers AS (

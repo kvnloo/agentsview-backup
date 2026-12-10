@@ -28,7 +28,6 @@ func TestPromptPRLinksStoredMessages(t *testing.T) {
 		{SessionID: s.ID, Ordinal: 5, Role: "user", Content: "<bash-stdout>https://github.com/o/r/pull/7</bash-stdout>"},
 		{SessionID: s.ID, Ordinal: 6, Role: "user", Content: "review https://github.com/o/r/pull/8"},
 		{SessionID: s.ID, Ordinal: 7, Role: "user", Content: "https://github.com/o/r/pull/11 <system-reminder>https://github.com/o/r/pull/10</system-reminder> <system-reminder source=\"workbuddy\">https://github.com/o/r/pull/12</system-reminder> https://github.com/o/r/pull/13"},
-		{SessionID: s.ID, Ordinal: 8, Role: "user", SourceSubtype: parser.SourceSubtypeHarnessMessage, Content: "Delegated task: https://github.com/o/r/pull/14"},
 	}
 	require.NoError(t, d.ReplaceSessionMessages(t.Context(), s.ID, msgs))
 	got, err := d.GetSession(t.Context(), s.ID)

@@ -540,7 +540,7 @@ func (e *Engine) reconcileCodexFork(ctx context.Context, c ingest.Candidate, sta
 	retainCodexForkContexts(state)
 	c.Session.FirstMessage = nil
 	for i, m := range c.Messages {
-		if m.Role == "user" && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) {
+		if m.Role == "user" && !m.IsSystem && m.SourceSubtype != parser.SourceSubtypeToolResult {
 			preview := parser.CodexPreviewText(m.Content, state.Messages[i].Imported)
 			if preview == "" {
 				continue

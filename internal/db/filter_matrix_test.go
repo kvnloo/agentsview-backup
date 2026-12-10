@@ -131,13 +131,12 @@ func TestFilterMatrixUsage(t *testing.T) {
 			assert.Empty(t, b.Args())
 			b = NewQueryBuilder(d.dialect, 0)
 			preds := BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "human"}, b, "")
-			multiTurn := MultiTurnSQL(d.dialect, "s.")
 			automated := "COALESCE(s.is_automated, " + d.falseSQL + ")"
-			assert.Equal(t, multiTurn+" AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, "s.user_message_count > 1 AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
 			assert.Empty(t, b.Args())
 			b = NewQueryBuilder(d.dialect, 0)
 			preds = BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "automated"}, b, "")
-			assert.Equal(t, "("+multiTurn+" OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, "(s.user_message_count > 1 OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
 		})
 	}
 }

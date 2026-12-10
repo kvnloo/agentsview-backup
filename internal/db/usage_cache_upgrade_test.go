@@ -19,97 +19,55 @@ import (
 )
 
 func TestUsageCacheUpgradePreservesWarmFacts(t *testing.T) {
-	for _, sourceFormat := range []int{23, 24} {
-		t.Run(fmt.Sprintf("from_format_%d", sourceFormat), func(t *testing.T) {
-			var path, old, id string
-			if sourceFormat == 23 {
-				path, old, id = copyUsageFixture(t, sourceFormat)
-			} else {
-				path, old, id = usageCacheFormat24Fixture(t)
-			}
-			oldDB := openRawUsageCacheTestDB(t, old)
-			factsQuery := `SELECT 0, cached_session_id, fact_index, input_tokens, output_tokens FROM usage_facts ORDER BY cached_session_id, fact_index`
-			revisionsQuery := `SELECT 0, session_id, install_revision FROM usage_cached_sessions ORDER BY session_id`
-			facts := usageSpoolFactValues(t, oldDB, factsQuery)
-			revisions := usageSpoolFactValues(t, oldDB, revisionsQuery)
-			require.NotEmpty(t, facts)
-			require.NoError(t, oldDB.Close())
-			database, err := Open(t.Context(), path)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, database.Close()) })
-			cache, err := database.usageCache.Generation(t.Context(), id)
-			require.NoError(t, err)
-			var extracted []usageSourceVersion
-			cache.fill.observer.beforeExtract = func(versions []usageSourceVersion) { extracted = append(extracted, versions...) }
-			var installed int
-			cache.rollup.observer.beforeInstall = func(builds []usageRollupBuild) { installed += len(builds) }
-			var freshPath, freshOld string
-			if sourceFormat == 23 {
-				freshPath, freshOld, _ = copyUsageFixture(t, sourceFormat)
-				require.NoError(t, os.Remove(freshOld))
-			} else {
-				freshPath = copyUsageArchive(t, path)
-			}
-			fresh, err := Open(t.Context(), freshPath)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, fresh.Close()) })
-			assertUsageMatchesFresh(t, fresh, database)
-			assert.Empty(t, extracted)
-			assert.Zero(t, installed)
-			assert.Equal(t, facts, usageSpoolFactValues(t, cache.db, factsQuery))
-			assert.Equal(t, revisions, usageSpoolFactValues(t, cache.db, revisionsQuery))
-			probe := probeUsageCache(t.Context(), cache.path)
-			require.NoError(t, probe.Err)
-			assert.True(t, probe.Compatible)
-			var vacuum int
-			require.NoError(t, cache.db.QueryRowContext(t.Context(), `PRAGMA auto_vacuum`).Scan(&vacuum))
-			assert.Equal(t, 2, vacuum)
-			assert.NoFileExists(t, old)
-			freshCache, err := fresh.usageCache.Generation(t.Context(), id)
-			require.NoError(t, err)
-			assertUsageCacheSchema(t, freshCache.db, cache.db)
-			for _, db := range []*DB{database, fresh} {
-				require.NoError(t, db.InsertMessages(t.Context(), []Message{{SessionID: "one", Ordinal: 1, Role: "assistant", Timestamp: "2026-08-10T23:40:00Z", Model: "journal-model", TokenUsage: []byte(`{"input_tokens":50}`)}}))
-				require.NoError(t, db.SoftDeleteSession(t.Context(), "two"))
-				seedUsageSnapshotSession(t, db, "new-peer", "project-c", "2026-08-10T11:30:00Z", 0, 30, "model-a")
-				db.SetCustomPricing(map[string]config.CustomModelRate{"journal-model": {InputMicrodollarsPerMTok: 1000000}})
-			}
-			assertUsageMatchesFresh(t, fresh, database)
-			var ids []string
-			for _, version := range extracted {
-				ids = append(ids, version.SessionID)
-			}
-			assert.ElementsMatch(t, []string{"one", "new-peer"}, ids)
-		})
-	}
-}
-
-func usageCacheFormat24Fixture(t *testing.T) (string, string, string) {
-	t.Helper()
-	archivePath, _, id := copyUsageFixture(t, 23)
-	database, err := Open(t.Context(), archivePath)
+	path, old, id := copyUsageFixture(t, 23)
+	oldDB := openRawUsageCacheTestDB(t, old)
+	factsQuery := `SELECT 0, cached_session_id, fact_index, input_tokens, output_tokens FROM usage_facts ORDER BY cached_session_id, fact_index`
+	revisionsQuery := `SELECT 0, session_id, install_revision FROM usage_cached_sessions ORDER BY session_id`
+	facts := usageSpoolFactValues(t, oldDB, factsQuery)
+	revisions := usageSpoolFactValues(t, oldDB, revisionsQuery)
+	require.NotEmpty(t, facts)
+	require.NoError(t, oldDB.Close())
+	database, err := Open(t.Context(), path)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
 	cache, err := database.usageCache.Generation(t.Context(), id)
 	require.NoError(t, err)
-	cachePath := cache.path
-	require.NoError(t, database.Close())
-
-	raw := openRawUsageCacheTestDB(t, cachePath)
-	_, err = raw.ExecContext(t.Context(), `UPDATE usage_cache_metadata SET value='24' WHERE key='format_version'`)
+	var extracted []usageSourceVersion
+	cache.fill.observer.beforeExtract = func(versions []usageSourceVersion) { extracted = append(extracted, versions...) }
+	var installed int
+	cache.rollup.observer.beforeInstall = func(builds []usageRollupBuild) { installed += len(builds) }
+	freshPath, freshOld, _ := copyUsageFixture(t, 23)
+	require.NoError(t, os.Remove(freshOld))
+	fresh, err := Open(t.Context(), freshPath)
 	require.NoError(t, err)
-	require.NoError(t, raw.Close())
-	oldPath := usageCacheGenerationPath(archivePath, 24, id)
-	require.NoError(t, os.Rename(cachePath, oldPath))
-	return archivePath, oldPath, id
-}
-
-func copyUsageArchive(t *testing.T, source string) string {
-	t.Helper()
-	contents, err := os.ReadFile(source)
+	t.Cleanup(func() { require.NoError(t, fresh.Close()) })
+	assertUsageMatchesFresh(t, fresh, database)
+	assert.Empty(t, extracted)
+	assert.Zero(t, installed)
+	assert.Equal(t, facts, usageSpoolFactValues(t, cache.db, factsQuery))
+	assert.Equal(t, revisions, usageSpoolFactValues(t, cache.db, revisionsQuery))
+	probe := probeUsageCache(t.Context(), cache.path)
+	require.NoError(t, probe.Err)
+	assert.True(t, probe.Compatible)
+	var vacuum int
+	require.NoError(t, cache.db.QueryRowContext(t.Context(), `PRAGMA auto_vacuum`).Scan(&vacuum))
+	assert.Equal(t, 2, vacuum)
+	assert.NoFileExists(t, old)
+	freshCache, err := fresh.usageCache.Generation(t.Context(), id)
 	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "archive.db")
-	require.NoError(t, os.WriteFile(path, contents, 0o600))
-	return path
+	assertUsageCacheSchema(t, freshCache.db, cache.db)
+	for _, db := range []*DB{database, fresh} {
+		require.NoError(t, db.InsertMessages(t.Context(), []Message{{SessionID: "one", Ordinal: 1, Role: "assistant", Timestamp: "2026-08-10T23:40:00Z", Model: "journal-model", TokenUsage: []byte(`{"input_tokens":50}`)}}))
+		require.NoError(t, db.SoftDeleteSession(t.Context(), "two"))
+		seedUsageSnapshotSession(t, db, "new-peer", "project-c", "2026-08-10T11:30:00Z", 0, 30, "model-a")
+		db.SetCustomPricing(map[string]config.CustomModelRate{"journal-model": {InputMicrodollarsPerMTok: 1000000}})
+	}
+	assertUsageMatchesFresh(t, fresh, database)
+	var ids []string
+	for _, version := range extracted {
+		ids = append(ids, version.SessionID)
+	}
+	assert.ElementsMatch(t, []string{"one", "new-peer"}, ids)
 }
 
 func assertUsageCacheSchema(t *testing.T, fresh, upgraded *sql.DB) {
@@ -177,7 +135,7 @@ func TestUsageCacheUpgradeRejectsInvalidCandidate(t *testing.T) {
 			assert.False(t, seeded)
 			if variant == "cancelled" {
 				require.ErrorIs(t, err, context.Canceled)
-				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, usageCacheFormatVersion, id), id)
+				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, 24, id), id)
 				require.ErrorIs(t, err, context.Canceled)
 				candidates, err := filepath.Glob(filepath.Join(filepath.Dir(archive), ".usage-cache-init-*"))
 				require.NoError(t, err)

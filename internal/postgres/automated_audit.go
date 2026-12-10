@@ -330,7 +330,7 @@ func refreshSessionSignalsPG(
 			     FROM messages m
 			     WHERE m.session_id = s.id
 			       AND m.is_system = false
-			       AND `+db.CountsAsPromptSQL("m.source_subtype")+`
+			       AND m.source_subtype <> 'tool_result'
 			     ORDER BY m.ordinal DESC
 			     LIMIT 1
 			 ) last_msg ON true

@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/agentsview/internal/parser"
 )
 
 type seedStats struct {
@@ -5098,16 +5097,6 @@ func TestGetAnalyticsSignalSessionsModelFilterKeepsParserUserEvidence(
 	assert.Equal(t, "help", resp.Sessions[0].Excerpt)
 	require.NotNil(t, resp.Sessions[0].MessageOrdinal)
 	assert.Equal(t, 0, *resp.Sessions[0].MessageOrdinal)
-}
-
-func TestSignalEvidenceSkipsHarnessDelivery(t *testing.T) {
-	excerpt, ordinal := signalExcerpt("short_prompt_count", SignalRow{}, []SignalMessage{
-		{Ordinal: 0, Role: "user", Content: "agent supplied note", SourceSubtype: parser.SourceSubtypeHarnessMessage},
-		{Ordinal: 1, Role: "user", Content: "typed prompt"},
-	})
-	assert.Equal(t, "typed prompt", excerpt)
-	require.NotNil(t, ordinal)
-	assert.Equal(t, 1, *ordinal)
 }
 
 func TestParseEvidenceTimeAcceptsPostgresUTCFormat(t *testing.T) {

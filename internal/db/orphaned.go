@@ -315,13 +315,13 @@ func copyResyncFrustrationMarkers(ctx context.Context, tx *sql.Tx, usageOnly boo
 			AND current.deleted_at IS NULL
 			AND (orphan.id IS NULL OR (
 				NOT EXISTS (SELECT ordinal, content FROM old_db.messages
-					WHERE session_id = old.id AND role = 'user' AND `+CountsAsPromptSQL("source_subtype")+` AND is_system = 0
+					WHERE session_id = old.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0
 					EXCEPT SELECT ordinal, content FROM main.messages
-					WHERE session_id = current.id AND role = 'user' AND `+CountsAsPromptSQL("source_subtype")+` AND is_system = 0)
+					WHERE session_id = current.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0)
 				AND NOT EXISTS (SELECT ordinal, content FROM main.messages
-					WHERE session_id = current.id AND role = 'user' AND `+CountsAsPromptSQL("source_subtype")+` AND is_system = 0
+					WHERE session_id = current.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0
 					EXCEPT SELECT ordinal, content FROM old_db.messages
-					WHERE session_id = old.id AND role = 'user' AND `+CountsAsPromptSQL("source_subtype")+` AND is_system = 0)
+					WHERE session_id = old.id AND role = 'user' AND source_subtype <> 'tool_result' AND is_system = 0)
 			))`)
 	return err
 }

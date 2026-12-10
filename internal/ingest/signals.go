@@ -422,7 +422,7 @@ func ExtractMostCommonModel(messages []db.Message) string {
 // ExtractLastMessageRole returns the final visible transcript row.
 func ExtractLastMessageRole(messages []db.Message) (role, content string) {
 	for _, message := range slices.Backward(messages) {
-		if !message.IsSystem && parser.CountsAsPrompt(message.SourceSubtype) {
+		if !message.IsSystem && message.SourceSubtype != "tool_result" {
 			return message.Role, message.Content
 		}
 	}

@@ -90,8 +90,9 @@ func TestSignalsFrustrationMemoInvalidation(t *testing.T) {
 	}
 }
 
-// The Signals count includes only prompts flagged by signals.IsFrustrationMarker.
-// Each expected count is worked out by hand from the rules, so a change to the
+// The Signals count is the number of prompts signals.IsFrustrationMarker
+// flags: user rows that are neither system rows nor tool results. Each
+// expected count is worked out by hand from the rules, so a change to the
 // rules, the read, or the memo that alters a count fails here, before and
 // after the transcript changes.
 func TestSignalsFrustrationCountsFollowTranscriptChanges(t *testing.T) {
@@ -119,15 +120,14 @@ func TestSignalsFrustrationCountsFollowTranscriptChanges(t *testing.T) {
 		{SessionID: "session", Ordinal: 6, Role: "user", Content: "why won\u2019t it build"},
 		// Whitespace runs collapse to one space: "come on".
 		{SessionID: "session", Ordinal: 7, Role: "user", Content: "come\n\t on, run it"},
-		{SessionID: "session", Ordinal: 8, Role: "user", SourceSubtype: "harness_message", Content: "this is broken"},
 	}))
 	assert.Equal(t, 3, count())
 
 	require.NoError(t, d.InsertMessages(ctx, []Message{
 		// Two of six words are capitals, under the threshold.
-		{SessionID: "session", Ordinal: 9, Role: "user", Content: "ABC def GHI jkl mno pqr"},
+		{SessionID: "session", Ordinal: 8, Role: "user", Content: "ABC def GHI jkl mno pqr"},
 		// Long s matches s under case folding: "does not work".
-		{SessionID: "session", Ordinal: 10, Role: "user", Content: "doe\u017f not work"},
+		{SessionID: "session", Ordinal: 9, Role: "user", Content: "doe\u017f not work"},
 	}))
 	assert.Equal(t, 4, count(), "an append must recount the session")
 

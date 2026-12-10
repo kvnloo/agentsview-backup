@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/agentsview/internal/parser"
 )
 
 func TestAnalyzeHeuristics_PromptQuality(t *testing.T) {
@@ -143,11 +142,6 @@ func TestAnalyzeHeuristics_RepeatedPrompts(t *testing.T) {
 		{
 			Role:    "user",
 			Content: "yes",
-		},
-		{
-			Role:          "user",
-			Content:       "Please fix the failing tests in the backend scorer and keep the changes small.",
-			SourceSubtype: parser.SourceSubtypeHarnessMessage,
 		},
 	}}
 

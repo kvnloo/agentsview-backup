@@ -2521,7 +2521,7 @@ func (db *DB) GetAnalyticsSessionShape(
 func autonomyChunkSQL(placeholders string) string {
 	return `SELECT session_id,
 		SUM(CASE WHEN role='user' AND is_system=0
-			AND ` + CountsAsPromptSQL("source_subtype") + `
+			AND source_subtype <> 'tool_result'
 			THEN 1 ELSE 0 END),
 		SUM(CASE WHEN role='assistant'
 			AND has_tool_use=1 THEN 1 ELSE 0 END)
@@ -4479,7 +4479,7 @@ func (db *DB) populateFrustrationMarkers(
 		ph, args := InPlaceholders(chunk)
 		q := `SELECT session_id, content
 			FROM messages
-			WHERE role = 'user' AND ` + CountsAsPromptSQL("source_subtype") + `
+			WHERE role = 'user' AND source_subtype <> 'tool_result'
 				AND is_system = 0 AND session_id IN ` + ph
 		msgRows, err := db.getReader().QueryContext(ctx, q, args...)
 		if err != nil {
@@ -4968,7 +4968,7 @@ func firstSubstantiveUserMessage(
 
 func isUserEvidenceMessage(m SignalMessage) bool {
 	return m.Role == "user" &&
-		parser.CountsAsPrompt(m.SourceSubtype) &&
+		m.SourceSubtype != "tool_result" &&
 		!m.IsSystem &&
 		isSubstantiveEvidence(m.Content)
 }

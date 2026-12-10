@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/signals"
 )
 
@@ -162,8 +161,8 @@ func BuildSessionInput(subjectID string, dims Dims, isSubAgent bool, msgs []RawM
 			in.Interruptions = append(in.Interruptions, Message{
 				Ordinal: m.Ordinal, Role: m.Role, Text: m.Content, Timestamp: m.Timestamp,
 			})
-		case m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype):
-			// System rows, tool results, and harness deliveries do not enter the correction stream.
+		case m.IsSystem || m.SourceSubtype == "tool_result":
+			// System and tool-result rows do not enter the correction stream.
 		case m.Role == "user":
 			in.Messages = append(in.Messages, Message{
 				Ordinal: m.Ordinal, Role: m.Role, Text: m.Content, Timestamp: m.Timestamp,

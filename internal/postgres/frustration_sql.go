@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/signals"
 )
 
@@ -51,7 +50,7 @@ import (
 // once, so later steps do not each decompress the stored value.
 const pgFrustrationScanMarker = `/* frustration prompt scan */`
 
-var pgFrustrationPromptsSQL = pgFrustrationScanMarker + `
+const pgFrustrationPromptsSQL = pgFrustrationScanMarker + `
 	SELECT id, %s::text, false, ''
 	FROM sessions
 	WHERE id = ANY($1)
@@ -90,7 +89,7 @@ var pgFrustrationPromptsSQL = pgFrustrationScanMarker + `
 					content !~ $4 AS plain
 				FROM messages
 				WHERE role = 'user'
-				  AND ` + db.CountsAsPromptSQL("source_subtype") + `
+				  AND source_subtype <> 'tool_result'
 				  AND NOT is_system
 				  AND session_id = ANY($1)
 				OFFSET 0
@@ -210,7 +209,7 @@ func isASCIILetter(r rune) bool {
 // before the statement runs, so binding the plain-alphabet pattern, which
 // holds runes such an encoding may lack, fails even when every prompt is
 // ASCII.
-var pgFrustrationGoPromptsSQL = `
+const pgFrustrationGoPromptsSQL = `
 	SELECT id, %s::text, false, ''
 	FROM sessions
 	WHERE id = ANY($1)
@@ -218,7 +217,7 @@ var pgFrustrationGoPromptsSQL = `
 	SELECT session_id, NULL, false, content
 	FROM messages
 	WHERE role = 'user'
-	  AND ` + db.CountsAsPromptSQL("source_subtype") + `
+	  AND source_subtype <> 'tool_result'
 	  AND NOT is_system
 	  AND session_id = ANY($1)`
 

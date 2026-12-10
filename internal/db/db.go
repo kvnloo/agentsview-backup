@@ -5239,7 +5239,7 @@ func loadAutomatedSignalRefreshesTx(
 		            SELECT m.role FROM messages m
 		            WHERE m.session_id = s.id
 		              AND m.is_system = 0
-		              AND `+CountsAsPromptSQL("m.source_subtype")+`
+		              AND m.source_subtype <> 'tool_result'
 		            ORDER BY m.ordinal DESC
 		            LIMIT 1
 		        ), '') AS last_role,
@@ -5247,7 +5247,7 @@ func loadAutomatedSignalRefreshesTx(
 		            SELECT m.content FROM messages m
 		            WHERE m.session_id = s.id
 		              AND m.is_system = 0
-		              AND `+CountsAsPromptSQL("m.source_subtype")+`
+		              AND m.source_subtype <> 'tool_result'
 		            ORDER BY m.ordinal DESC
 		            LIMIT 1
 		        ), '') AS last_content

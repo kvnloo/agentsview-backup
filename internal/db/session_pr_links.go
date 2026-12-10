@@ -264,7 +264,7 @@ func PromptPRLinks(messages []Message) []PRLink {
 func PromptPRLinksContext(ctx context.Context, messages []Message) ([]PRLink, error) {
 	var lists [][]PRLink
 	for _, msg := range messages {
-		if msg.Role != "user" || msg.IsSystem || msg.IsCompactBoundary || !parser.CountsAsPrompt(msg.SourceSubtype) || IsSystemPrefixed(msg.Content, msg.Role) {
+		if msg.Role != "user" || msg.IsSystem || msg.IsCompactBoundary || msg.SourceSubtype == parser.SourceSubtypeToolResult || IsSystemPrefixed(msg.Content, msg.Role) {
 			continue
 		}
 		content := msg.Content

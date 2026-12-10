@@ -68,11 +68,10 @@ const (
 	// price a row only when the catalog cannot.
 	// Version 24 separates snapshot ranking from billed output and stores priced
 	// totals for external account rows that cannot deduplicate against other usage.
-	// Version 25 isolates delivery-aware one-shot counts from older readers.
-	usageCacheFormatVersion = 25
-	// Formats 21 through 24 are audited sources for format 25.
+	usageCacheFormatVersion = 24
+	// Formats 21 through 23 are audited sources for format 24.
 	usageCacheUpgradeFrom               = 21
-	usageCacheUpgradeTo                 = 25
+	usageCacheUpgradeTo                 = 24
 	usageCacheApplicationID             = 0x41565543
 	usageCacheKind                      = "agentsview-usage-facts"
 	usageCacheRetirementProtocolVersion = 1

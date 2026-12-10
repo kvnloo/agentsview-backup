@@ -117,7 +117,6 @@ func TestCommitLinksLookupAndLifecycle(t *testing.T) {
 		insertSession(t, d, id, "project-a")
 		insertMessages(t, d, Message{SessionID: id, Ordinal: 0, Role: "user", Content: "Fix the parser", Timestamp: "2026-01-01T00:00:00Z"})
 	}
-	insertMessages(t, d, Message{SessionID: "s1", Ordinal: 1, Role: "user", SourceSubtype: "harness_message", Content: "This failed in the agent run", Timestamp: "2026-01-01T00:00:30Z"})
 	_, err := d.StoreTrailerCommitLinks(t.Context(), "/work/repo", "https://github.com/org/repo.git", []gitlog.TrailerCommit{
 		{SHA: testFullSHA1, Branch: "main", Subject: "Fix parser", CommittedAt: "2026-01-01T00:01:00Z", Sessions: []string{"claude:s1", "claude:s2"}},
 	})

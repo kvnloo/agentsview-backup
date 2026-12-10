@@ -345,7 +345,6 @@ describe("isPromptMessage", () => {
     ["a continuation card", { is_system: true, source_subtype: "continuation" }],
     ["a compaction boundary", { is_compact_boundary: true }],
     ["stored tool output", { source_subtype: "tool_result" }],
-    ["harness delivery", { source_subtype: "harness_message" }],
     ["injected command output", { content: "<local-command-stdout>ok</local-command-stdout>" }],
     ["a reminder-only row", { content: "<system-reminder>ctx</system-reminder>" }],
     ["shell output", { content: "<bash-stdout>hello</bash-stdout>" }],

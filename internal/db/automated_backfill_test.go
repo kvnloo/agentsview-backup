@@ -1244,10 +1244,8 @@ func TestAutomationIgnoresToolResultAsFirstPrompt(t *testing.T) {
 				{SessionID: "orphan", Ordinal: 1, Role: "user", Content: prompt},
 			}
 			assert.Equal(t, automated, IsAutomatedTranscript(1, messages, nil))
-			firstMessage := prompt
 			require.NoError(t, database.UpsertSession(t.Context(), Session{
-				ID: "orphan", Agent: "codex", Project: "project", Machine: "local",
-				FirstMessage: &firstMessage, MessageCount: len(messages), UserMessageCount: 1,
+				ID: "orphan", Agent: "codex", Project: "project", Machine: "local", UserMessageCount: 1,
 			}))
 			require.NoError(t, database.InsertMessages(t.Context(), messages))
 			stored, err := database.GetSessionFull(t.Context(), "orphan")

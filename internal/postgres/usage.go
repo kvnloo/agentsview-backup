@@ -1439,8 +1439,7 @@ func (s *Store) GetSessionUsage(
 			ClaudeRequestID: r.claudeRequestID,
 		}
 	}
-	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err :=
-		s.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
+	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err := s.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
 	if err != nil {
 		return nil, err
 	}

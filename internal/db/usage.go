@@ -3550,8 +3550,7 @@ func (db *DB) getSessionUsageLegacy(
 			ClaudeRequestID:   r.claudeRequestID,
 		}
 	}
-	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err :=
-		db.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
+	snapshotMask, snapshotWebSearchRequests, deduplicatedOutputTokens, err := db.sessionSnapshotSelection(ctx, sessionID, snapshotRows)
 	if err != nil {
 		return nil, err
 	}

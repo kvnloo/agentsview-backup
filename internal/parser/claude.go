@@ -190,6 +190,7 @@ func claudeParseFile(
 		subagentMap      = map[string]string{}
 		globalStart      time.Time
 		globalEnd        time.Time
+		lineageTimes     claudeLineageTimes
 	)
 	allHaveUUID = true
 	if !opts.uploadIdentity {
@@ -284,6 +285,10 @@ func claudeParseFile(
 			}
 			if ts.After(globalEnd) {
 				globalEnd = ts
+			}
+			uuid := gjson.GetBytes(lineBytes, "uuid").Str
+			if uuid == "" || lineage != nil || head.recorded || head.markerSeen {
+				lineageTimes.add(uuid, ts)
 			}
 		}
 
@@ -502,6 +507,9 @@ func claudeParseFile(
 			lineage.dropUUIDs = make(map[string]struct{}, len(head.copiedPrefix))
 		}
 		maps.Copy(lineage.dropUUIDs, head.copiedPrefix)
+	}
+	if lineage != nil && lineage.retainReplay {
+		lineage.recordTimes = lineageTimes
 	}
 	launcherHintKnown := true
 	for _, record := range lineageRecords {

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -181,7 +182,55 @@ type claudeLineagePlan struct {
 	dropCount       int
 	retainReplay    bool
 	// dropUUIDs identifies the replay for trimming, or the copied run for tagging.
-	dropUUIDs map[string]struct{}
+	dropUUIDs   map[string]struct{}
+	recordTimes claudeLineageTimes
+}
+
+type claudeTimeRange struct {
+	start time.Time
+	end   time.Time
+}
+
+func (r *claudeTimeRange) add(timestamp time.Time) {
+	if timestamp.IsZero() {
+		return
+	}
+	if r.start.IsZero() || timestamp.Before(r.start) {
+		r.start = timestamp
+	}
+	if timestamp.After(r.end) {
+		r.end = timestamp
+	}
+}
+
+type claudeLineageTimes struct {
+	unkeyed claudeTimeRange
+	byUUID  map[string]claudeTimeRange
+}
+
+func (times *claudeLineageTimes) add(uuid string, timestamp time.Time) {
+	if uuid == "" {
+		times.unkeyed.add(timestamp)
+		return
+	}
+	if times.byUUID == nil {
+		times.byUUID = make(map[string]claudeTimeRange)
+	}
+	byUUID := times.byUUID[uuid]
+	byUUID.add(timestamp)
+	times.byUUID[uuid] = byUUID
+}
+
+func (times *claudeLineageTimes) excluding(copied map[string]struct{}) claudeTimeRange {
+	bounds := times.unkeyed
+	for uuid, source := range times.byUUID {
+		if _, isCopied := copied[uuid]; isCopied {
+			continue
+		}
+		bounds.add(source.start)
+		bounds.add(source.end)
+	}
+	return bounds
 }
 
 // applyToResults links the fork and tags the copied run so Activity skips it.
@@ -191,10 +240,29 @@ func (p *claudeLineagePlan) applyToResults(results []ParseResult) {
 		for i := range results {
 			p.tagCopied(results[i].Messages)
 			results[i].Session.LaunchedRuns = launchedRuns(results[i].Messages)
-			recountOwnTurns(&results[i])
+			p.recountOwnFork(&results[i], i == 0)
 		}
 	}
 	results[0].Session.RelationshipType = RelContinuation
+}
+
+func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool) {
+	recountOwnTurns(result)
+	var bounds claudeTimeRange
+	if main {
+		bounds = p.recordTimes.excluding(p.dropUUIDs)
+	} else {
+		for _, message := range result.Messages {
+			if message.SourceType != SourceForkReplay && message.SourceSubtype != SourceForkReplay {
+				bounds.add(message.Timestamp)
+			}
+		}
+	}
+	// A fork with nothing of its own yet keeps the copied bounds.
+	if !bounds.start.IsZero() {
+		result.Session.StartedAt = bounds.start
+		result.Session.EndedAt = bounds.end
+	}
 }
 
 func (p *claudeLineagePlan) tagCopied(messages []ParsedMessage) {

@@ -322,6 +322,7 @@ func (e *Engine) t3OriginStateChanged(ctx context.Context, source parser.SourceR
 	} else {
 		nativeID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
+	nativeID = t3NativeThreadID(agent, nativeID, path)
 	if nativeID == "" || !e.t3Origins.hasThread(ctx, e.homeDir, agent, nativeID, path) {
 		return false, nil
 	}

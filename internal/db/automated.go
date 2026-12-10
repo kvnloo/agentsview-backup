@@ -66,13 +66,6 @@ var (
 	automatedSubstringBytes = automationPatternsAsBytes(automatedSubstrings)
 )
 
-// HarnessDeliveredSQL is true when the session row aliased s holds a harness
-// delivery.
-const HarnessDeliveredSQL = `EXISTS (
-	SELECT 1 FROM messages d
-	WHERE d.session_id = s.id AND d.role = 'user' AND d.source_subtype = 'harness_message'
-)`
-
 const userPatternMaxLen = 1024
 
 // AutomationEvidencePrefixBytes is the bounded prefix size used by backend

@@ -70,6 +70,62 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 	assert.Zero(t, stats.Synced, "unchanged T3 origin state should skip after it is recorded")
 }
 
+func TestT3CodexLateAttributionReparsesArchivedRollout(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, statePath := newT3StateV2(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata"))
+	require.NoError(t, state.Close())
+
+	const (
+		threadID  = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+		rolloutID = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
+		sessionID = "codex:" + threadID + "_" + rolloutID
+	)
+	sourceDir := filepath.Join(root, "source", "2026", "01", "01")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
+	path := filepath.Join(sourceDir, "rollout-2026-01-01T10-00-00-"+threadID+"_"+rolloutID+".jsonl")
+	transcript := `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + threadID + `_` + rolloutID + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
+		`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+
+	archive := openTestDB(t)
+	engine := NewEngine(t.Context(), archive, EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {filepath.Join(root, "source")}},
+		Machine:   "local",
+	})
+	engine.homeDir = root
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	before, err := archive.GetSessionFull(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Equal(t, 1, before.UserMessageCount)
+	require.Zero(t, harnessMessages(t, archive, sessionID))
+
+	state, err = sql.Open("sqlite3", statePath)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_provider_threads
+		(provider_thread_id, driver, provider_instance_id, payload_json)
+		VALUES ('p', 'codex', 'custom-codex', '{"nativeThreadRef":{"nativeId":"`+threadID+`"}}')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_messages
+		(message_id, role, payload_json)
+		VALUES ('m', 'user', '{"text":"/agent task", "createdBy":"agent"}')`)
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `INSERT INTO orchestration_v2_projection_runs
+		(run_id, provider_thread_id, payload_json)
+		VALUES ('r', 'p', '{"userMessageId":"m"}')`)
+	require.NoError(t, err)
+	require.NoError(t, state.Close())
+
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	after, err := archive.GetSessionFull(t.Context(), sessionID)
+	require.NoError(t, err)
+	assert.Zero(t, after.UserMessageCount)
+	assert.Equal(t, 1, harnessMessages(t, archive, sessionID))
+	assert.Zero(t, engine.SyncAll(t.Context(), nil).Synced,
+		"unchanged T3 origin state should skip after it is recorded")
+}
+
 func TestT3CodexMixedOriginsByTurn(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))

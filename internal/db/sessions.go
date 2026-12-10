@@ -3591,7 +3591,7 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 		`WITH turn_boundary AS MATERIALIZED (
 			SELECT MAX(u.ordinal) AS ordinal FROM messages u
 			WHERE u.session_id = (SELECT id FROM sessions WHERE file_path = ? AND agent = ? AND deleted_at IS NULL AND source_missing_at IS NULL)
-			  AND u.role = 'user' AND `+CountsAsPromptSQL("u.source_subtype")+`
+			  AND u.role = 'user' AND u.source_subtype <> 'tool_result'
 		)
 		SELECT s.id, s.project, COALESCE(snap.project, ''),
 			COALESCE(snap.recorded_git_remote, ''),

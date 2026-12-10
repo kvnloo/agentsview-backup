@@ -437,7 +437,7 @@ func loadUsageQuerySessionRecords(
 		{"COALESCE(s.ended_at, '')", &record.session.EndedAt, false},
 		{"COALESCE(NULLIF(COALESCE(s.display_name, s.session_name), ''), NULLIF(s.first_message, ''), NULLIF(s.project, ''), s.id)", &record.session.DisplayName, true},
 		{"s.user_message_count", &record.session.UserMessageCount, false},
-		{"CASE WHEN s.user_message_count <= 1 AND " + HarnessDeliveredSQL + " THEN 1 ELSE 0 END", &delivered, false},
+		{"CASE WHEN s.user_message_count <= 1 AND " + MultiTurnSQL(SQLiteQueryDialect(), "s.") + " THEN 1 ELSE 0 END", &delivered, false},
 		{"s.total_output_tokens", &record.session.TotalOutputTokens, false},
 		{"s.peak_context_tokens", &record.session.PeakContextTokens, false},
 		{"s.has_total_output_tokens", &hasTotalOutput, false},

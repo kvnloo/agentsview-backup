@@ -10188,6 +10188,7 @@ func TestGetSessionForIncrementalUsageTargets(t *testing.T) {
 		{"reply after reasoning", []usageRow{{"user", false, "", ""}, {"assistant", true, "", ""}, {"assistant", false, "", ""}}, new(2), nil},
 		{"newest has usage", []usageRow{{"user", false, "", ""}, {"assistant", false, "", ""}, {"assistant", true, "{}", ""}}, new(1), nil},
 		{"orphan tool result", []usageRow{{"user", false, "", ""}, {"assistant", false, "", ""}, {"user", false, "", "tool_result"}}, new(1), nil},
+		{"harness delivery boundary", []usageRow{{"user", false, "", ""}, {"assistant", false, "", ""}, {"user", false, "", "harness_message"}}, nil, nil},
 		{"user boundary", []usageRow{{"assistant", false, "", ""}, {"user", false, "", ""}}, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

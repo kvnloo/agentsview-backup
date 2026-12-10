@@ -227,7 +227,7 @@ func pgCaptureUsageMetadata(ctx context.Context, view *Store, ids []string, filt
 				params[i] = pb.add(id)
 			}
 			query := `SELECT s.id, s.project, s.machine, s.agent, COALESCE(s.group_key,''), COALESCE(s.session_name,''), COALESCE(s.git_branch,''), s.created_at, s.started_at, s.ended_at,
-   COALESCE(NULLIF(COALESCE(s.display_name,s.session_name),''),NULLIF(s.first_message,''),NULLIF(s.project,''),s.id), s.user_message_count, (s.user_message_count <= 1 AND ` + db.HarnessDeliveredSQL + `), s.total_output_tokens, s.peak_context_tokens, COALESCE(s.has_total_output_tokens,false), COALESCE(s.has_peak_context_tokens,false), COALESCE(s.is_automated,false), COALESCE(s.termination_status,''), COALESCE((` + passes + `), false), s.xmin::text, COALESCE(c.revision,0)::text
+   COALESCE(NULLIF(COALESCE(s.display_name,s.session_name),''),NULLIF(s.first_message,''),NULLIF(s.project,''),s.id), s.user_message_count, (s.user_message_count <= 1 AND ` + db.MultiTurnSQL(db.PostgresQueryDialect(), "s.") + `), s.total_output_tokens, s.peak_context_tokens, COALESCE(s.has_total_output_tokens,false), COALESCE(s.has_peak_context_tokens,false), COALESCE(s.is_automated,false), COALESCE(s.termination_status,''), COALESCE((` + passes + `), false), s.xmin::text, COALESCE(c.revision,0)::text
    FROM sessions s LEFT JOIN usage_session_changes c ON c.session_id=s.id WHERE s.deleted_at IS NULL AND s.id IN (` + strings.Join(params, ",") + `) ORDER BY s.id`
 			rows, err := view.pg.QueryContext(ctx, query, pb.args...)
 			if isInsufficientPrivilege(err) || isUndefinedTable(err) {

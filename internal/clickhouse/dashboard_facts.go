@@ -49,7 +49,7 @@ func computeDashboardFacts(msgs []db.Message) dashboardFacts {
 	})
 	timings := make([]db.TimingMessage, 0, len(ordered))
 	for _, m := range ordered {
-		prompt := m.Role == "user" && m.SourceSubtype != string(parser.SourceSubtypeToolResult) && parser.CountsAsPrompt(m.SourceSubtype)
+		prompt := m.Role == "user" && parser.CountsAsPrompt(m.SourceSubtype)
 		if prompt && !m.IsSystem {
 			f.userMessages++
 			if signals.IsFrustrationMarker(m.Content) {

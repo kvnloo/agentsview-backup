@@ -144,10 +144,7 @@ func postFilterCountsContext(
 		if err = ctx.Err(); err != nil {
 			return
 		}
-		if m.Role == "user" && !m.IsSystem &&
-			m.SourceSubtype != parser.SourceSubtypeToolResult &&
-			m.SourceType != parser.SourceForkReplay &&
-			m.SourceSubtype != parser.SourceForkReplay {
+		if m.Role == "user" && !m.IsSystem && m.SourceSubtype != parser.SourceSubtypeToolResult {
 			user++
 		}
 	}
@@ -157,10 +154,7 @@ func postFilterCountsContext(
 // chunkHasRealUserPrompt reports whether a chunk can supply a session preview.
 func chunkHasRealUserPrompt(agent parser.AgentType, msgs []parser.ParsedMessage) bool {
 	for _, m := range msgs {
-		if m.Role != parser.RoleUser || m.IsSystem ||
-			m.SourceSubtype == parser.SourceSubtypeToolResult ||
-			m.SourceType == parser.SourceForkReplay ||
-			m.SourceSubtype == parser.SourceForkReplay {
+		if m.Role != parser.RoleUser || m.IsSystem || m.SourceSubtype == parser.SourceSubtypeToolResult {
 			continue
 		}
 		if isCodexFormatAgent(agent) {
@@ -178,8 +172,7 @@ func chunkHasRealUserPrompt(agent parser.AgentType, msgs []parser.ParsedMessage)
 func countUserMsgs(msgs []parser.ParsedMessage) int {
 	n := 0
 	for _, m := range msgs {
-		if m.Role == parser.RoleUser && m.SourceSubtype != parser.SourceSubtypeToolResult &&
-			m.SourceType != parser.SourceForkReplay && m.SourceSubtype != parser.SourceForkReplay {
+		if m.Role == parser.RoleUser && m.SourceSubtype != parser.SourceSubtypeToolResult {
 			n++
 		}
 	}

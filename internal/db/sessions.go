@@ -366,6 +366,7 @@ type Session struct {
 	relationshipInferred         *bool
 	storedParserRelationshipType *string
 	spawnLinked                  bool
+	harnessDelivered             bool   // set during ingestion, never stored
 	RelationshipType             string `json:"relationship_type,omitempty"`
 	TotalOutputTokens            int    `json:"total_output_tokens"`
 	PeakContextTokens            int    `json:"peak_context_tokens"`
@@ -1802,7 +1803,7 @@ const upsertSessionSQL = upsertSessionBaseSQL + `,
 func sessionIsAutomated(s Session) bool {
 	return s.IsAutomated ||
 		IsAutomatedSessionMetadata(s.SessionKind, s.Entrypoint) ||
-		(s.UserMessageCount <= 1 &&
+		((s.UserMessageCount < 1 || s.UserMessageCount == 1 && !s.harnessDelivered) &&
 			s.FirstMessage != nil &&
 			IsAutomatedSession(*s.FirstMessage))
 }
@@ -1840,6 +1841,12 @@ func (s Session) RelationshipProvenance() (parserRel string, inferred bool, ok b
 func (s *Session) RestoreRelationshipProvenance(parserRel string, inferred bool) {
 	s.parserRelationshipType = &parserRel
 	s.relationshipInferred = &inferred
+}
+
+// RecordHarnessDelivery notes whether the session's transcript holds a harness
+// delivery, which keeps a session with one typed prompt interactive.
+func (s *Session) RecordHarnessDelivery(messages []Message) {
+	s.harnessDelivered = hasHarnessDelivery(messages)
 }
 
 // SpawnLinked reports whether a spawn edge or launcher link has given the

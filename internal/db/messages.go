@@ -2843,7 +2843,7 @@ func sessionAutomationStateTx(
 			s.session_kind,
 			s.entrypoint,
 			s.first_message,
-			s.user_message_count,
+			`+AutomationTurnsSQL+`,
 			s.is_automated,
 			(
 				SELECT m.content

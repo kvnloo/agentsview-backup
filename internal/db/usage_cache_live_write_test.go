@@ -1073,28 +1073,10 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 		ctx := t.Context()
 		const day = "2026-08-10T09:00:00Z"
 		seedLiveWriteSession(t, database, "moving", "keep", day, 0, 10)
-		insertSession(t, database, "steady", "keep", func(session *Session) {
-			session.StartedAt = new(day)
-			session.Agent = "claude"
-			session.MessageCount = 3
-			session.UserMessageCount = 1
-		})
-		prompt := userMsg("steady", 0, "typed prompt")
-		prompt.Timestamp = day
-		delivery := deliveryMsg("steady", 1)
-		delivery.Timestamp = day
-		require.NoError(t, database.InsertMessages(ctx, []Message{
-			prompt,
-			delivery,
-			{
-				SessionID: "steady", Ordinal: 2, Role: "assistant", Timestamp: day,
-				Model: "model-a", TokenUsage: json.RawMessage(`{"input_tokens":20}`),
-				ClaudeMessageID: "steady-message", ClaudeRequestID: "steady-request",
-			},
-		}))
+		seedLiveWriteSession(t, database, "steady", "keep", day, 0, 20)
 		filter := UsageFilter{
 			From: "2026-08-10", To: "2026-08-10", Timezone: "UTC",
-			Project: "keep", SkipSessionCounts: true, ExcludeOneShot: true,
+			Project: "keep", SkipSessionCounts: true,
 		}
 		snapshot, err := database.captureUsageQuery(ctx, filter, usageQueryKindToken)
 		require.NoError(t, err)

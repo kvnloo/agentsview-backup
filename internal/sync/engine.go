@@ -13726,6 +13726,7 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				outcome.written[pendingIndex], outcome.resolved[pendingIndex] = true, true
 				outcome.writtenSessions++
 				outcome.writtenMessages += len(item.prepared.Messages)
+				e.persistT3OriginSignature(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path)
 				continue
 			}
 			// Restoring archived persisted tool results can expand small parsed

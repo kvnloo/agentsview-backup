@@ -20,6 +20,7 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 	for _, tc := range []struct {
 		name, sessionID, nativeID, filename, transcript, driver, instance string
 		agent                                                             parser.AgentType
+		stagedBatched                                                     bool
 	}{
 		{
 			name:      "Claude",
@@ -35,6 +36,15 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 			transcript: `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + codexThread + `_` + codexRollout + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n" +
 				`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n",
 			driver: "codex", instance: "custom-codex",
+		},
+		{
+			name:      "Codex staged batched write",
+			sessionID: "codex:" + codexThread,
+			nativeID:  codexThread, agent: parser.AgentCodex,
+			filename: "rollout-2026-01-01T10-00-00-" + codexThread + ".jsonl",
+			transcript: `{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + codexThread + `","cwd":"/workspace/example"}}` + "\n" +
+				`{"timestamp":"2026-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/agent task"}]}}` + "\n",
+			driver: "codex", instance: "custom-codex", stagedBatched: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,11 +62,18 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(sourceDir, tc.filename), []byte(tc.transcript), 0o600))
 
 			archive := openTestDB(t)
-			engine := NewEngine(t.Context(), archive, EngineConfig{
+			config := EngineConfig{
 				AgentDirs: map[parser.AgentType][]string{tc.agent: {filepath.Join(root, "source")}},
 				Machine:   "local",
-			})
+			}
+			if tc.stagedBatched {
+				config.StagedCodexParseMinBytes = 1
+				config.CodexStagingDir = filepath.Join(root, "staging")
+			}
+			engine := NewEngine(t.Context(), archive, config)
 			engine.homeDir = root
+			// A sole-writer startup pass uses batched writes.
+			engine.soleArchiveWriter.Store(tc.stagedBatched)
 			t.Cleanup(engine.Close)
 			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 			before, err := archive.GetSessionFull(t.Context(), tc.sessionID)

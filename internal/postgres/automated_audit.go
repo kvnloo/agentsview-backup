@@ -22,7 +22,7 @@ var fullAutomationCandidatesPG = `SELECT
 	s.session_kind,
 	s.entrypoint,
 	s.first_message,
-	s.user_message_count,
+	` + db.AutomationTurnsSQL + `,
 	s.is_automated,
 	s.prompt_evidence_discarded,
 	(
@@ -681,26 +681,26 @@ func auditAutomatedMatchingHashPG(
 			s.id, s.`+column+`::text,
 			s.session_kind,
 			s.entrypoint,
-			s.user_message_count,
+			`+db.AutomationTurnsSQL+`,
 			s.is_automated,
 			s.prompt_evidence_discarded,
-			CASE WHEN s.user_message_count <= 1
+			CASE WHEN `+db.AutomationTurnsSQL+` <= 1
 				THEN substring(
 					convert_to(first_user.content, 'UTF8') FROM 1 FOR $1
 				)
 			END AS first_user_prefix,
-			CASE WHEN s.user_message_count <= 1
+			CASE WHEN `+db.AutomationTurnsSQL+` <= 1
 				THEN octet_length(first_user.content)
 			END AS first_user_length,
 			CASE
-				WHEN s.user_message_count <= 1
+				WHEN `+db.AutomationTurnsSQL+` <= 1
 				 AND s.first_message IS NOT NULL
 				THEN substring(
 					convert_to(s.first_message, 'UTF8') FROM 1 FOR $1
 				)
 			END AS first_message_prefix,
 			CASE
-				WHEN s.user_message_count <= 1
+				WHEN `+db.AutomationTurnsSQL+` <= 1
 				 AND s.first_message IS NOT NULL
 				THEN octet_length(s.first_message)
 			END AS first_message_length
@@ -709,14 +709,14 @@ func auditAutomatedMatchingHashPG(
 			SELECT m.content
 			FROM messages m
 			WHERE m.session_id = s.id
-			  AND s.user_message_count <= 1
+			  AND `+db.AutomationTurnsSQL+` <= 1
 			  AND m.role = 'user'
 			  AND `+db.CountsAsPromptSQL("m.source_subtype")+`
 			  AND m.is_system = false
 			  AND btrim(m.content) <> ''
 			ORDER BY m.ordinal
 			LIMIT 1
-		 ) first_user ON s.user_message_count <= 1`+filter,
+		 ) first_user ON `+db.AutomationTurnsSQL+` <= 1`+filter,
 		pb.args...,
 	)
 	if err != nil {

@@ -20,4 +20,5 @@ func TestDeliveredReviewerPromptCountsTypedPromptsOnly(t *testing.T) {
 	session := db.Session{ID: "s", Project: "proj", Machine: "m", Agent: "claude", FirstMessage: &prompt}
 	require.NoError(t, ingest.ApplySessionMessageDerivedFieldsContext(t.Context(), &session, msgs, false))
 	assert.Equal(t, 1, session.UserMessageCount)
+	assert.False(t, session.IsAutomated, "a delivery keeps the reviewer prompt interactive")
 }

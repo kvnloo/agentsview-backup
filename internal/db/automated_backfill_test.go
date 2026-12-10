@@ -1241,8 +1241,7 @@ func TestAutomationIgnoresToolResultAsFirstPrompt(t *testing.T) {
 			database := testDB(t)
 			messages := []Message{
 				{SessionID: "orphan", Ordinal: 0, Role: "user", Content: result, SourceSubtype: parser.SourceSubtypeToolResult},
-				{SessionID: "orphan", Ordinal: 1, Role: "user", Content: "delivery", SourceSubtype: parser.SourceSubtypeHarnessMessage},
-				{SessionID: "orphan", Ordinal: 2, Role: "user", Content: prompt},
+				{SessionID: "orphan", Ordinal: 1, Role: "user", Content: prompt},
 			}
 			assert.Equal(t, automated, IsAutomatedTranscript(1, messages, nil))
 			firstMessage := prompt

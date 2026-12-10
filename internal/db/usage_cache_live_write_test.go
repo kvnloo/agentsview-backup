@@ -1080,11 +1080,26 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 		database := testDB(t)
 		ctx := t.Context()
 		const day = "2026-08-10T09:00:00Z"
-		seedLiveWriteSession(t, database, "moving", "keep", day, 0, 10)
-		seedLiveWriteSession(t, database, "steady", "keep", day, 0, 20)
+		// Two typed prompts each keep both sessions interactive, so the
+		// one-shot exclusion in the filter admits them into the baked rollup.
+		seedTypedLiveWriteSession := func(id string, input int) {
+			started := day
+			insertSession(t, database, id, "keep", func(session *Session) {
+				session.StartedAt = &started
+				session.Agent = "claude"
+				session.UserMessageCount = 2
+			})
+			insertMessages(t, database,
+				Message{SessionID: id, Ordinal: 0, Role: "user", Timestamp: day, Content: "first typed prompt"},
+				Message{SessionID: id, Ordinal: 1, Role: "user", Timestamp: day, Content: "second typed prompt"},
+			)
+			appendLiveWriteMessage(t, database, id, day, 2, input)
+		}
+		seedTypedLiveWriteSession("moving", 10)
+		seedTypedLiveWriteSession("steady", 20)
 		filter := UsageFilter{
 			From: "2026-08-10", To: "2026-08-10", Timezone: "UTC",
-			Project: "keep", SkipSessionCounts: true,
+			Project: "keep", SkipSessionCounts: true, ExcludeOneShot: true,
 		}
 		snapshot, err := database.captureUsageQuery(ctx, filter, usageQueryKindToken)
 		require.NoError(t, err)
@@ -1096,6 +1111,18 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 		installs, _, err := cache.rollup.Ensure(ctx, snapshot, fills, resolver)
 		require.NoError(t, err)
 
+		prepared := usagePreparedWindow{
+			snapshot:             snapshot,
+			installs:             installs,
+			allowForwardInstalls: true,
+		}
+		initial, err := cache.usageRollupQuery(ctx, prepared, filter, resolver, 0)
+		require.NoError(t, err)
+		initialDaily, err := database.assembleDailyUsageFacts(ctx, filter, initial, resolver)
+		require.NoError(t, err)
+		require.Equal(t, 30, initialDaily.Totals.InputTokens,
+			"moving belongs to the baked project=keep rollup before it moves")
+
 		// Move "moving" out of project "keep" and rebuild its rollup at a newer revision.
 		_, err = database.getWriter().ExecContext(ctx, `UPDATE sessions SET project = 'other' WHERE id = 'moving'`)
 		require.NoError(t, err)
@@ -1104,11 +1131,6 @@ func TestUsageRollupForwardInstallSafety(t *testing.T) {
 		database.usageBackfillMu.Unlock()
 		cache.fill.processNotificationBatch(map[string]bool{"moving": true}, false)
 
-		prepared := usagePreparedWindow{
-			snapshot:             snapshot,
-			installs:             installs,
-			allowForwardInstalls: true,
-		}
 		facts, err := cache.usageRollupQuery(ctx, prepared, filter, resolver, 0)
 		require.NoError(t, err)
 		daily, err := database.assembleDailyUsageFacts(ctx, filter, facts, resolver)

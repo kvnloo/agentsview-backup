@@ -867,6 +867,8 @@ fixtures retain this field; missing identities remain source-local.
   repeated command text or both human and agent origins remain typed prompts.
   When the database is unavailable, or a Codex command has no unambiguous
   turn match and its text is repeated or has mixed origins, it remains typed.
+  A transcript parsed during a database outage is classified again once the
+  database returns.
   An appended command makes sync reparse the whole transcript, so earlier
   copies of the same text are classified again. Interactive sessions with one
   typed prompt stay in default lists and search when they hold a delivery.

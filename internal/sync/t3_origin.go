@@ -268,9 +268,6 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	}
 	nativeID := t3NativeThreadID(agent, id, path)
 	origins := e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
-	if origins == nil {
-		return
-	}
 	counts := make(map[string]int)
 	turnCounts := make(map[t3OriginKey]int)
 	for _, m := range messages {

@@ -108,6 +108,24 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 			assert.Equal(t, 1, harnessMessages(t, archive, tc.sessionID))
 			assert.Zero(t, engine.SyncAll(t.Context(), nil).Synced,
 				"unchanged T3 origin state should skip after it is recorded")
+
+			if tc.agent != parser.AgentCodex {
+				return // Only Codex full parses overwrite stored marks.
+			}
+
+			// A reparse during a T3 outage counts the command as typed. The
+			// next sync after T3 returns must classify it again.
+			require.NoError(t, os.Rename(statePath, statePath+".away"))
+			require.NoError(t, engine.SyncSingleSessionContext(t.Context(), tc.sessionID))
+			during, err := archive.GetSessionFull(t.Context(), tc.sessionID)
+			require.NoError(t, err)
+			require.Equal(t, 1, during.UserMessageCount)
+			require.NoError(t, os.Rename(statePath+".away", statePath))
+			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			recovered, err := archive.GetSessionFull(t.Context(), tc.sessionID)
+			require.NoError(t, err)
+			assert.Zero(t, recovered.UserMessageCount)
+			assert.Equal(t, 1, harnessMessages(t, archive, tc.sessionID))
 		})
 	}
 }

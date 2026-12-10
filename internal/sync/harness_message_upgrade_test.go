@@ -73,12 +73,15 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	after, err := reopened.GetSessionFull(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, after)
-	// Without T3 state the sender-header message stays a typed prompt.
-	assert.Equal(t, 2, after.UserMessageCount)
+	// Without T3 state every marker a person could type stays a typed prompt;
+	// only the stop hook is a delivery.
+	assert.Equal(t, 4, after.UserMessageCount)
 	assert.Equal(t, source, reopened.GetSessionFilePath(t.Context(), id))
 	messages, err := reopened.GetAllMessages(t.Context(), id)
 	require.NoError(t, err)
 	require.Len(t, messages, 5)
 	assert.Equal(t, parser.SourceSubtypeHarnessMessage, messages[1].SourceSubtype)
-	assert.Empty(t, messages[2].SourceSubtype)
+	for _, i := range []int{0, 2, 3, 4} {
+		assert.Empty(t, messages[i].SourceSubtype, "message %d", i)
+	}
 }

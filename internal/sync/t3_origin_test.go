@@ -106,15 +106,15 @@ func TestT3LateAttributionReparsesUnchangedTranscript(t *testing.T) {
 			}
 
 			// A reparse during a T3 outage counts the command as typed. The
-			// next sync after T3 returns must classify it again.
-			// Close the cached reader so Windows can rename the state database.
-			engine.t3Origins.close()
-			require.NoError(t, os.Rename(statePath, statePath+".away"))
+			// next sync after T3 returns must classify it again. Point T3 at a
+			// missing home instead of renaming the open database file, which
+			// Windows refuses.
+			t.Setenv("T3CODE_HOME", filepath.Join(root, "t3-away"))
 			require.NoError(t, engine.SyncSingleSessionContext(t.Context(), tc.sessionID))
 			during, err := archive.GetSessionFull(t.Context(), tc.sessionID)
 			require.NoError(t, err)
 			require.Equal(t, 1, during.UserMessageCount)
-			require.NoError(t, os.Rename(statePath+".away", statePath))
+			t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
 			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 			recovered, err := archive.GetSessionFull(t.Context(), tc.sessionID)
 			require.NoError(t, err)
@@ -547,6 +547,114 @@ func TestT3ProducerMigrationGate(t *testing.T) {
 			typed, delivered := t3Counts(t, archive, id)
 			assert.Equal(t, tc.typed, typed)
 			assert.Equal(t, 1-tc.typed, delivered)
+		})
+	}
+}
+
+func t3ReportTexts() map[string]string {
+	return map[string]string{
+		"delegated task":  "Delegated task node:delegated-task:abc in child thread xyz [completed]: done",
+		"delegated tasks": "Delegated tasks node:delegated-task:abc need input",
+		"pull request":    "Update on pull request #1 (https://example.com/pull/1), which T3 Code is watching for you:\nupdated",
+	}
+}
+
+// A person can type a delegated-task report or pull-request notice, so it is a
+// delivery only when T3 proves an agent sent it.
+func TestT3ReportPrefixesCountAsDeliveriesOnlyWithAgentOrigin(t *testing.T) {
+	for name, text := range t3ReportTexts() {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name           string
+				rows           []t3Row
+				typed, deliver int
+			}{
+				{"no T3 state", nil, 1, 0},
+				{"human origin", []t3Row{{text: text, createdBy: "user"}}, 1, 0},
+				{"agent origin", []t3Row{{text: text, createdBy: "agent"}}, 0, 1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					archive, _, id, _ := newT3Archive(t, 0, tc.rows, []string{text}, nil)
+					typed, delivered := t3Counts(t, archive, id)
+					assert.Equal(t, tc.typed, typed)
+					assert.Equal(t, tc.deliver, delivered)
+				})
+			}
+		})
+	}
+}
+
+// Stop hooks, every T3 delivery header, and a typed prompt that quotes a
+// header mid-text, all in one Claude session with T3 agent rows for the
+// headers.
+func TestT3DeliveryTypesAndQuotedHeaderCounts(t *testing.T) {
+	const linked = `[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]`
+	const scheduled = `[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]`
+	const tools = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
+	rows := []t3Row{
+		t3AgentHeaderRow(),
+		{text: "linked", createdBy: "agent", creationSource: "mcp", linkedSender: true},
+		{text: "sched", createdBy: "user", creationSource: "web", scheduledTaskID: "s"},
+		{text: "tooled", createdBy: "agent", creationSource: "mcp"},
+	}
+	texts := []string{
+		t3HeaderPrompt,
+		linked + "\n\nlinked",
+		scheduled + "\n\nsched",
+		tools + "\n\ntooled",
+		`<hook_prompt hook_run_id="stop:abc">continue</hook_prompt>`,
+		"please explain why this says " + t3HeaderNote + " in the log",
+		"a typed prompt",
+	}
+	archive, _, id, _ := newT3Archive(t, 0, rows, texts, nil)
+	typed, delivered := t3Counts(t, archive, id)
+	assert.Equal(t, 2, typed)
+	assert.Equal(t, 5, delivered)
+}
+
+func removeT3Thread(t *testing.T) {
+	t.Helper()
+	state, err := sql.Open("sqlite3", filepath.Join(os.Getenv("T3CODE_HOME"), "userdata", "statev2.sqlite"))
+	require.NoError(t, err)
+	_, err = state.ExecContext(t.Context(), `DELETE FROM orchestration_v2_projection_provider_threads`)
+	require.NoError(t, err)
+	require.NoError(t, state.Close())
+}
+
+// When T3 stops listing a thread after its messages were classified, the next
+// sync compares the stored signature with the empty origin set and restores
+// the typed count, with or without an appended line.
+func TestT3DisappearedThreadRestoresTypedCount(t *testing.T) {
+	for _, appended := range []bool{false, true} {
+		name := "unchanged transcript"
+		if appended {
+			name = "appended transcript"
+		}
+		t.Run(name, func(t *testing.T) {
+			archive, engine, id, path := newT3Archive(t, 0, []t3Row{t3AgentHeaderRow()}, []string{t3HeaderPrompt}, nil)
+			typed, delivered := t3Counts(t, archive, id)
+			require.Zero(t, typed)
+			require.Equal(t, 1, delivered)
+
+			removeT3Thread(t)
+			want := 1
+			if appended {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				line, err := json.Marshal(map[string]any{
+					"type": "user", "timestamp": "2026-01-01T10:00:01Z", "uuid": "u1", "parentUuid": "u0", "sessionId": id,
+					"message": map[string]string{"role": "user", "content": "/next task"},
+				})
+				require.NoError(t, err)
+				_, err = f.Write(append(line, '\n'))
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+				want = 2
+			}
+			require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+			typed, delivered = t3Counts(t, archive, id)
+			assert.Equal(t, want, typed)
+			assert.Zero(t, delivered)
 		})
 	}
 }

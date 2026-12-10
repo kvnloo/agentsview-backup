@@ -33,6 +33,16 @@ func IsHarnessSenderHeader(content string) bool {
 	return harnessSenderLine.MatchString(line)
 }
 
+// IsHarnessReportPrefix reports whether the text opens with a T3 delegated-task
+// report or pull-request watch notice, delivery markers a person can also type
+// or paste.
+func IsHarnessReportPrefix(content string) bool {
+	text := trimClaudeSystemMessagePrefix(content)
+	text, _ = strings.CutPrefix(text, "Context handoff\n\nUser message:\n")
+	line, _, _ := strings.Cut(text, "\n")
+	return strings.HasPrefix(text, "Delegated task node:delegated-task:") || strings.HasPrefix(text, "Delegated tasks node:delegated-task:") || harnessPullRequestLine.MatchString(line)
+}
+
 // HarnessSenderBody returns the text T3 stored for a message whose transcript
 // copy opens with a sender header: T3 emits the header, a blank line, then the
 // stored text (or the header alone when the stored text is empty).

@@ -91,3 +91,17 @@ func TestHarnessMessages(t *testing.T) {
 		assert.Equal(t, 0, claudeProviderUserMessageCount([]ParsedMessage{message}))
 	})
 }
+
+func TestIsHarnessReportPrefix(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"Delegated task node:delegated-task:abc [completed]: done":                                      true,
+		"Delegated tasks node:delegated-task:abc need input":                                            true,
+		"Update on pull request #1 (https://example.com/pull/1), which T3 Code is watching for you:\nx": true,
+		"Please quote: Delegated task node:delegated-task:abc":                                          false,
+		`[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]`:   false,
+		`<hook_prompt hook_run_id="stop:abc">x</hook_prompt>`:                                           false,
+	} {
+		assert.Equal(t, want, IsHarnessReportPrefix(text), text)
+	}
+}

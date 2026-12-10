@@ -280,7 +280,7 @@ func (c *t3OriginCache) load(ctx context.Context, home string, agent parser.Agen
 		// a header is found under the stored text, not the transcript text.
 		noted := isScheduled || agentSent && (source.String == "mcp" || senderThread.Valid && senderThread.String != "" || linked.Valid && linked.String == "object")
 		wrapped := noted && !t3Command(text.String)
-		direct := t3Command(text.String) || parser.IsHarnessSenderHeader(text.String)
+		direct := t3Command(text.String) || parser.IsHarnessSenderHeader(text.String) || parser.IsHarnessReportPrefix(text.String)
 		if !wrapped && !direct {
 			continue
 		}
@@ -420,7 +420,8 @@ func classifyT3Deliveries(agent parser.AgentType, origins map[t3OriginKey]t3Orig
 }
 
 // t3Candidate reports whether T3 origin can decide a message: a typed command,
-// or a delivery whose only marker is a sender header a person could have typed.
+// or a delivery whose only marker is a sender header, delegated-task report,
+// or pull-request notice a person could have typed.
 func t3Candidate(m parser.ParsedMessage) bool {
 	if m.Role != parser.RoleUser || m.IsSystem {
 		return false
@@ -428,7 +429,8 @@ func t3Candidate(m parser.ParsedMessage) bool {
 	if parser.CountsAsPrompt(m.SourceSubtype) {
 		return t3Command(m.Content)
 	}
-	return m.SourceSubtype == parser.SourceSubtypeHarnessMessage && parser.IsHarnessSenderHeader(m.Content)
+	return m.SourceSubtype == parser.SourceSubtypeHarnessMessage &&
+		(parser.IsHarnessSenderHeader(m.Content) || parser.IsHarnessReportPrefix(m.Content))
 }
 
 func (e *Engine) t3OriginStateChanged(ctx context.Context, source parser.SourceRef) (bool, error) {
@@ -451,9 +453,12 @@ func (e *Engine) t3OriginStateChanged(ctx context.Context, source parser.SourceR
 		nativeID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
 	nativeID = t3NativeThreadID(agent, nativeID, path)
-	if nativeID == "" || !e.t3Origins.hasThread(ctx, e.homeDir, agent, nativeID, path) {
+	if nativeID == "" {
 		return false, nil
 	}
+	// A thread T3 no longer lists yields an empty origin set, which differs
+	// from a stored signature and restores the message to the typed count. An
+	// unreadable T3 database returns nil and leaves stored marks alone.
 	origins := e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
 	if origins == nil {
 		return false, nil

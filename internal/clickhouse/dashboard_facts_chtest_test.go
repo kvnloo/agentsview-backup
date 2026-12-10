@@ -150,9 +150,13 @@ func TestDashboardFactsMatchMessageScans(t *testing.T) {
 	withFacts := both[0]
 	assert.Equal(t, readFrom(local, filter), both[0], "ClickHouse matches the SQLite archive it mirrors")
 	assert.Equal(t, readFrom(local, hourFilter), both[1], "ClickHouse matches the SQLite archive it mirrors")
-	// The fixture reaches every fact: only the non-system marker prompt
-	// counts, the hook and tool output rows are messages but not prompts.
-	assert.Equal(t, 1, withFacts.Signals.QualityHealth.Totals.FrustrationMarkerCount)
+	modelFilter := filter
+	modelFilter.Model = "claude-test"
+	assert.Equal(t, readFrom(local, modelFilter).Shape, withFacts.Shape,
+		"versioned facts match the model-filtered typed-prompt scan")
+	// The frustration count scans non-system user rows, including the
+	// harness delivery. Activity still counts only typed prompts.
+	assert.Equal(t, 2, withFacts.Signals.QualityHealth.Totals.FrustrationMarkerCount)
 	var day *db.ActivityEntry
 	for i := range withFacts.Activity.Series {
 		if withFacts.Activity.Series[i].Date == "2026-03-02" {

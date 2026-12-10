@@ -3703,7 +3703,7 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 
 	insertSession(t, d, "usage-one-user-message", "proj", func(s *Session) {
 		s.Agent = "claude"
-		s.MessageCount = 2
+		s.MessageCount = 3
 		s.UserMessageCount = 1
 		s.StartedAt = new("2024-06-15T10:00:00Z")
 	})
@@ -3718,15 +3718,23 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 		"usage-one-user-message",
 		"usage-two-user-messages",
 	} {
+		ordinal := 0
+		if sid == "usage-one-user-message" {
+			ordinal = 2
+		}
 		insertMessages(t, d, Message{
 			SessionID:  sid,
-			Ordinal:    0,
+			Ordinal:    ordinal,
 			Role:       "assistant",
 			Timestamp:  "2024-06-15T10:30:00Z",
 			Model:      "claude-sonnet",
 			TokenUsage: tokenUsage,
 		})
 	}
+	insertMessages(t, d,
+		Message{SessionID: "usage-one-user-message", Ordinal: 0, Role: "user", Timestamp: "2024-06-15T10:00:00Z", Content: "typed prompt"},
+		Message{SessionID: "usage-one-user-message", Ordinal: 1, Role: "user", Timestamp: "2024-06-15T10:01:00Z", SourceSubtype: "harness_message", Content: "delivered prompt"},
+	)
 
 	filter := UsageFilter{
 		From:           "2024-06-01",
@@ -3736,18 +3744,33 @@ func TestUsageExcludeOneShotUsesUserMessageCount(t *testing.T) {
 
 	daily, err := d.GetDailyUsage(ctx, filter)
 	requireNoError(t, err, "GetDailyUsage exclude one-shot")
-	assert.Equal(t, 1000, daily.Totals.InputTokens, "InputTokens")
+	assert.Equal(t, 2000, daily.Totals.InputTokens, "typed prompt plus delivery remains interactive")
+	direct, err := d.getDailyUsageLegacy(ctx, filter)
+	requireNoError(t, err, "getDailyUsageLegacy exclude one-shot")
+	rollup := getDailyUsageRollupForTest(t, d, filter)
+	assert.Equal(t, direct, rollup, "cached rollup matches the direct read")
+	assert.Equal(t, daily, rollup, "public read matches the direct read and rollup")
 
 	top, err := d.GetTopSessionsByCost(ctx, filter, 10)
 	requireNoError(t, err, "GetTopSessionsByCost exclude one-shot")
-	require.Len(t, top, 1,
-		"top sessions want only usage-two-user-messages: %+v", top)
-	require.Equal(t, "usage-two-user-messages", top[0].SessionID,
-		"top sessions want only usage-two-user-messages: %+v", top)
+	require.Len(t, top, 2)
+	assert.ElementsMatch(t, []string{"usage-one-user-message", "usage-two-user-messages"},
+		[]string{top[0].SessionID, top[1].SessionID})
 
 	counts, err := d.GetUsageSessionCounts(ctx, filter)
 	requireNoError(t, err, "GetUsageSessionCounts exclude one-shot")
-	assert.Equal(t, 1, counts.Total, "counts.Total")
+	assert.Equal(t, 2, counts.Total, "counts.Total")
+
+	filter.MinUserMessages = 2
+	daily, err = d.GetDailyUsage(ctx, filter)
+	requireNoError(t, err, "GetDailyUsage minimum typed prompts")
+	assert.Equal(t, 1000, daily.Totals.InputTokens,
+		"the delivery does not satisfy MinUserMessages")
+	direct, err = d.getDailyUsageLegacy(ctx, filter)
+	requireNoError(t, err, "getDailyUsageLegacy minimum typed prompts")
+	rollup = getDailyUsageRollupForTest(t, d, filter)
+	assert.Equal(t, direct, rollup, "minimum typed prompts matches the cached rollup")
+	assert.Equal(t, 1000, rollup.Totals.InputTokens)
 }
 
 // TestExcludeAgentFilter verifies ExcludeAgent on GetDailyUsage.

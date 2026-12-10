@@ -1128,7 +1128,7 @@ numbers once and stores them on the session row (`dashboard_facts.go`):
 | `fact_assistant_messages`, `fact_thinking_messages` | assistant rows, rows with thinking | Activity |
 | `fact_tool_use_messages` | assistant rows with tool use | Session Shape autonomy |
 | `fact_tool_calls` | tool calls | Activity, Velocity |
-| `fact_frustration_markers` | prompts `signals.IsFrustrationMarker` flags | Signals |
+| `fact_frustration_markers` | non-system user rows except tool results that `signals.IsFrustrationMarker` flags | Signals |
 | `fact_velocity_*` | the session's `db.SessionVelocity` over messages without Claude hooks | Velocity |
 
 `stored_message_count` already gives the message total. Each tool call row also

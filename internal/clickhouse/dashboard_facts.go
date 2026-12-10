@@ -16,7 +16,7 @@ import (
 // at this version and scan messages for the rest, so a row from an older
 // writer stays correct. Bump it when a fact's definition changes; the next
 // push from each archive then republishes every session.
-const dashboardFactsVersion = 2
+const dashboardFactsVersion = 3
 
 // chFactsKnown selects sessions rows whose dashboard facts are current.
 var chFactsKnown = "dashboard_facts_version = " + strconv.Itoa(dashboardFactsVersion)
@@ -25,16 +25,14 @@ var chFactsKnown = "dashboard_facts_version = " + strconv.Itoa(dashboardFactsVer
 // otherwise compute from its messages and tool calls on every read. Each
 // count matches the predicate of the scan it replaces.
 type dashboardFacts struct {
-	// userMessages counts role 'user' rows that are neither system rows
-	// nor tool results (activity and autonomy).
+	// userMessages counts typed, non-system user rows for Activity.
 	userMessages      int
 	assistantMessages int
 	thinkingMessages  int
 	// toolUseMessages counts assistant rows with tool use (autonomy).
 	toolUseMessages int
 	toolCalls       int
-	// frustrationMarkers counts the user prompts signals.IsFrustrationMarker
-	// flags, over the rows the signals scan reads.
+	// frustrationMarkers counts the user rows that the signals scan reads.
 	frustrationMarkers int
 	// velocity is the session's velocity contribution over its messages
 	// without Claude hooks, with timestamps at the stored precision.
@@ -49,12 +47,13 @@ func computeDashboardFacts(msgs []db.Message) dashboardFacts {
 	})
 	timings := make([]db.TimingMessage, 0, len(ordered))
 	for _, m := range ordered {
-		prompt := m.Role == "user" && parser.CountsAsPrompt(m.SourceSubtype)
-		if prompt && !m.IsSystem {
-			f.userMessages++
+		if m.Role == "user" && !m.IsSystem && m.SourceSubtype != parser.SourceSubtypeToolResult {
 			if signals.IsFrustrationMarker(m.Content) {
 				f.frustrationMarkers++
 			}
+		}
+		if m.Role == "user" && !m.IsSystem && parser.CountsAsPrompt(m.SourceSubtype) {
+			f.userMessages++
 		}
 		if m.Role == "assistant" {
 			f.assistantMessages++

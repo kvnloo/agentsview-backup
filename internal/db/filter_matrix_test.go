@@ -105,6 +105,7 @@ func TestFilterMatrixUsage(t *testing.T) {
 	for _, d := range filterMatrixDialects {
 		t.Run(d.name, func(t *testing.T) {
 			b := NewQueryBuilder(d.dialect, 3)
+			multiTurn := MultiTurnSQL(d.dialect, "s.")
 			assert.Empty(t, BuildUsageSourceFilter(UsageFilter{}, b, "ue.model"))
 			assert.Empty(t, BuildUsageSessionFilter(UsageFilter{}, b, ""))
 			assert.Empty(t, b.Args())
@@ -132,11 +133,11 @@ func TestFilterMatrixUsage(t *testing.T) {
 			b = NewQueryBuilder(d.dialect, 0)
 			preds := BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "human"}, b, "")
 			automated := "COALESCE(s.is_automated, " + d.falseSQL + ")"
-			assert.Equal(t, "s.user_message_count > 1 AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, multiTurn+" AND "+automated+" = "+d.falseSQL, strings.Join(preds, " AND "))
 			assert.Empty(t, b.Args())
 			b = NewQueryBuilder(d.dialect, 0)
 			preds = BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "automated"}, b, "")
-			assert.Equal(t, "(s.user_message_count > 1 OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
+			assert.Equal(t, "("+multiTurn+" OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
 		})
 	}
 }

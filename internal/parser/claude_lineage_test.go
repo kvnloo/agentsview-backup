@@ -1331,18 +1331,6 @@ func TestClaudeMarkedForkTagsCopiesWithoutParentTranscript(t *testing.T) {
 	assert.Equal(t, 10, results[0].Session.PeakContextTokens)
 }
 
-func TestClaudeMarkedForkWithoutOwnRecordsKeepsSessionBounds(t *testing.T) {
-	t.Parallel()
-	content := strings.Replace(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork", "", "copied prompt"), `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`, 1) + "\n"
-	_, path := writeLineageFixture(t, "unused.jsonl", "", "fork.jsonl", content)
-	results, _, err := claudeParseFile(t.Context(), path, "project", "local", claudeParseOptions{siblingLineage: true})
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	want := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	assert.Equal(t, want, results[0].Session.StartedAt)
-	assert.Equal(t, want, results[0].Session.EndedAt)
-}
-
 func TestClaudeMarkedForkMetaRowDoesNotEndCopiedRun(t *testing.T) {
 	mark := func(line string) string {
 		return strings.Replace(line, `"sessionId":"fork"`, `"sessionId":"fork","forkedFrom":{"sessionId":"parent"}`, 1)

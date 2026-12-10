@@ -182,8 +182,7 @@ type claudeLineagePlan struct {
 	dropCount       int
 	retainReplay    bool
 	// dropUUIDs identifies the replay for trimming, or the copied run for tagging.
-	dropUUIDs   map[string]struct{}
-	recordTimes claudeLineageTimes
+	dropUUIDs map[string]struct{}
 }
 
 type claudeTimeRange struct {
@@ -235,22 +234,25 @@ func (times *claudeLineageTimes) excluding(copied map[string]struct{}) claudeTim
 
 // applyToResults links the fork and tags the copied run so Activity skips it.
 // Copied turns also leave the fork's preview and token totals.
-func (p *claudeLineagePlan) applyToResults(results []ParseResult) {
+func (p *claudeLineagePlan) applyToResults(results []ParseResult, times claudeLineageTimes) {
 	if p.retainReplay {
 		for i := range results {
 			p.tagCopied(results[i].Messages)
 			results[i].Session.LaunchedRuns = launchedRuns(results[i].Messages)
-			p.recountOwnFork(&results[i], i == 0)
+			p.recountOwnFork(&results[i], i == 0, times)
 		}
 	}
 	results[0].Session.RelationshipType = RelContinuation
 }
 
-func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool) {
+// recountOwnFork takes the fork's totals and times from what it wrote itself.
+// A fork with nothing of its own yet gets no times, so Activity doesn't place
+// it on the day of the copied history.
+func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool, times claudeLineageTimes) {
 	recountOwnTurns(result)
 	var bounds claudeTimeRange
 	if main {
-		bounds = p.recordTimes.excluding(p.dropUUIDs)
+		bounds = times.excluding(p.dropUUIDs)
 	} else {
 		for _, message := range result.Messages {
 			if message.SourceType != SourceForkReplay && message.SourceSubtype != SourceForkReplay {
@@ -258,11 +260,7 @@ func (p *claudeLineagePlan) recountOwnFork(result *ParseResult, main bool) {
 			}
 		}
 	}
-	// A fork with nothing of its own yet keeps the copied bounds.
-	if !bounds.start.IsZero() {
-		result.Session.StartedAt = bounds.start
-		result.Session.EndedAt = bounds.end
-	}
+	result.Session.StartedAt, result.Session.EndedAt = bounds.start, bounds.end
 }
 
 func (p *claudeLineagePlan) tagCopied(messages []ParsedMessage) {

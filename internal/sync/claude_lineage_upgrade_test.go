@@ -100,6 +100,10 @@ func TestClaudeMarkedForkActivityUsesOwnSessionBounds(t *testing.T) {
 		`{"type":"system","timestamp":"2026-01-02T00:10:00Z","subtype":"compact_boundary"}`,
 	}, "\n") + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(project, "fork.jsonl"), []byte(content), 0o600))
+	// A second fork that has written nothing of its own yet.
+	idle := markCopied(`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T23:50:00Z","sessionId":"fork","message":{"content":"copied prompt"}}`) + "\n"
+	idle = strings.Replace(idle, `"sessionId":"fork"`, `"sessionId":"idle"`, 1)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "idle.jsonl"), []byte(idle), 0o600))
 
 	database, err := db.OpenIsolated(ctx, filepath.Join(t.TempDir(), "archive.db"))
 	require.NoError(t, err)

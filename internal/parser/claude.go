@@ -188,8 +188,7 @@ func claudeParseFile(
 		lastLineHasData  bool
 		lastLineValid    bool
 		subagentMap      = map[string]string{}
-		globalStart      time.Time
-		globalEnd        time.Time
+		globalTimes      claudeTimeRange
 		lineageTimes     claudeLineageTimes
 	)
 	allHaveUUID = true
@@ -280,14 +279,8 @@ func claudeParseFile(
 		// Track global timestamps from all lines for session
 		// bounds, including non-message events.
 		if ts := extractTimestampBytes(lineBytes); !ts.IsZero() {
-			if globalStart.IsZero() || ts.Before(globalStart) {
-				globalStart = ts
-			}
-			if ts.After(globalEnd) {
-				globalEnd = ts
-			}
-			uuid := gjson.GetBytes(lineBytes, "uuid").Str
-			if uuid == "" || lineage != nil || head.recorded || head.markerSeen {
+			globalTimes.add(ts)
+			if uuid := gjson.GetBytes(lineBytes, "uuid").Str; uuid == "" || lineage != nil || head.recorded || head.markerSeen {
 				lineageTimes.add(uuid, ts)
 			}
 		}
@@ -508,9 +501,6 @@ func claudeParseFile(
 		}
 		maps.Copy(lineage.dropUUIDs, head.copiedPrefix)
 	}
-	if lineage != nil && lineage.retainReplay {
-		lineage.recordTimes = lineageTimes
-	}
 	launcherHintKnown := true
 	for _, record := range lineageRecords {
 		if gjson.GetBytes(record, "v").Raw != "1" {
@@ -581,7 +571,7 @@ func claudeParseFile(
 		results, owners, parseErr = parseDAG(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
-			globalStart, globalEnd, meta,
+			globalTimes.start, globalTimes.end, meta,
 			slices.ContainsFunc(attachments, func(a claudeAttachment) bool { return a.hook != nil }),
 		)
 	} else {
@@ -589,7 +579,7 @@ func claudeParseFile(
 		results, parseErr = parseLinear(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
-			globalStart, globalEnd, meta,
+			globalTimes.start, globalTimes.end, meta,
 		)
 	}
 	if parseErr != nil {
@@ -637,7 +627,7 @@ func claudeParseFile(
 	// parent transcript. In-file DAG forks (results[1:]) keep their
 	// fork relationship to the main branch.
 	if lineage != nil && len(results) > 0 {
-		lineage.applyToResults(results)
+		lineage.applyToResults(results, lineageTimes)
 	}
 
 	// Classify termination status for each result. All forks

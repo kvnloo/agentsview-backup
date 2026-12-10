@@ -936,25 +936,25 @@ func (e *Engine) tryIncrementalJSONL(
 	}, true
 }
 
-// firstPromptReparseReason says why an appended prompt needs a full parse, or
-// returns "" when the append can stay incremental. A first prompt supplies the
-// preview. Usage-only archives discard previews, but a copied-only Claude fork
-// still needs the full parse to store its start time.
+// firstPromptReparseReason says why an appended user turn needs a full parse,
+// or returns "" when the append can stay incremental. A first prompt supplies
+// the preview. Usage-only archives discard previews, but a copied-only Claude
+// fork needs its first counted turn, even a slash command, to store a start time.
 func (e *Engine) firstPromptReparseReason(
 	ctx context.Context, inc *db.IncrementalInfo,
 	agent parser.AgentType, msgs []parser.ParsedMessage,
 ) string {
-	if agent != parser.AgentClaude && !isCodexFormatAgent(agent) ||
-		!chunkHasRealUserPrompt(agent, msgs) {
+	if agent != parser.AgentClaude &&
+		!isCodexFormatAgent(agent) {
 		return ""
 	}
 	if !e.db.ArchiveContent().UsageOnly() {
-		if inc.FirstMessage == "" {
+		if inc.FirstMessage == "" && chunkHasRealUserPrompt(agent, msgs) {
 			return "first real prompt after empty preview"
 		}
 		return ""
 	}
-	if agent != parser.AgentClaude {
+	if agent != parser.AgentClaude || countUserMsgs(msgs) == 0 {
 		return ""
 	}
 	var unstarted bool

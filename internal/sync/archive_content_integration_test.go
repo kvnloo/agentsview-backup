@@ -400,7 +400,7 @@ func TestUsageOnlyStorageClaudeCopiedForkStartsAtFirstOwnPrompt(t *testing.T) {
 	require.NoError(t, err)
 	_, err = appendFile.WriteString(
 		`{"type":"user","uuid":"own-u2","parentUuid":"copied-u1","timestamp":"2026-08-31T10:00:00Z","sessionId":"` +
-			sessionID + `","message":{"content":"first own prompt"}}` + "\n",
+			sessionID + `","message":{"content":"/clear"}}` + "\n",
 	)
 	require.NoError(t, err)
 	require.NoError(t, appendFile.Close())

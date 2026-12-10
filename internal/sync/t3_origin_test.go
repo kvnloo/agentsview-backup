@@ -584,32 +584,96 @@ func TestT3ReportPrefixesCountAsDeliveriesOnlyWithAgentOrigin(t *testing.T) {
 	}
 }
 
-// Stop hooks, every T3 delivery header, and a typed prompt that quotes a
+// A stop-hook reply, every T3 delivery class (relayed agent message, delegated
+// task report, pull-request watch update), and a typed prompt that quotes a
 // header mid-text, all in one Claude session with T3 agent rows for the
-// headers.
+// deliveries. Only the quoted prompt is typed.
 func TestT3DeliveryTypesAndQuotedHeaderCounts(t *testing.T) {
 	const linked = `[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]`
 	const scheduled = `[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]`
 	const tools = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
+	reports := t3ReportTexts()
 	rows := []t3Row{
 		t3AgentHeaderRow(),
 		{text: "linked", createdBy: "agent", creationSource: "mcp", linkedSender: true},
 		{text: "sched", createdBy: "user", creationSource: "web", scheduledTaskID: "s"},
 		{text: "tooled", createdBy: "agent", creationSource: "mcp"},
+		{text: reports["delegated task"], createdBy: "agent"},
+		{text: reports["pull request"], createdBy: "agent"},
 	}
 	texts := []string{
 		t3HeaderPrompt,
 		linked + "\n\nlinked",
 		scheduled + "\n\nsched",
 		tools + "\n\ntooled",
+		reports["delegated task"],
+		reports["pull request"],
 		`<hook_prompt hook_run_id="stop:abc">continue</hook_prompt>`,
 		"please explain why this says " + t3HeaderNote + " in the log",
-		"a typed prompt",
 	}
 	archive, _, id, _ := newT3Archive(t, 0, rows, texts, nil)
 	typed, delivered := t3Counts(t, archive, id)
-	assert.Equal(t, 2, typed)
-	assert.Equal(t, 5, delivered)
+	assert.Equal(t, 1, typed)
+	assert.Equal(t, 7, delivered)
+}
+
+// The Codex counterpart: T3 ties each agent-sent turn to its transcript turn
+// ID, while the stop-hook reply needs no T3 row and the quoted-header prompt
+// has a person's turn. Only the quoted prompt is typed.
+func TestT3CodexDeliveryTypesAndQuotedHeaderCounts(t *testing.T) {
+	const threadID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+	reports := t3ReportTexts()
+	relayed := t3AgentHeaderRow()
+	quoted := "please explain why this says " + t3HeaderNote + " in the log"
+	turns := []struct {
+		id, text string
+		row      *t3Row
+	}{
+		{"turn-relayed", t3HeaderPrompt, &relayed},
+		{"turn-delegated", reports["delegated task"], &t3Row{text: reports["delegated task"], createdBy: "agent"}},
+		{"turn-pr", reports["pull request"], &t3Row{text: reports["pull request"], createdBy: "agent"}},
+		{"turn-stop", `<hook_prompt hook_run_id="stop:abc">continue</hook_prompt>`, nil},
+		{"turn-quoted", quoted, &t3Row{text: quoted, createdBy: "user"}},
+	}
+	root := t.TempDir()
+	t.Setenv("T3CODE_HOME", filepath.Join(root, "t3"))
+	state, _ := newT3StateV2(t, filepath.Join(root, "t3", "userdata"))
+	exec := func(query string, args ...any) {
+		_, err := state.ExecContext(t.Context(), query, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', 'codex', 'custom-codex', ?)`, `{"nativeThreadRef":{"nativeId":"`+threadID+`"}}`)
+	var lines strings.Builder
+	lines.WriteString(`{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"` + threadID + `","cwd":"/workspace/example","history_mode":"paginated"}}` + "\n")
+	for _, turn := range turns {
+		if turn.row != nil {
+			exec(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?)`, turn.id, turn.id, turn.row.payload(t))
+			exec(`INSERT INTO orchestration_v2_projection_runs VALUES (?, 'p', ?)`, "r"+turn.id, `{"userMessageId":"`+turn.id+`","rootNodeId":"node-`+turn.id+`"}`)
+			exec(`INSERT INTO orchestration_v2_projection_provider_turns VALUES ('p', ?, ?)`, "node-"+turn.id, `{"nativeTurnRef":{"nativeId":"`+turn.id+`"}}`)
+		}
+		context, err := json.Marshal(map[string]any{"timestamp": "2026-01-01T10:00:01Z", "type": "turn_context", "payload": map[string]string{"turn_id": turn.id}})
+		require.NoError(t, err)
+		message, err := json.Marshal(map[string]any{"timestamp": "2026-01-01T10:00:02Z", "type": "response_item", "payload": map[string]any{
+			"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": turn.text}},
+		}})
+		require.NoError(t, err)
+		lines.Write(context)
+		lines.WriteString("\n")
+		lines.Write(message)
+		lines.WriteString("\n")
+	}
+	require.NoError(t, state.Close())
+	sourceDir := filepath.Join(root, "source", "2026", "01", "01")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sourceDir, "rollout-2026-01-01T10-00-00-"+threadID+"_bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.jsonl"), []byte(lines.String()), 0o600))
+	archive := openTestDB(t)
+	engine := NewEngine(t.Context(), archive, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {filepath.Join(root, "source")}}, Machine: "local"})
+	engine.homeDir = root
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	typed, delivered := t3Counts(t, archive, "")
+	assert.Equal(t, 1, typed)
+	assert.Equal(t, 4, delivered)
 }
 
 func removeT3Thread(t *testing.T) {

@@ -3,6 +3,8 @@ package db
 import (
 	"sort"
 	"time"
+
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 type ActivityTotals struct {
@@ -58,7 +60,7 @@ func activityPrompts(turns []TurnRow) ([]TurnActivity, []int64) {
 	var starts []int64
 	for _, row := range turns {
 		if row.Role != "user" || row.IsSystem || row.IsSystemPrefixed ||
-			row.SourceSubtype == "tool_result" || row.ContentLength <= 0 {
+			!parser.CountsAsPrompt(row.SourceSubtype) || row.ContentLength <= 0 {
 			continue
 		}
 		start, ok := timingTimestamp(row.Timestamp)

@@ -12750,6 +12750,7 @@ func (e *Engine) writeBatchWithOutcomeContext(
 		outcome.writtenMessages += len(msgs)
 		outcome.written[i] = true
 		outcome.resolved[i] = true
+		e.persistT3OriginSignature(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path)
 	}
 	return outcome
 }
@@ -13403,6 +13404,8 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				pendingIndex := pendingIndexes[writtenIndex]
 				outcome.written[pendingIndex] = true
 				outcome.resolved[pendingIndex] = true
+				pw := batch[pendingIndex]
+				e.persistT3OriginSignature(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path)
 			}
 		}
 		for _, id := range result.FailedIDs {
@@ -13986,6 +13989,7 @@ func (e *Engine) writeSessionFullWithResolver(
 		log.Printf("clear source-missing state for session %s: %v", s.ID, err)
 		return err
 	}
+	e.persistT3OriginSignature(ctx, pw.sess.Agent, pw.sess.ID, pw.sess.File.Path)
 	return nil
 }
 

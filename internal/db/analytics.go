@@ -4968,7 +4968,7 @@ func firstSubstantiveUserMessage(
 
 func isUserEvidenceMessage(m SignalMessage) bool {
 	return m.Role == "user" &&
-		m.SourceSubtype != "tool_result" &&
+		parser.CountsAsPrompt(m.SourceSubtype) &&
 		!m.IsSystem &&
 		isSubstantiveEvidence(m.Content)
 }

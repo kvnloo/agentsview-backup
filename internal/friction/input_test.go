@@ -116,6 +116,15 @@ func TestBuildSessionInput(t *testing.T) {
 	})
 }
 
+func TestBuildSessionInputSkipsHarnessDelivery(t *testing.T) {
+	in := BuildSessionInput("s1", Dims{}, false, []RawMessage{
+		{Ordinal: 0, Role: "user", Content: "agent supplied note", SourceSubtype: parser.SourceSubtypeHarnessMessage},
+		{Ordinal: 1, Role: "user", Content: "typed prompt"},
+	}, nil, BuildOptions{})
+	assert.Equal(t, []Message{{Ordinal: 1, Role: "user", Text: "typed prompt"}}, in.Messages)
+	assert.Equal(t, []int{1}, in.Patterns.UserOrdinals)
+}
+
 func messageOrdinals(msgs []Message) []int {
 	ordinals := make([]int, 0, len(msgs))
 	for _, m := range msgs {

@@ -29,13 +29,18 @@ func TestHarnessMessages(t *testing.T) {
 		assert.False(t, isHarnessMessage("Please quote: "+text), text)
 	}
 	assert.True(t, isHarnessMessage("Context handoff\n\nUser message:\n"+deliveries[1]))
+	assert.False(t, isHarnessMessage("Please quote this transcript:\n\nUser message:\n"+deliveries[1]))
 	for _, text := range []string{`<hook_prompt hook_run_id="start:abc">x</hook_prompt>`, `<hook_prompt hook_run_id="stop:abc">x</hook_prompt> trailing`, `[T3 Code: not the user.`, `[Note: ask the agent, not the user.]`, `[Bug: the banner shows for the admin, not the user]`, `[Other: scheduled task "daily" sent this prompt, not the user typing in this chat.]`, `Update on pull request #1 (bad), which T3 Code is watching for you:`} {
 		assert.False(t, isHarnessMessage(text), text)
 	}
 
 	for _, agent := range []string{"claude", "codex"} {
 		t.Run(agent, func(t *testing.T) {
-			texts := []string{"Please quote: " + deliveries[0], deliveries[0]}
+			texts := []string{
+				"Please quote: " + deliveries[0],
+				deliveries[0],
+				"Please quote this transcript:\n\nUser message:\n" + deliveries[1],
+			}
 			var lines []string
 			for _, text := range texts {
 				if agent == "claude" {
@@ -55,7 +60,7 @@ func TestHarnessMessages(t *testing.T) {
 				require.NotNil(t, sess)
 				count, msgs = sess.UserMessageCount, parsed
 			}
-			assert.Equal(t, 1, count)
+			assert.Equal(t, 2, count)
 			path := createTestFile(t, "incremental.jsonl", content)
 			var incremental []ParsedMessage
 			var err error

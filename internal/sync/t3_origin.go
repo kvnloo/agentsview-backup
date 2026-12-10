@@ -2,10 +2,14 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"unicode"
@@ -43,6 +47,57 @@ type t3OriginCache struct {
 	database          *sql.DB
 	threads           map[t3OriginThreadKey][]string
 	origins           map[t3OriginThreadKey]map[t3OriginKey]uint8
+	pendingSignatures map[string]string
+}
+
+func t3OriginStateKey(agent parser.AgentType, sessionID, path string) string {
+	hash := sha256.Sum256([]byte(string(agent) + "\x00" + path + "\x00" + sessionID))
+	return "t3_origin:" + hex.EncodeToString(hash[:])
+}
+
+func t3OriginSignature(origins map[t3OriginKey]uint8) string {
+	keys := make([]t3OriginKey, 0, len(origins))
+	for key := range origins {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].text != keys[j].text {
+			return keys[i].text < keys[j].text
+		}
+		return keys[i].turn < keys[j].turn
+	})
+	hash := sha256.New()
+	for _, key := range keys {
+		_, _ = hash.Write([]byte(key.text))
+		_, _ = hash.Write([]byte{0})
+		_, _ = hash.Write([]byte(key.turn))
+		_, _ = hash.Write([]byte{0, origins[key]})
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (c *t3OriginCache) stageSignature(key, signature string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pendingSignatures == nil {
+		c.pendingSignatures = make(map[string]string)
+	}
+	c.pendingSignatures[key] = signature
+}
+
+func (c *t3OriginCache) pendingSignature(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	signature, ok := c.pendingSignatures[key]
+	return signature, ok
+}
+
+func (c *t3OriginCache) clearPendingSignature(key, signature string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pendingSignatures[key] == signature {
+		delete(c.pendingSignatures, key)
+	}
 }
 
 func t3Stamp(path string) t3FileStamp {
@@ -99,9 +154,9 @@ func (c *t3OriginCache) refresh(ctx context.Context, home string) bool {
 		}
 	}()
 	database.SetMaxOpenConns(1)
-	rows, err := database.QueryContext(ctx, `SELECT provider, provider_thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
+	rows, err := database.QueryContext(ctx, `SELECT driver, provider_thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
 		FROM orchestration_v2_projection_provider_threads
-		WHERE provider IN ('codex', 'claudeAgent')`)
+		WHERE driver IN ('codex', 'claudeAgent')`)
 	if err != nil {
 		return false
 	}
@@ -211,7 +266,11 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 	if agent != parser.AgentClaude && agent != parser.AgentCodex {
 		return
 	}
-	var origins map[t3OriginKey]uint8
+	nativeID := t3NativeThreadID(agent, id, path)
+	origins := e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
+	if origins == nil {
+		return
+	}
 	counts := make(map[string]int)
 	turnCounts := make(map[t3OriginKey]int)
 	for _, m := range messages {
@@ -220,17 +279,15 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 			turnCounts[t3OriginKey{m.Content, m.CodexOrigin.TurnID}]++
 		}
 	}
+	stateKey := t3OriginStateKey(agent, id, path)
+	storedSignature, err := e.db.GetSyncState(ctx, stateKey)
+	if err == nil && (len(origins) > 0 || storedSignature != "") {
+		e.t3Origins.stageSignature(stateKey, t3OriginSignature(origins))
+	}
 	for i := range messages {
 		m := &messages[i]
 		if m.Role != parser.RoleUser || m.IsSystem || !parser.CountsAsPrompt(m.SourceSubtype) || !t3Command(m.Content) {
 			continue
-		}
-		nativeID := t3NativeThreadID(agent, id, path)
-		if origins == nil {
-			origins = e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
-			if origins == nil {
-				return
-			}
 		}
 		key := t3OriginKey{m.Content, ""}
 		origin := origins[key]
@@ -244,6 +301,66 @@ func (e *Engine) markT3Deliveries(ctx context.Context, agent parser.AgentType, i
 			m.SourceSubtype = parser.SourceSubtypeHarnessMessage
 		}
 	}
+}
+
+func (e *Engine) t3OriginStateChanged(ctx context.Context, source parser.SourceRef) (bool, error) {
+	agent := source.Provider
+	if e.idPrefix != "" || e.pathRewriter != nil ||
+		(agent != parser.AgentClaude && agent != parser.AgentCodex) {
+		return false, nil
+	}
+	path := source.FingerprintKey
+	if path == "" {
+		path = providerDiscoveredPath(source)
+	}
+	if path == "" {
+		return false, nil
+	}
+	var nativeID string
+	if agent == parser.AgentCodex {
+		nativeID = parser.CodexSessionUUIDFromPath(path)
+	} else {
+		nativeID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	}
+	if nativeID == "" || !e.t3Origins.hasThread(ctx, e.homeDir, agent, nativeID, path) {
+		return false, nil
+	}
+	origins := e.t3Origins.load(ctx, e.homeDir, agent, nativeID)
+	if origins == nil {
+		return false, nil
+	}
+	signature := t3OriginSignature(origins)
+	sessionIDs, err := e.db.ListSessionIDsByFilePath(ctx, path, string(agent))
+	if err != nil {
+		return false, err
+	}
+	for _, sessionID := range sessionIDs {
+		key := t3OriginStateKey(agent, sessionID, path)
+		stored, err := e.db.GetSyncState(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if len(origins) == 0 && stored == "" {
+			continue
+		}
+		if stored != signature {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) persistT3OriginSignature(ctx context.Context, agent parser.AgentType, id, path string) {
+	key := t3OriginStateKey(agent, id, path)
+	signature, ok := e.t3Origins.pendingSignature(key)
+	if !ok {
+		return
+	}
+	if err := e.db.SetSyncState(ctx, key, signature); err != nil {
+		log.Printf("persist T3 origin signature for %s: %v", id, err)
+		return
+	}
+	e.t3Origins.clearPendingSignature(key, signature)
 }
 
 func (c *t3OriginCache) hasThread(ctx context.Context, home string, agent parser.AgentType, id, path string) bool {

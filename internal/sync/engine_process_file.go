@@ -709,6 +709,14 @@ func (e *Engine) processProviderFile(
 	}
 	file.ProviderSource = &source
 	sqliteContainerResultPath = providerDiscoveredPath(source)
+	t3OriginChanged, err := e.t3OriginStateChanged(ctx, source)
+	if err != nil {
+		return processResult{err: fmt.Errorf("check T3 message origins: %w", err)}, true
+	}
+	if t3OriginChanged {
+		file.ForceParse = true
+		file.ForceFullParse = true
+	}
 	cwdDecision = e.sourceCwdDecision(ctx, source)
 	cwdPath = e.sourceCwdLookupPath(source)
 	cwdAgent = source.Provider
@@ -743,7 +751,7 @@ func (e *Engine) processProviderFile(
 	var codexSeed []byte
 	var codexFullHash string
 	var codexHashState []byte
-	codexForceFullParse := false
+	codexForceFullParse := t3OriginChanged
 	codexProvenUnchanged := false
 	codexAuditDeepVerify := e.checkpointAudit.Load() &&
 		isCodexFormatAgent(file.Agent)
@@ -832,7 +840,7 @@ func (e *Engine) processProviderFile(
 	// warm-sweep behavior while still proving appends before any full content
 	// fingerprint read. Audit mode deliberately bypasses this optimization and
 	// takes the authoritative full-parse path below.
-	if isCodexFormatAgent(file.Agent) && !codexAuditDeepVerify {
+	if isCodexFormatAgent(file.Agent) && !codexAuditDeepVerify && !t3OriginChanged {
 		cpResult, cpErr := e.codexCheckpointFingerprint(ctx, source, file)
 		if cpErr != nil {
 			log.Printf("codex checkpoint %s: %v", file.Path, cpErr)
@@ -1143,7 +1151,9 @@ func (e *Engine) processProviderFile(
 	// stored messages instead of appending on top of stale rows.
 	var incRes processResult
 	var incOK bool
-	if codexForceFullParse {
+	if t3OriginChanged {
+		incRes = processResult{forceReplace: true, fullParseReason: "T3 sender state changed"}
+	} else if codexForceFullParse {
 		incRes = processResult{forceReplace: true, fullParseReason: "invalid checkpoint"}
 	} else if codexAuditDeepVerify {
 		// The audit content-hashes the full source below and repairs only

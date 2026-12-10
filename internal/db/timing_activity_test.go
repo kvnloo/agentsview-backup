@@ -346,6 +346,7 @@ func TestActivityTiming_VisiblePrompts(t *testing.T) {
 		{name: "system", role: "user", content: "carrier", system: true, length: 3, timestamp: "2026-04-26T10:00:03Z"},
 		{name: "system prefix", role: "user", content: "This session is being continued from another session.", length: 3, timestamp: "2026-04-26T10:00:03Z"},
 		{name: "tool result", role: "user", content: "carrier", subtype: "tool_result", length: 30, timestamp: "2026-04-26T10:00:03Z"},
+		{name: "harness delivery", role: "user", content: "agent supplied note", subtype: "harness_message", length: 30, timestamp: "2026-04-26T10:00:03Z"},
 		{name: "empty carrier", role: "user", content: "carrier", timestamp: "2026-04-26T10:00:03Z"},
 		{name: "assistant", role: "assistant", content: "carrier", length: 30, timestamp: "2026-04-26T10:00:03Z"},
 		{name: "missing timestamp", role: "user", content: "carrier", length: 3},

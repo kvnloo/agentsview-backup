@@ -4437,6 +4437,59 @@ func TestAutonomyExcludesSystemMessages(t *testing.T) {
 		resp.AutonomyDistribution)
 }
 
+func TestAutonomyIgnoresHarnessDeliveriesWithAndWithoutModelFilter(t *testing.T) {
+	d := testDB(t)
+
+	insertSession(t, d, "s1", "proj", func(s *Session) {
+		s.Agent = "claude"
+		s.StartedAt = new(tsMidYear)
+		s.EndedAt = new(tsMidYear)
+		s.MessageCount = 5
+	})
+	insertMessages(t, d,
+		Message{
+			SessionID: "s1", Ordinal: 0, Role: "user",
+			Content: "typed prompt", ContentLength: 12,
+			Timestamp: tsMidYear,
+		},
+		Message{
+			SessionID: "s1", Ordinal: 1, Role: "assistant",
+			Content: "a", ContentLength: 1, Timestamp: tsMidYear,
+			HasToolUse: true, Model: "m1",
+		},
+		Message{
+			SessionID: "s1", Ordinal: 2, Role: "user",
+			Content: "delivery", ContentLength: 8, Timestamp: tsMidYear,
+			SourceSubtype: "harness_message",
+		},
+		Message{
+			SessionID: "s1", Ordinal: 3, Role: "assistant",
+			Content: "b", ContentLength: 1, Timestamp: tsMidYear,
+			HasToolUse: true, Model: "m1",
+		},
+		Message{
+			SessionID: "s1", Ordinal: 4, Role: "assistant",
+			Content: "c", ContentLength: 1, Timestamp: tsMidYear,
+			HasToolUse: true, Model: "m1",
+		},
+	)
+
+	// One typed prompt and three tool-use turns: ratio 3, bucket "2-5".
+	for name, model := range map[string]string{"unfiltered": "", "model filtered": "m1"} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := d.GetAnalyticsSessionShape(t.Context(),
+				AnalyticsFilter{From: "2024-01-01", To: "2024-12-31", Model: model})
+			requireNoError(t, err, "GetAnalyticsSessionShape")
+			got := map[string]int{}
+			for _, b := range resp.AutonomyDistribution {
+				got[b.Label] = b.Count
+			}
+			assert.Equal(t, 1, got["2-5"], "%v", resp.AutonomyDistribution)
+			assert.Equal(t, 0, got["1-2"], "%v", resp.AutonomyDistribution)
+		})
+	}
+}
+
 func TestActivityExcludesSystemUserMessages(t *testing.T) {
 	d := testDB(t)
 

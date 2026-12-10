@@ -2521,7 +2521,7 @@ func (db *DB) GetAnalyticsSessionShape(
 func autonomyChunkSQL(placeholders string) string {
 	return `SELECT session_id,
 		SUM(CASE WHEN role='user' AND is_system=0
-			AND source_subtype <> 'tool_result'
+			AND ` + CountsAsPromptSQL("source_subtype") + `
 			THEN 1 ELSE 0 END),
 		SUM(CASE WHEN role='assistant'
 			AND has_tool_use=1 THEN 1 ELSE 0 END)

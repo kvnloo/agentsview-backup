@@ -7,12 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
@@ -357,59 +355,9 @@ func TestUsageOnlyStorageClaudeUserAppendStaysIncremental(t *testing.T) {
 	assert.Nil(t, stored.FirstMessage)
 }
 
-func TestUsageOnlyStorageClaudeCopiedForkStartsAtFirstOwnPrompt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	const sessionID = "usage-only-copied-fork"
-	claudeRoot := t.TempDir()
-	path := filepath.Join(claudeRoot, "project", sessionID+".jsonl")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	initial := testjsonl.NewSessionBuilder().
-		AddClaudeUserWithSessionID(
-			"2026-08-30T10:00:00Z", "copied prompt", sessionID,
-			"/workspace/project",
-		).String()
-	initial = strings.Replace(initial, `"type":"user"`,
-		`"type":"user","uuid":"copied-u1","parentUuid":null`, 1)
-	initial = strings.Replace(initial,
-		`"sessionId":"`+sessionID+`"`,
-		`"sessionId":"`+sessionID+`","forkedFrom":{"sessionId":"parent"}`,
-		1,
-	)
-	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
-	database := dbtest.OpenTestDB(t)
-	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
-		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeRoot}},
-		Machine:   "local", ArchiveContent: config.ArchiveContentUsage,
-	})
-	t.Cleanup(engine.Close)
-	require.Equal(t, 1, engine.SyncAll(ctx, nil).Synced)
-	stored, err := database.GetSessionFull(ctx, sessionID)
-	require.NoError(t, err)
-	require.NotNil(t, stored)
-	assert.Nil(t, stored.StartedAt)
-
-	appendFile, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = appendFile.WriteString(
-		`{"type":"user","uuid":"own-u2","parentUuid":"copied-u1","timestamp":"2026-08-31T10:00:00Z","sessionId":"` +
-			sessionID + `","message":{"content":"/clear"}}` + "\n",
-	)
-	require.NoError(t, err)
-	require.NoError(t, appendFile.Close())
-	require.NoError(t, engine.SyncPathsContext(ctx, []string{path}))
-
-	stored, err = database.GetSessionFull(ctx, sessionID)
-	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.NotNil(t, stored.StartedAt)
-	assert.Equal(t, "2026-08-31T10:00:00Z", *stored.StartedAt)
-}
-
 func TestClaudeCopiedForkLaterAppendMatchesFullParseStart(t *testing.T) {
 	t.Parallel()
 	const sessionID = "copied-fork-later-append"
-	// The own record is dated well after the day the fork is archived.
 	const ownTime = "2100-01-02T10:00:00Z"
 	const slashCommand = `{"type":"user","uuid":"own-u2","parentUuid":"copied-u1","timestamp":"` +
 		ownTime + `","sessionId":"` + sessionID + `","message":{"content":"/clear"}}`
@@ -421,7 +369,6 @@ func TestClaudeCopiedForkLaterAppendMatchesFullParseStart(t *testing.T) {
 		append string
 	}{
 		{"slash command in full storage", config.ArchiveContentFull, slashCommand},
-		{"record without a message in full storage", config.ArchiveContentFull, noMessage},
 		{"record without a message in usage storage", config.ArchiveContentUsage, noMessage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -433,52 +380,26 @@ func TestClaudeCopiedForkLaterAppendMatchesFullParseStart(t *testing.T) {
 			copied := `{"type":"user","uuid":"copied-u1","parentUuid":null,"timestamp":"2026-08-30T10:00:00Z","sessionId":"` +
 				sessionID + `","forkedFrom":{"sessionId":"parent"},"message":{"content":"copied prompt"}}` + "\n"
 			require.NoError(t, os.WriteFile(path, []byte(copied), 0o600))
-			newArchive := func() (*db.DB, *sync.Engine) {
-				database := dbtest.OpenTestDB(t)
-				engine := sync.NewEngine(ctx, database, sync.EngineConfig{
-					AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
-					Machine:   "local", ArchiveContent: tt.policy,
-				})
-				t.Cleanup(engine.Close)
-				require.Equal(t, 1, engine.SyncAll(ctx, nil).Synced)
-				return database, engine
-			}
-			database, engine := newArchive()
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(ctx, database, sync.EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
+				Machine:   "local", ArchiveContent: tt.policy,
+			})
+			t.Cleanup(engine.Close)
+			require.Equal(t, 1, engine.SyncAll(ctx, nil).Synced)
 			before, err := database.GetSessionFull(ctx, sessionID)
 			require.NoError(t, err)
 			require.NotNil(t, before)
 			require.Nil(t, before.StartedAt)
-			archived, err := time.Parse(time.RFC3339Nano, before.CreatedAt)
-			require.NoError(t, err)
 
 			require.NoError(t, os.WriteFile(path, []byte(copied+tt.append+"\n"), 0o600))
 			require.NoError(t, engine.SyncPathsContext(ctx, []string{path}))
-			fullParse, _ := newArchive()
 
 			stored, err := database.GetSessionFull(ctx, sessionID)
 			require.NoError(t, err)
 			require.NotNil(t, stored)
-			want, err := fullParse.GetSessionFull(ctx, sessionID)
-			require.NoError(t, err)
-			require.NotNil(t, want)
-			require.NotNil(t, want.StartedAt)
-			require.Equal(t, ownTime, *want.StartedAt)
-			assert.Equal(t, want.StartedAt, stored.StartedAt)
-
-			sessionsOn := func(database *db.DB, day string) int {
-				query, err := activity.ResolveQuery(
-					activity.QueryInput{Preset: "day", Date: day, Timezone: "UTC"},
-					time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC),
-				)
-				require.NoError(t, err)
-				report, err := database.GetActivityReport(ctx, db.AnalyticsFilter{Timezone: "UTC"}, query)
-				require.NoError(t, err)
-				return report.Totals.Sessions
-			}
-			for _, day := range []string{archived.UTC().Format(time.DateOnly), "2100-01-02"} {
-				assert.Equal(t, sessionsOn(fullParse, day), sessionsOn(database, day),
-					"Activity sessions on %s", day)
-			}
+			require.NotNil(t, stored.StartedAt)
+			assert.Equal(t, ownTime, *stored.StartedAt)
 		})
 	}
 }

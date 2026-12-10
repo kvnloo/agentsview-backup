@@ -690,11 +690,13 @@ func TestCopySessionMetadataFromPreservesLabelsAndExternalParents(t *testing.T) 
 	t.Cleanup(func() { _ = destination.Close() })
 	insertSession(t, destination, "manager", "proj")
 	insertSession(t, destination, "worker", "proj")
-	for _, id := range []string{"relinked-worker", "unparsed-worker", "old-fork", "actual-launcher"} {
+	for _, id := range []string{"unparsed-worker", "old-fork", "actual-launcher"} {
 		insertSession(t, destination, id, "proj")
 	}
-	_, err = destination.SetSessionExternalParent(ctx, "relinked-worker", "actual-launcher")
-	require.NoError(t, err)
+	insertSession(t, destination, "relinked-worker", "proj", func(s *Session) {
+		s.LauncherHintKnown = true
+		s.LauncherSessionID = "actual-launcher"
+	})
 
 	require.NoError(t, destination.CopySessionMetadataFrom(t.Context(), sourcePath))
 

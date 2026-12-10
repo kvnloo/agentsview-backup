@@ -132,8 +132,7 @@ func TestClaudeLocalProviderPreservesFilenameIdentity(t *testing.T) {
 func TestClaudeUploadMarkedForkUsesAdoptedIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "renamed.jsonl")
 	content := `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"actual-child"}]}` + "\n" +
-		`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-child","isSidechain":false,"forkedFrom":{"sessionId":"parent"},"timestamp":"2026-01-01T10:00:00Z","message":{"content":"copied"}}` + "\n" +
-		`{"type":"user","uuid":"u2","parentUuid":"u1","sessionId":"actual-child","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"content":"own"}}` + "\n"
+		`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-child","isSidechain":false,"forkedFrom":{"sessionId":"parent"},"timestamp":"2026-01-01T10:00:00Z","message":{"content":"copied"}}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	provider, ok := NewProvider(AgentClaude, ProviderConfig{})
 	require.True(t, ok)

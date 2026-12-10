@@ -72,15 +72,8 @@ func TestHTTPSyncUpgradeReparsesClaudeLineage(t *testing.T) {
 	claudeDir := filepath.Join(remote.dir, "claude")
 	projectDir := filepath.Join(claudeDir, "proj")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
-	builder := testjsonl.NewSessionBuilder()
-	builder.AddRaw(testjsonl.ClaudeUserJSON("read file", "2026-07-28T12:00:00Z", "/work/app"))
-	builder.AddRaw(testjsonl.ClaudeAssistantJSON([]map[string]any{
-		{"type": "tool_use", "id": "r1", "name": "Read", "input": map[string]any{"file_path": "/work/lib/file.go"}},
-	}, "2026-07-28T12:01:00Z"))
-	builder.AddClaudeAssistantUsage("2026-07-28T12:01:01Z", "done", testjsonl.ClaudeAssistantUsage{
-		MessageID: "m1", RequestID: "req1", Model: "model-a", OutputTokens: 5,
-	})
-	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "s1.jsonl"), []byte(builder.String()), 0o600))
+	content := testjsonl.ClaudeUserJSON("read file", "2026-07-28T12:00:00Z", "/work/app") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "s1.jsonl"), []byte(content), 0o600))
 	remote.targets = TargetSet{Dirs: map[parser.AgentType][]string{parser.AgentClaude: {claudeDir}}}
 
 	database, hs := newMirrorSync(t, remote, t.TempDir())

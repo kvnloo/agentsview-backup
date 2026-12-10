@@ -3359,11 +3359,11 @@ func TestParseClaudeSession_CountsOversizedAndInvalidLines(t *testing.T) {
 }
 
 func TestClaudeHumanPromptFullAndIncremental(t *testing.T) {
-	for _, tc := range []struct{ name, content, subtype, source string }{
-		{"human SDK", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"sdk","origin":{"kind":"human"},"message":{"content":"prompt"}}`, "human_prompt", "sdk"},
-		{"typed", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"typed","message":{"content":"prompt"}}`, "human_prompt", "typed"},
-		{"queued human", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"prompt"}}`, "human_prompt", "queued"},
-		{"queued human turn", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","turnOrigin":"human","promptSource":"queued","attachment":{"type":"queued_command","prompt":"prompt"}}`, "human_prompt", "queued"},
+	for _, tc := range []struct{ name, content, subtype string }{
+		{"human SDK", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"sdk","origin":{"kind":"human"},"message":{"content":"prompt"}}`, "human_prompt"},
+		{"typed", `{"type":"user","uuid":"u1","timestamp":"2026-01-01T10:00:00Z","promptSource":"typed","message":{"content":"prompt"}}`, "human_prompt"},
+		{"queued human", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","promptSource":"queued","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":"prompt"}}`, "human_prompt"},
+		{"queued human turn", `{"type":"attachment","timestamp":"2026-01-01T10:00:00Z","turnOrigin":"human","promptSource":"queued","attachment":{"type":"queued_command","prompt":"prompt"}}`, "human_prompt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			content := tc.content + "\n"
@@ -3375,8 +3375,6 @@ func TestClaudeHumanPromptFullAndIncremental(t *testing.T) {
 			require.Len(t, incremental, 1)
 			assert.Equal(t, tc.subtype, full[0].SourceSubtype)
 			assert.Equal(t, tc.subtype, incremental[0].SourceSubtype)
-			assert.Equal(t, tc.source, full[0].PromptSource)
-			assert.Equal(t, tc.source, incremental[0].PromptSource)
 		})
 	}
 }

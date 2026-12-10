@@ -21,11 +21,11 @@ func TestClaudeLineageUpgradeActivity(t *testing.T) {
 	project := filepath.Join(root, "project")
 	require.NoError(t, os.MkdirAll(project, 0o700))
 	user := func(id, session, parent, extra string) string {
-		minute := map[string]string{"u1": "00", "u2": "03", "h1": "00", "h2": "04", "l1": "00", "l2": "05"}[id]
+		minute := map[string]string{"u1": "00", "u2": "03", "h1": "00", "h2": "04", "l1": "00"}[id]
 		return `{"type":"user","uuid":"` + id + `","parentUuid":` + parent + `,"timestamp":"2026-01-01T10:` + minute + `:00Z","sessionId":"` + session + `",` + extra + `"message":{"role":"user","content":"` + id + `"}}` + "\n"
 	}
 	for name, content := range map[string]string{
-		"original": user("u1", "original", "null", "") + user("l2", "original", `"u1"`, ""),
+		"original": user("u1", "original", "null", ""),
 		"fork":     user("u1", "fork", "null", `"forkedFrom":{"sessionId":"original"},`) + user("u2", "fork", `"u1"`, ""),
 		"helper": `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"helper"}]}` + "\n" +
 			user("h1", "helper", "null", `"promptSource":"sdk","origin":{"kind":"sdk"},`) + user("h2", "helper", `"h1"`, `"promptSource":"typed",`),
@@ -73,5 +73,5 @@ func TestClaudeLineageUpgradeActivity(t *testing.T) {
 	fork, err := database.GetSession(ctx, "fork")
 	require.NoError(t, err)
 	assert.Equal(t, 1, fork.UserMessageCount)
-	assert.Equal(t, 5, userMessages(), "the copied prompt and the delegated brief stop counting; the typed follow-up still does")
+	assert.Equal(t, 4, userMessages(), "the copied prompt and the delegated brief stop counting; the typed follow-up still does")
 }

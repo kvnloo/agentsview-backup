@@ -624,7 +624,7 @@ func TestClaudeIncrementalSessionIdentityTriggersFullParse(t *testing.T) {
 				"content": "copied",
 			},
 		})},
-		{"derived-from record", `{"type":"derived-from","v":1,"sessions":[]}`},
+		{"derived-from record", `{"type":"derived-from","v":1,"sessions":[{"id":"launcher","via":"subprocess","started":"identity-incremental"}]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

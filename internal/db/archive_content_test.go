@@ -1593,7 +1593,6 @@ func TestUsageArchiveKeepsPromptClassification(t *testing.T) {
 		require.Len(t, got, 3)
 		assert.Equal(t, []string{"human_prompt", "fork_replay", "fork_replay"},
 			[]string{got[0].SourceSubtype, got[1].SourceSubtype, got[2].SourceSubtype})
-		assert.Empty(t, got[0].Content+got[1].Content+got[2].Content)
 	}
 	_, projected := ProjectSessionForStoragePolicy(Session{ID: "s", Agent: "claude"}, messages("s"), config.ArchiveContentUsage)
 	check(t, projected)

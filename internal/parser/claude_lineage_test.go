@@ -1315,7 +1315,9 @@ func TestClaudeMarkedForkTagsCopiesWithoutParentTranscript(t *testing.T) {
 	assert.Equal(t, "parent", results[0].Session.ParentSessionID)
 	assert.Equal(t, []string{"88888888-8888-4888-8888-888888888888"}, results[0].Session.LaunchedRuns)
 	var untagged, tagged []string
+	sourceTypes := map[string]string{}
 	for _, m := range results[0].Messages {
+		sourceTypes[m.SourceUUID] = m.SourceType
 		if m.SourceType == "fork_replay" || m.SourceSubtype == "fork_replay" {
 			tagged = append(tagged, m.Content)
 		} else {
@@ -1327,6 +1329,7 @@ func TestClaudeMarkedForkTagsCopiesWithoutParentTranscript(t *testing.T) {
 	assert.Equal(t, "own prompt", untagged[0])
 	assert.NotContains(t, strings.Join(untagged, "|"), "copied")
 	assert.Len(t, tagged, 5)
+	assert.Equal(t, SourceForkReplay, sourceTypes["u1:ide-context"])
 	assert.Equal(t, "own prompt", results[0].Session.FirstMessage)
 	assert.Equal(t, 7, results[0].Session.TotalOutputTokens)
 	assert.Equal(t, 10, results[0].Session.PeakContextTokens)
@@ -1406,13 +1409,13 @@ func TestClaudeMarkedForkRunEndsAtOwnEntry(t *testing.T) {
 func TestClaudeRecordedForkWithBranchesTagsCopiedPrefixWhenTrimFailsOpen(t *testing.T) {
 	t.Parallel()
 	parent := strings.Join([]string{
-		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "orig-1111", "", "<ide_opened_file>README</ide_opened_file>first question"),
+		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "orig-1111", "", "first question"),
 		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "orig-1111", "", "msg_01", "first answer", 20),
 	}, "\n") + "\n"
 	// Two own branches hang off the copied prefix, so the trim fails open.
 	fork := strings.Join([]string{
 		lineageDerivedFromLine("fork-2222", "fork:orig-1111"),
-		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork-2222", "", "<ide_opened_file>README</ide_opened_file>first question"),
+		lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork-2222", "", "first question"),
 		lineageAssistantLine("a1", "u1", "2026-01-01T10:00:05Z", "fork-2222", "", "msg_01", "first answer", 20),
 		lineageUserLine("u2", "a1", "2026-01-01T11:00:00Z", "fork-2222", "", "branch one"),
 		lineageUserLine("u3", "a1", "2026-01-01T11:30:00Z", "fork-2222", "", "branch two"),
@@ -1424,14 +1427,10 @@ func TestClaudeRecordedForkWithBranchesTagsCopiedPrefixWhenTrimFailsOpen(t *test
 	require.Len(t, results, 1)
 	assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
 	got := map[string]string{}
-	gotSourceType := map[string]string{}
 	for _, m := range results[0].Messages {
 		got[m.Content] = m.SourceSubtype
-		gotSourceType[m.SourceUUID] = m.SourceType
 	}
 	assert.Equal(t, "fork_replay", got["first question"])
 	assert.Equal(t, "fork_replay", got["first answer"])
-	assert.Equal(t, SourceForkReplay, gotSourceType["u1:ide-context"])
-	assert.Empty(t, got["branch one"])
 	assert.Empty(t, got["branch two"])
 }

@@ -351,14 +351,26 @@ func runFrictionReviewHTTP(
 	if resp == nil {
 		return nil, fmt.Errorf("friction run: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
-		return nil, fmt.Errorf("friction run: HTTP %d: %s", resp.StatusCode, frictionRunErrorText(resp.Body))
+	if resp.StatusCode != http.StatusOK {
+		// A failed run still lists the days it saved before failing.
+		httpErr := fmt.Errorf("friction run: HTTP %d: %s", resp.StatusCode, frictionRunErrorText(resp.Body))
+		out, decErr := decodeFrictionRunReports(resp.Body)
+		if decErr != nil || len(out) == 0 {
+			return nil, httpErr
+		}
+		return out, httpErr
 	}
-	// The generated client reports every 409 as an error; its body is read below.
-	if err != nil && resp.StatusCode == http.StatusOK {
+	if err != nil {
 		return nil, fmt.Errorf("friction run: %w", err)
 	}
-	// A 409 also lists the days built before the stale one.
+	out, err := decodeFrictionRunReports(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("decoding friction run: %w", err)
+	}
+	return out, nil
+}
+
+func decodeFrictionRunReports(raw []byte) ([]frictionRunReport, error) {
 	var body struct {
 		Reports []struct {
 			Date    string         `json:"date"`
@@ -366,8 +378,8 @@ func runFrictionReviewHTTP(
 			Summary jsontext.Value `json:"summary"`
 		} `json:"reports"`
 	}
-	if err := json.Unmarshal(resp.Body, &body); err != nil {
-		return nil, fmt.Errorf("decoding friction run: %w", err)
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
 	}
 	out := make([]frictionRunReport, 0, len(body.Reports))
 	for _, r := range body.Reports {
@@ -376,9 +388,6 @@ func runFrictionReviewHTTP(
 			return nil, err
 		}
 		out = append(out, frictionRunReport{Date: r.Date, Written: r.Written, Summary: summary})
-	}
-	if resp.StatusCode == http.StatusConflict {
-		return out, fmt.Errorf("friction run: HTTP %d: %s", resp.StatusCode, frictionRunErrorText(resp.Body))
 	}
 	return out, nil
 }

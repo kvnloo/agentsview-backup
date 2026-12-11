@@ -2980,6 +2980,16 @@ agentsview friction unlink <fingerprint>
   existing day while keeping the sessions it already covered, and `--dry-run`
   to compute without writing. It prints one summary line per day, or the
   summary JSON with `--json`.
+- Before it builds a day, `friction run` reviews that day's sessions that haven't
+  been reviewed yet, such as ones synced while Friction Log was off. A dry run
+  reviews nothing.
+- When Friction Log is off, `friction run` in a terminal asks whether to turn it
+  on. Answering yes saves the setting, restarts the running server if there is
+  one, and runs the review. A restarted server also reviews your other sessions
+  in the background. It doesn't ask with `--dry-run`, `--json`, or
+  `--format json`, when the server can't restart itself, or when the archive
+  can't build digests; the error then says how to turn Friction Log on, or that
+  the archive doesn't support it.
 - `friction digest` prints the latest digest as Markdown unless you pass
   `--date` or a range; pass `--format json` to print the stored summary JSON.
 - `friction findings` lists stored findings, while `friction patterns` ranks

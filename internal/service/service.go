@@ -460,6 +460,10 @@ const SessionModelFilterAPIVersion = 59
 // per branch; older daemons ignore the request and return no branch totals.
 const UsageBranchBreakdownsAPIVersion = 68
 
+// RecentEditsCategoryAPIVersion is the first daemon API that applies the
+// recent file activity category filter; older daemons ignore it.
+const RecentEditsCategoryAPIVersion = 75
+
 // LauncherStartAPIVersion is the first daemon API that respects launcher start times.
 const LauncherStartAPIVersion = 46
 
@@ -610,10 +614,11 @@ type ToolCall struct {
 // RecentEditsFilter parameterises RecentEdits. Search matches a
 // case-insensitive file path substring; Limit counts files, not edits.
 type RecentEditsFilter struct {
-	Project string
-	Search  string
-	Limit   int
-	Offset  int
+	Project  string
+	Search   string
+	Category string // exact tool category; empty selects Edit and Write
+	Limit    int
+	Offset   int
 }
 
 // recentEditsPerFile matches the inline edit cap of GET /api/v1/recent-edits.

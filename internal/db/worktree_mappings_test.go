@@ -1697,6 +1697,8 @@ func createWorktreeMappingDBWithoutOriginalProject(
 	require.NoError(t, err, "open legacy sqlite")
 	defer conn.Close()
 	_, err = conn.ExecContext(t.Context(), `
+		CREATE TABLE stats (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		INSERT INTO stats (key, value) VALUES ('project_path_evidence_v1', '1');
 		CREATE TABLE worktree_project_mappings (
 			id INTEGER PRIMARY KEY,
 			machine TEXT NOT NULL,
@@ -1722,6 +1724,8 @@ func createOldWorktreeMappingDB(t *testing.T, path string, prefix string) {
 	require.NoError(t, err, "open old sqlite")
 	defer conn.Close()
 	_, err = conn.ExecContext(t.Context(), `
+		CREATE TABLE stats (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		INSERT INTO stats (key, value) VALUES ('project_path_evidence_v1', '1');
 		CREATE TABLE worktree_project_mappings (
 			id INTEGER PRIMARY KEY,
 			machine TEXT NOT NULL,

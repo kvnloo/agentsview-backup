@@ -13542,7 +13542,7 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				checkpoint, checkpointBlobs = nil, nil
 			}
 		}
-		identityObservation, hasIdentityObservation := e.projectIdentityObservationForWrite(pw, s)
+		identityObservation, hasIdentityObservation := e.projectIdentityObservationForFullParse(pw, s)
 		claudeSources, err := e.claudeSubagentWriteSources(ctx, pw)
 		if err != nil {
 			return preparedBatchItem{

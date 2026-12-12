@@ -3,6 +3,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,25 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
 )
+
+func TestProjectIdentityPathEvidence(t *testing.T) {
+	e := &Engine{machine: "machine"}
+	s := db.Session{ID: "session", Project: "project", Machine: "machine", Cwd: t.TempDir()}
+	for _, retry := range []bool{false, true} {
+		pw := pendingWrite{needsRetry: retry}
+		obs, ok := e.projectIdentityObservationForFullParse(pw, s)
+		require.True(t, ok)
+		assert.True(t, obs.PathExact)
+		encoded, err := json.Marshal(obs)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "PathExact")
+		obs, ok = e.projectIdentityObservationForWrite(pw, s)
+		require.True(t, ok)
+		assert.False(t, obs.PathExact)
+	}
+	_, ok := e.projectIdentityObservationForFullParse(pendingWrite{sourceIdentityUnverified: true}, s)
+	assert.False(t, ok)
+}
 
 func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
 	dir := t.TempDir()

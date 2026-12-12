@@ -120,6 +120,14 @@ func (e *Engine) projectIdentityObservationForWrite(
 	return obs, true
 }
 
+func (e *Engine) projectIdentityObservationForFullParse(pw pendingWrite, s db.Session) (export.ProjectIdentityObservation, bool) {
+	obs, ok := e.projectIdentityObservationForWrite(pw, s)
+	if ok && !obs.OriginImported {
+		obs.PathExact = true
+	}
+	return obs, ok
+}
+
 func (e *Engine) invalidateWrittenIdentityForCheckout(obs export.ProjectIdentityObservation) {
 	if obs.SessionID == "" && obs.RootPath == "" && obs.RepositoryPath == "" {
 		return

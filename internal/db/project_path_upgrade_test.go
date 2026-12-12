@@ -18,11 +18,12 @@ func TestProjectPathUpgradeRecoversFoldersWithoutRecordedRemote(t *testing.T) {
 	d, err := OpenIsolatedContext(ctx, dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
+	id := func(folder string) string { return strings.Fields(folder)[0] }
 	for _, folder := range []string{"/work/first ", "/work/second "} {
-		require.NoError(t, d.UpsertSession(ctx, Session{ID: folder, Project: "p", Machine: "host", Agent: "codex", Cwd: folder}))
+		require.NoError(t, d.UpsertSession(ctx, Session{ID: id(folder), Project: "p", Machine: "host", Agent: "codex", Cwd: folder}))
 	}
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE sessions SET data_version=225; UPDATE session_project_identity_snapshots SET root_path=rtrim(session_id), worktree_root_path=rtrim(session_id), remote_resolution='resolved', git_remote='https://github.com/example/old', normalized_remote='github.com/example/old', key='old-key'; DELETE FROM stats WHERE key='project_path_evidence_v1'`)
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET data_version=225; UPDATE session_project_identity_snapshots SET root_path=(SELECT rtrim(cwd) FROM sessions WHERE id=session_id), worktree_root_path=(SELECT rtrim(cwd) FROM sessions WHERE id=session_id), remote_resolution='resolved', git_remote='https://github.com/example/old', normalized_remote='github.com/example/old', key='old-key'; DELETE FROM stats WHERE key='project_path_evidence_v1'`)
 		return err
 	}))
 	require.NoError(t, d.Close())
@@ -33,10 +34,10 @@ func TestProjectPathUpgradeRecoversFoldersWithoutRecordedRemote(t *testing.T) {
 	require.Equal(t, 2, pending)
 	for _, folder := range []string{"/work/first ", "/work/second "} {
 		t.Run(folder, func(t *testing.T) {
-			obs := export.ProjectIdentityObservation{SessionID: folder, Project: "p", Machine: "host", RootPath: "/discovered", PathExact: true}
+			obs := export.ProjectIdentityObservation{SessionID: id(folder), Project: "p", Machine: "host", RootPath: "/discovered", PathExact: true}
 			require.NoError(t, d.UpsertProjectIdentityObservation(ctx, obs))
 			var root, remote, key string
-			require.NoError(t, d.Reader().QueryRow(ctx, `SELECT root_path, git_remote, key FROM session_project_identity_snapshots WHERE session_id=?`, folder).Scan(&root, &remote, &key))
+			require.NoError(t, d.Reader().QueryRow(ctx, `SELECT root_path, git_remote, key FROM session_project_identity_snapshots WHERE session_id=?`, id(folder)).Scan(&root, &remote, &key))
 			require.Equal(t, folder, root)
 			require.Empty(t, remote)
 			require.NotEqual(t, "old-key", key)

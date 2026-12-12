@@ -977,18 +977,11 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		}
 		exact.WorktreeName = path.Base(cwd)
 		if resolution == string(export.ProjectResolutionResolved) && remote != "" {
-			if !recorded || exact.NormalizedRemote != remote {
-				return false, nil, nil
+			filled, err := fillPendingPathOrDropRemote(ctx, tx, exact, remote, recorded)
+			if err != nil || filled {
+				return filled, nil, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path=?, worktree_root_path=?, worktree_name=?, worktree_relationship=? WHERE session_id=?`, exact.RootPath, exact.WorktreeRootPath, exact.WorktreeName, exact.WorktreeRelationship, exact.SessionID); err != nil {
-				return false, nil, fmt.Errorf("filling pending project path: %w", err)
-			}
-			if err := upsertProjectIdentityObservationExec(ctx, tx, func(ctx context.Context, query string, args ...any) rowScanner {
-				return tx.QueryRowContext(ctx, query, args...)
-			}, exact); err != nil {
-				return false, nil, err
-			}
-			return true, nil, nil
+			resolution, key = string(export.ProjectResolutionUnknown), ""
 		}
 		if !(resolution == string(export.ProjectResolutionUnknown) && key == "") && !(resolution == string(export.ProjectResolutionAmbiguous) && recorded) {
 			return false, nil, nil
@@ -1072,6 +1065,31 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		promoted = &liveTouchPromotion{obs: normalized}
 	}
 	return true, promoted, nil
+}
+
+// fillPendingPathOrDropRemote fills the recovered path when the recorded remote
+// matches the snapshot's. Otherwise it drops the unverified remote and leaves
+// the snapshot with an unknown remote so the path can still be stored.
+func fillPendingPathOrDropRemote(
+	ctx context.Context,
+	tx *sql.Tx,
+	exact export.ProjectIdentityObservation,
+	remote string,
+	recorded bool,
+) (bool, error) {
+	if recorded && exact.NormalizedRemote == remote {
+		if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path=?, worktree_root_path=?, worktree_name=?, worktree_relationship=? WHERE session_id=?`, exact.RootPath, exact.WorktreeRootPath, exact.WorktreeName, exact.WorktreeRelationship, exact.SessionID); err != nil {
+			return false, fmt.Errorf("filling pending project path: %w", err)
+		}
+		return true, upsertProjectIdentityObservationExec(ctx, tx, func(ctx context.Context, query string, args ...any) rowScanner {
+			return tx.QueryRowContext(ctx, query, args...)
+		}, exact)
+	}
+	identity := export.BuildStoredProjectIdentity(export.ProjectIdentityInput{})
+	if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET git_remote='', git_remote_name='', normalized_remote='', remote_resolution='unknown', remote_candidate_count=0, key=?, key_source=? WHERE session_id=?`, identity.Key, identity.KeySource, exact.SessionID); err != nil {
+		return false, fmt.Errorf("dropping unverified remote: %w", err)
+	}
+	return false, nil
 }
 
 func projectPathPending(ctx context.Context, tx *sql.Tx, sessionID string) (bool, error) {

@@ -124,15 +124,6 @@ func (db *DB) openReaderDSN(dsn string) *sql.DB {
 }
 
 func configureSQLiteConnection(conn *sqlite3.SQLiteConn) error {
-	if err := conn.RegisterFunc("agentsview_stored_root", func(raw string) any {
-		p, ok := export.NormalizeStoredRootPath(raw)
-		if !ok {
-			return nil
-		}
-		return p
-	}, true); err != nil {
-		return err
-	}
 	if err := conn.RegisterFunc("agentsview_path_within", export.StoredRootWithin, true); err != nil {
 		return err
 	}

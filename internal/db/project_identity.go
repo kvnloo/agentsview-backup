@@ -975,7 +975,6 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		if err != nil {
 			return false, nil, err
 		}
-		exact.WorktreeName = path.Base(cwd)
 		if resolution == string(export.ProjectResolutionResolved) && remote != "" {
 			filled, err := fillPendingPathOrDropRemote(ctx, tx, exact, remote, recorded)
 			if err != nil || filled {
@@ -1212,9 +1211,6 @@ func writeSessionProjectIdentitySnapshotExec(
 	snapshot, err := normalizeProjectIdentityObservation(snapshot)
 	if err != nil {
 		return nil, err
-	}
-	if fromPending {
-		snapshot.WorktreeName = obs.WorktreeName
 	}
 	return upsertSessionProjectIdentitySnapshotExec(
 		ctx, tx, queryRow, snapshot, allowProjectCorrection, fromPending,

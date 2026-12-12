@@ -53,13 +53,6 @@ type pathEvidenceUpgrade struct {
 }
 
 func (db *DB) upgradeProjectPathEvidenceTx(ctx context.Context, tx *sql.Tx) error {
-	var populated bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions UNION ALL SELECT 1 FROM project_identity_observations LIMIT 1)`).Scan(&populated); err != nil {
-		return err
-	}
-	if !populated {
-		return nil
-	}
 	state, err := db.clearOldProjectPathSnapshots(ctx, tx)
 	if err != nil {
 		return err

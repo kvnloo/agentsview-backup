@@ -34,9 +34,9 @@ func TestProjectIdentityPathEvidence(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
+func TestLocalGitIdentityExactPaths(t *testing.T) {
 	dir := t.TempDir()
-	repo, spaced, linked := filepath.Join(dir, "repo"), filepath.Join(dir, "repo "), filepath.Join(dir, "linked")
+	repo, spaced := filepath.Join(dir, "repo"), filepath.Join(dir, "repo ")
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -45,8 +45,6 @@ func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
 	}
 	git("init", repo)
 	git("init", spaced)
-	git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
-	git("-C", repo, "worktree", "add", "-b", "linked", linked)
 	for _, sub := range []string{"sub1", "sub2"} {
 		require.NoError(t, os.Mkdir(filepath.Join(repo, sub), 0755))
 	}
@@ -67,10 +65,6 @@ func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
 	_, s1 := ref(filepath.Join(repo, "sub1"))
 	_, s2 := ref(filepath.Join(repo, "sub2"))
 	assert.Equal(t, s1.Identity.RootKey, s2.Identity.RootKey)
-	_, w := ref(linked)
-	assert.Equal(t, a.Identity.RepositoryKey, w.Identity.RepositoryKey)
-	assert.Equal(t, a.Identity.Key, w.Identity.Key)
-	assert.NotEqual(t, a.Identity.RootKey, w.Identity.RootKey)
 	e = &Engine{machine: "machine"}
 	for _, p := range []string{repo, spaced} {
 		git("-C", p, "remote", "add", "origin", "https://example.com/org/repo.git")

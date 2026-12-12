@@ -15,7 +15,7 @@ import (
 // zencoderCwdRe extracts the working directory from a Zencoder
 // system message's environment block.
 var zencoderCwdRe = regexp.MustCompile(
-	`Working directory:\s+(.+)`,
+	`Working directory:[\t ]([^\r\n]*)`,
 )
 
 // zencoderSessionIDRe extracts a subagent session ID from a

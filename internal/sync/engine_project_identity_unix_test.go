@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
 )
 
@@ -29,19 +30,19 @@ func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
 	for _, sub := range []string{"sub1", "sub2"} {
 		require.NoError(t, os.Mkdir(filepath.Join(repo, sub), 0755))
 	}
-	ref := func(cwd string) (localGitIdentity, export.ProjectReference) {
+	e := &Engine{machine: "machine"}
+	ref := func(cwd string) (export.ProjectIdentityObservation, export.ProjectReference) {
 		t.Helper()
-		d := discoverLocalGitIdentity(cwd, func(string) bool { return true })
-		require.NotEmpty(t, d.rootPath)
-		selection := export.ResolveRemoteSelection(d.remotes)
-		obs := export.ProjectIdentityObservation{Project: "project", Machine: "machine", RootPath: d.rootPath, RepositoryPath: d.repositoryPath, WorktreeRootPath: d.rootPath, WorktreeRelationship: d.worktreeKind, GitRemote: selection.Raw, RemoteResolution: selection.Resolution}
+		obs, ok := e.projectIdentityObservation(db.Session{ID: cwd, Project: "project", Machine: "machine", Cwd: cwd})
+		require.True(t, ok)
+		require.NotEmpty(t, obs.RootPath)
 		r := export.ResolveProjectReferenceFromObservation(obs, export.IdentityScope{ArchiveID: "archive", ArchiveSalt: "salt"})
 		require.NotNil(t, r.Identity)
-		return d, r
+		return obs, r
 	}
 	_, a := ref(repo)
 	d, b := ref(spaced)
-	assert.Equal(t, spaced, d.rootPath)
+	assert.Equal(t, spaced, d.RootPath)
 	assert.NotEqual(t, a.Identity.RepositoryKey, b.Identity.RepositoryKey)
 	_, s1 := ref(filepath.Join(repo, "sub1"))
 	_, s2 := ref(filepath.Join(repo, "sub2"))
@@ -50,6 +51,7 @@ func TestLocalGitIdentityExactPathsAndWorktree(t *testing.T) {
 	assert.Equal(t, a.Identity.RepositoryKey, w.Identity.RepositoryKey)
 	assert.Equal(t, a.Identity.Key, w.Identity.Key)
 	assert.NotEqual(t, a.Identity.RootKey, w.Identity.RootKey)
+	e = &Engine{machine: "machine"}
 	for _, p := range []string{repo, spaced} {
 		git("-C", p, "remote", "add", "origin", "https://example.com/org/repo.git")
 	}

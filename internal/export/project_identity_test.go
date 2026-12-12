@@ -1249,3 +1249,48 @@ func TestStoredRootPathPreservesFolderNames(t *testing.T) {
 	assert.Empty(t, remote.Identity.RootKey)
 	assert.NotEmpty(t, remote.Identity.RepositoryKey)
 }
+
+func TestLegacyPathEvidence(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{` /work/a\b `, "/work/a/b"},
+		{"/work/proj ", "/work/proj"},
+		{`C:\work\repo`, "C:/work/repo"},
+	} {
+		got, ok := LegacyStoredRootPath(tc.raw)
+		require.True(t, ok)
+		assert.Equal(t, tc.want, got)
+	}
+	_, ok := LegacyStoredRootPath("relative")
+	assert.False(t, ok)
+
+	scope := IdentityScope{ArchiveID: "archive", ArchiveSalt: "salt", MachineID: "machine"}
+	root, repo, worktree := LegacyLocalKeys(`/work/a\b `, scope)
+	assert.Equal(t, scopedProjectKey("r1", "agentsview/root/v1", "salt", "archive", "machine", "/work/a/b"), root)
+	assert.Equal(t, scopedProjectKey("repo1", "agentsview/repository/root/v1", "salt", "archive", "machine", "/work/a/b"), repo)
+	assert.Equal(t, scopedProjectKey("wt1", "agentsview/worktree/v1", "salt", "archive", "machine", "/work/a/b"), worktree)
+	scope.MachineID = "other"
+	other, _, _ := LegacyLocalKeys(`/work/a\b `, scope)
+	assert.NotEqual(t, root, other)
+	scope.MachineID = ""
+	root, repo, worktree = LegacyLocalKeys("/work/a", scope)
+	assert.Empty(t, root)
+	assert.Empty(t, repo)
+	assert.Empty(t, worktree)
+}
+
+func TestStoredRootWithin(t *testing.T) {
+	for _, tc := range []struct {
+		root, child string
+		want        bool
+	}{
+		{"/a/b", "/a/b", true},
+		{"/a/b", "/a/b/c", true},
+		{"/a/b", "/a/bc", false},
+		{"/", "/a", true},
+		{"C:/", "C:/a", true},
+		{"/a", `/a\b`, false},
+		{" ", "/a", false},
+	} {
+		assert.Equal(t, tc.want, StoredRootWithin(tc.root, tc.child), "%q, %q", tc.root, tc.child)
+	}
+}

@@ -588,6 +588,54 @@ func NormalizeStoredRootPath(raw string) (normalized string, ok bool) {
 	return filepath.ToSlash(cleaned), true
 }
 
+// StoredRootWithin reports whether child is root or lies below it.
+func StoredRootWithin(root, child string) bool {
+	root, ok := NormalizeStoredRootPath(root)
+	if !ok {
+		return false
+	}
+	child, ok = NormalizeStoredRootPath(child)
+	if !ok {
+		return false
+	}
+	return child == root || strings.HasPrefix(child, strings.TrimSuffix(root, "/")+"/")
+}
+
+// LegacyStoredRootPath reproduces the path normalization used by old archives.
+func LegacyStoredRootPath(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "://") {
+		return "", false
+	}
+	if looksWindowsDrivePath(raw) {
+		return normalizeWindowsDriveRootPath(raw), true
+	}
+	if looksRemotePrefixed(raw) {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(raw, "\\", "/"), "/")), true
+	}
+	if !filepath.IsAbs(raw) {
+		return "", false
+	}
+	return filepath.ToSlash(filepath.Clean(raw)), true
+}
+
+// LegacyLocalKeys returns the local keys an old archive used for a collapsed path.
+func LegacyLocalKeys(raw string, scope IdentityScope) (root, repo, worktree string) {
+	if strings.TrimSpace(scope.ArchiveID) == "" || strings.TrimSpace(scope.ArchiveSalt) == "" || strings.TrimSpace(scope.MachineID) == "" {
+		return "", "", ""
+	}
+	p, ok := LegacyStoredRootPath(raw)
+	if !ok {
+		return "", "", ""
+	}
+	return scopedProjectKey("r1", "agentsview/root/v1", scope.ArchiveSalt, scope.ArchiveID, scope.MachineID, p),
+		scopedProjectKey("repo1", "agentsview/repository/root/v1", scope.ArchiveSalt, scope.ArchiveID, scope.MachineID, p),
+		scopedProjectKey("wt1", "agentsview/worktree/v1", scope.ArchiveSalt, scope.ArchiveID, scope.MachineID, p)
+}
+
 func BuildProjectIdentity(input ProjectIdentityInput) StoredProjectIdentity {
 	if normalized, ok := NormalizeGitRemote(input.GitRemote); ok {
 		return StoredProjectIdentity{

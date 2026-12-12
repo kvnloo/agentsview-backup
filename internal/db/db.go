@@ -1869,6 +1869,9 @@ func openFreshIsolated(ctx context.Context, path, writerDSN, readerDSN string) (
 	if err := d.setDataVersion(ctx); err != nil {
 		return closeOnError(fmt.Errorf("setting data version: %w", err))
 	}
+	if err := d.Update(ctx, func(tx *sql.Tx) error { return markProjectPathEvidenceCurrent(ctx, tx) }); err != nil {
+		return closeOnError(fmt.Errorf("marking project path evidence: %w", err))
+	}
 	return d, nil
 }
 
@@ -2056,6 +2059,11 @@ func open(
 		if err := d.preparePRLinksBackfill(ctx, progress, options.deferPRLinksBackfill); err != nil {
 			return closeOnError(fmt.Errorf("backfilling pull request links: %w", err))
 		}
+	}
+
+	progress.report("Upgrading project paths")
+	if err := d.upgradeProjectPathEvidence(ctx); err != nil {
+		return closeOnError(fmt.Errorf("upgrading project path evidence: %w", err))
 	}
 
 	if err := d.prepareToolIndexLocked(ctx, progress, options.deferToolIndex); err != nil {

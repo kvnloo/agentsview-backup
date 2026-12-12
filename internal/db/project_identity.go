@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -941,22 +942,15 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		if !normalized.PathExact {
 			return false, nil, nil
 		}
-		var cwd, resolution, remote string
-		if err := tx.QueryRowContext(ctx, `SELECT s.cwd, p.remote_resolution, p.normalized_remote
+		var cwd, resolution, remote, key string
+		if err := tx.QueryRowContext(ctx, `SELECT s.cwd, p.remote_resolution, p.normalized_remote, p.key
 			FROM sessions s JOIN session_project_identity_snapshots p ON p.session_id = s.id
-			WHERE s.id = ?`, normalized.SessionID).Scan(&cwd, &resolution, &remote); err != nil {
+			WHERE s.id = ?`, normalized.SessionID).Scan(&cwd, &resolution, &remote, &key); err != nil {
 			return false, nil, fmt.Errorf("reading pending project path: %w", err)
 		}
 		_, usable := export.NormalizeStoredRootPath(cwd)
 		recorded := normalized.SourceRecorded && normalized.GitRemote != ""
-		// Cases that need a replacement or a path fill remain guarded until
-		// those writes can preserve the old aggregate evidence.
-		none := !usable || (resolution == string(export.ProjectResolutionAmbiguous) && !recorded) ||
-			(resolution == string(export.ProjectResolutionResolved) && remote != "" && (!recorded || normalized.NormalizedRemote != remote))
-		if !none {
-			return false, nil, nil
-		}
-		if recorded && resolution == string(export.ProjectResolutionResolved) && remote != "" && normalized.NormalizedRemote != remote {
+		if recorded && remote != "" && normalized.NormalizedRemote != remote {
 			if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET recorded_git_remote = ? WHERE session_id = ?`, normalized.GitRemote, normalized.SessionID); err != nil {
 				return false, nil, fmt.Errorf("saving recorded repository URL: %w", err)
 			}
@@ -964,10 +958,46 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		if _, err := tx.ExecContext(ctx, `DELETE FROM project_path_pending WHERE session_id = ?`, normalized.SessionID); err != nil {
 			return false, nil, fmt.Errorf("clearing pending project path: %w", err)
 		}
-		return false, nil, nil
+		if !usable {
+			return false, nil, nil
+		}
+		exact := export.ProjectIdentityObservation{
+			SessionID: normalized.SessionID, Project: normalized.Project, Machine: normalized.Machine,
+			SourceArchiveID: normalized.SourceArchiveID, SourceArchiveSalt: normalized.SourceArchiveSalt,
+			RootPath: cwd, WorktreeRootPath: cwd, WorktreeName: path.Base(cwd),
+			WorktreeRelationship: export.WorktreeUnknown, CheckoutState: export.CheckoutUnknown,
+			RemoteResolution: export.ProjectResolutionUnknown, ObservedAt: normalized.ObservedAt,
+		}
+		if recorded {
+			exact = export.WithRecordedGitRemote(exact, normalized.GitRemote)
+		}
+		exact, err = normalizeProjectIdentityObservation(exact)
+		if err != nil {
+			return false, nil, err
+		}
+		exact.WorktreeName = path.Base(cwd)
+		if resolution == string(export.ProjectResolutionResolved) && remote != "" {
+			if !recorded || exact.NormalizedRemote != remote {
+				return false, nil, nil
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path=?, worktree_root_path=?, worktree_name=?, worktree_relationship=? WHERE session_id=?`, exact.RootPath, exact.WorktreeRootPath, exact.WorktreeName, exact.WorktreeRelationship, exact.SessionID); err != nil {
+				return false, nil, fmt.Errorf("filling pending project path: %w", err)
+			}
+			if err := upsertProjectIdentityObservationExec(ctx, tx, func(ctx context.Context, query string, args ...any) rowScanner {
+				return tx.QueryRowContext(ctx, query, args...)
+			}, exact); err != nil {
+				return false, nil, err
+			}
+			return true, nil, nil
+		}
+		if !(resolution == string(export.ProjectResolutionUnknown) && key == "") && !(resolution == string(export.ProjectResolutionAmbiguous) && recorded) {
+			return false, nil, nil
+		}
+		normalized = exact
 	}
+
 	if !recordedProject {
-		normalized, err = db.attributeRepositoryObservationTx(ctx, tx, normalized, snapshotProject)
+		normalized, err = db.attributeRepositoryObservationTx(ctx, tx, normalized, snapshotProject, pending)
 		if err != nil {
 			return false, nil, err
 		}
@@ -1033,7 +1063,7 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 			return tx.QueryRowContext(ctx, query, args...)
 		},
 		normalized, snapshotProject, sessionInserted,
-		allowSnapshotProjectCorrection,
+		allowSnapshotProjectCorrection, pending,
 	)
 	if err != nil {
 		return false, nil, err
@@ -1141,6 +1171,7 @@ func writeSessionProjectIdentitySnapshotExec(
 	snapshotProject string,
 	sessionInserted bool,
 	allowProjectCorrection bool,
+	fromPending bool,
 ) (*liveTouchPromotion, error) {
 	snapshotProject = strings.TrimSpace(snapshotProject)
 	if snapshotProject == "" {
@@ -1164,8 +1195,11 @@ func writeSessionProjectIdentitySnapshotExec(
 	if err != nil {
 		return nil, err
 	}
+	if fromPending {
+		snapshot.WorktreeName = obs.WorktreeName
+	}
 	return upsertSessionProjectIdentitySnapshotExec(
-		ctx, tx, queryRow, snapshot, allowProjectCorrection,
+		ctx, tx, queryRow, snapshot, allowProjectCorrection, fromPending,
 	)
 }
 
@@ -1397,6 +1431,7 @@ func upsertSessionProjectIdentitySnapshotExec(
 	queryRow contextQueryRow,
 	obs export.ProjectIdentityObservation,
 	allowProjectCorrection bool,
+	fromPending bool,
 ) (*liveTouchPromotion, error) {
 	if obs.SessionID == "" {
 		return nil, nil
@@ -1556,7 +1591,7 @@ func upsertSessionProjectIdentitySnapshotExec(
 	if err != nil {
 		return nil, fmt.Errorf("upserting session project identity snapshot: %w", err)
 	}
-	if existingMachine != "" && existingRemote == "" && obs.SourceRecorded {
+	if existingMachine != "" && existingRemote == "" && obs.SourceRecorded && !(fromPending && existingRoot == "") {
 		// Reconcile the old evidence key across source and effective labels,
 		// even if the checkout disappeared and discovery now returns cwd.
 		if err := reconcileProjectIdentityAggregateKeyExec(

@@ -224,7 +224,7 @@ func (r *repositoryProjectResolver) resolve(ctx context.Context, c repositoryPro
 	return name, name.project == "", err
 }
 
-func (r *repositoryProjectResolver) apply(ctx context.Context, c repositoryProjectCandidate, name repositoryProjectName) error {
+func (r *repositoryProjectResolver) apply(ctx context.Context, c repositoryProjectCandidate, name repositoryProjectName, preserveEmptyRoot bool) error {
 	if _, err := r.tx.ExecContext(ctx, `INSERT INTO repository_project_names (normalized_remote, project, reason)
 		VALUES (?, ?, ?) ON CONFLICT(normalized_remote) DO NOTHING`, c.remote, name.project, name.reason); err != nil {
 		return err
@@ -236,13 +236,17 @@ func (r *repositoryProjectResolver) apply(ctx context.Context, c repositoryProje
 	if _, err := updateSessionProjectTx(ctx, r.tx, c.worktreeMappingSessionUpdate, true); err != nil {
 		return err
 	}
+	// A cleared snapshot cannot justify rebuilding independent empty-root evidence.
+	if preserveEmptyRoot {
+		return nil
+	}
 	return reconcileSessionProjectIdentityAggregatesTx(ctx, r.tx, c.id, []string{c.currentProject, name.project})
 }
 
 // Resolve the effective label before publishing aggregate evidence. Snapshot
 // reconciliation must see both the final session project and the new remote
 // observation, especially when repairing older root-only evidence.
-func (db *DB) attributeRepositoryObservationTx(ctx context.Context, tx *sql.Tx, obs export.ProjectIdentityObservation, sourceProject string) (export.ProjectIdentityObservation, error) {
+func (db *DB) attributeRepositoryObservationTx(ctx context.Context, tx *sql.Tx, obs export.ProjectIdentityObservation, sourceProject string, preserveEmptyRoot bool) (export.ProjectIdentityObservation, error) {
 	if !obs.SourceRecorded || obs.SessionID == "" || obs.Project != sourceProject ||
 		obs.WorktreeRelationship != export.WorktreeUnknown {
 		return obs, nil
@@ -272,7 +276,7 @@ func (db *DB) attributeRepositoryObservationTx(ctx context.Context, tx *sql.Tx, 
 	if err != nil || name.project == "" {
 		return obs, err
 	}
-	if err := r.apply(ctx, c, name); err != nil {
+	if err := r.apply(ctx, c, name, preserveEmptyRoot); err != nil {
 		return obs, err
 	}
 	obs.Project = name.project
@@ -298,7 +302,7 @@ func (db *DB) applyRecordedRepositoryProjectTx(ctx context.Context, tx *sql.Tx, 
 			return err
 		}
 		if name.project != "" {
-			if err := r.apply(ctx, c, name); err != nil {
+			if err := r.apply(ctx, c, name, false); err != nil {
 				return err
 			}
 		}
@@ -385,7 +389,7 @@ func (db *DB) repairRepositoryProjectsTx(ctx context.Context, tx *sql.Tx, projec
 				return report, err
 			}
 			if name.project != "" {
-				if err := r.apply(ctx, c, name); err != nil {
+				if err := r.apply(ctx, c, name, false); err != nil {
 					return report, err
 				}
 			}

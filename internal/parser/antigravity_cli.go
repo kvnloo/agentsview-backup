@@ -1001,9 +1001,7 @@ func demoteUnauthoredAntigravityCLINudges(
 }
 
 func sameAntigravityWorkspace(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
 		return false
 	}
 	if ca, cb := canonicalAntigravityWorkspace(a), canonicalAntigravityWorkspace(b); ca != "" && cb != "" {
@@ -1280,7 +1278,7 @@ func collectAntigravityHistoryMessages(
 			normalizedAntigravityPrompt(display) == antigravityCLINoToolCallNudge {
 			untaggedNudges = append(untaggedNudges, antigravityUntaggedNudgeRow{
 				timestamp: time.UnixMilli(tsMS),
-				workspace: strings.TrimSpace(gjson.GetBytes(line, "workspace").Str),
+				workspace: gjson.GetBytes(line, "workspace").Str,
 			})
 		}
 	}

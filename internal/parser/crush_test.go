@@ -43,6 +43,16 @@ const crushTestSchema = `
 	CREATE INDEX idx_messages_session_id ON messages (session_id);
 `
 
+func TestCrushRegistryPreservesPathSpaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "projects.json")
+	registry := `{"projects":[{"path":"/work/repo","data_dir":"/data/repo"},{"path":"/work/repo ","data_dir":"/data/repo "},{"path":"  ","data_dir":"  "}]}`
+	require.NoError(t, os.WriteFile(path, []byte(registry), 0o600))
+	dirs, mapping, err := readCrushProjects(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/data/repo", "/data/repo "}, dirs)
+	assert.Equal(t, map[string]string{"/data/repo": "/work/repo", "/data/repo ": "/work/repo "}, mapping)
+}
+
 type crushTestFixture struct {
 	projectDir string
 	dataDir    string

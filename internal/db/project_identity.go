@@ -934,8 +934,37 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		return false, nil, err
 	}
 	pending, err := projectPathPending(ctx, tx, normalized.SessionID)
-	if err != nil || pending {
+	if err != nil {
 		return false, nil, err
+	}
+	if pending {
+		if !normalized.PathExact {
+			return false, nil, nil
+		}
+		var cwd, resolution, remote string
+		if err := tx.QueryRowContext(ctx, `SELECT s.cwd, p.remote_resolution, p.normalized_remote
+			FROM sessions s JOIN session_project_identity_snapshots p ON p.session_id = s.id
+			WHERE s.id = ?`, normalized.SessionID).Scan(&cwd, &resolution, &remote); err != nil {
+			return false, nil, fmt.Errorf("reading pending project path: %w", err)
+		}
+		_, usable := export.NormalizeStoredRootPath(cwd)
+		recorded := normalized.SourceRecorded && normalized.GitRemote != ""
+		// Cases that need a replacement or a path fill remain guarded until
+		// those writes can preserve the old aggregate evidence.
+		none := !usable || (resolution == string(export.ProjectResolutionAmbiguous) && !recorded) ||
+			(resolution == string(export.ProjectResolutionResolved) && remote != "" && (!recorded || normalized.NormalizedRemote != remote))
+		if !none {
+			return false, nil, nil
+		}
+		if recorded && resolution == string(export.ProjectResolutionResolved) && remote != "" && normalized.NormalizedRemote != remote {
+			if _, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET recorded_git_remote = ? WHERE session_id = ?`, normalized.GitRemote, normalized.SessionID); err != nil {
+				return false, nil, fmt.Errorf("saving recorded repository URL: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM project_path_pending WHERE session_id = ?`, normalized.SessionID); err != nil {
+			return false, nil, fmt.Errorf("clearing pending project path: %w", err)
+		}
+		return false, nil, nil
 	}
 	if !recordedProject {
 		normalized, err = db.attributeRepositoryObservationTx(ctx, tx, normalized, snapshotProject)

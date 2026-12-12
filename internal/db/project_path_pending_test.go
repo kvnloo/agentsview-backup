@@ -70,3 +70,45 @@ func TestPendingProjectPathDoesNotAcceptDiscoveredEvidenceFromExactParse(t *test
 		return nil
 	}))
 }
+
+func TestPendingExactPathWithoutUsableEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, cwd, resolution, oldRemote, recorded, wantRecorded string
+	}{
+		{"unusable cwd", "relative", "unknown", "", "", ""},
+		{"ambiguous without remote", "/recorded", "ambiguous", "", "", ""},
+		{"remote without source URL", "/recorded", "resolved", "github.com/example/old", "", ""},
+		{"different recorded remote", "/recorded", "resolved", "github.com/example/old", "https://github.com/example/new", "https://github.com/example/new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			d := testDB(t)
+			require.NoError(t, d.UpsertSession(ctx, Session{ID: "s", Project: "p", Machine: "host", Agent: "codex", Cwd: tc.cwd}))
+			require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path='', remote_resolution=?, normalized_remote=? WHERE session_id='s'`, tc.resolution, tc.oldRemote)
+				if err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `INSERT INTO project_path_pending(session_id) VALUES ('s')`)
+				return err
+			}))
+			obs := export.ProjectIdentityObservation{SessionID: "s", Project: "p", Machine: "host", RootPath: "/discovered", GitRemote: tc.recorded, SourceRecorded: tc.recorded != "", PathExact: true, ObservedAt: time.Now().UTC()}
+			require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+				applied, promotion, err := d.upsertProjectIdentityObservationWithSnapshotProjectTxContext(ctx, tx, obs, "p", false, false, false)
+				require.NoError(t, err)
+				require.False(t, applied)
+				require.Nil(t, promotion)
+				var pending, aggregates int
+				var root, recorded string
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM project_path_pending WHERE session_id='s'`).Scan(&pending))
+				require.Zero(t, pending)
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM project_identity_observations`).Scan(&aggregates))
+				require.Zero(t, aggregates)
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT root_path, recorded_git_remote FROM session_project_identity_snapshots WHERE session_id='s'`).Scan(&root, &recorded))
+				require.Empty(t, root)
+				require.Equal(t, tc.wantRecorded, recorded)
+				return nil
+			}))
+		})
+	}
+}

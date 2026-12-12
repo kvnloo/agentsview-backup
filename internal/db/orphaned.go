@@ -1384,6 +1384,14 @@ func (d *DB) CopySessionMetadataFrom(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var sourceMarked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM old_db.stats WHERE key = 'project_path_evidence_v1' AND value = '1')`).Scan(&sourceMarked); err != nil {
+		return fmt.Errorf("checking source path evidence: %w", err)
+	}
+	if !sourceMarked {
+		return fmt.Errorf("source archive has not upgraded project path evidence")
+	}
+
 	// Copy user-managed metadata from the quiesced old DB. User-owned
 	// deleted_at is copied for all rows. Legacy source_missing deletion state
 	// must not re-hide a row that the fresh sync revived after its source
@@ -1967,12 +1975,16 @@ func (d *DB) CopySessionMetadataFrom(
 					(trim(excluded.root_path) != '' AND excluded.root_path = session_project_identity_snapshots.root_path)
 					OR (trim(excluded.repository_path) != '' AND excluded.repository_path = session_project_identity_snapshots.repository_path)
 					OR (
-COALESCE(substr(agentsview_stored_root(session_project_identity_snapshots.root_path), 1, length((CASE WHEN substr(agentsview_stored_root(excluded.root_path), -1) = '/' THEN agentsview_stored_root(excluded.root_path) ELSE agentsview_stored_root(excluded.root_path) || '/' END))) = (CASE WHEN substr(agentsview_stored_root(excluded.root_path), -1) = '/' THEN agentsview_stored_root(excluded.root_path) ELSE agentsview_stored_root(excluded.root_path) || '/' END), 0)
-                        AND EXISTS (SELECT 1 FROM main.sessions s
-                          WHERE s.id = session_project_identity_snapshots.session_id
-                          AND COALESCE((agentsview_stored_root(s.cwd) = agentsview_stored_root(session_project_identity_snapshots.root_path) OR substr(agentsview_stored_root(s.cwd), 1, length((CASE WHEN substr(agentsview_stored_root(session_project_identity_snapshots.root_path), -1) = '/' THEN agentsview_stored_root(session_project_identity_snapshots.root_path) ELSE agentsview_stored_root(session_project_identity_snapshots.root_path) || '/' END))) = (CASE WHEN substr(agentsview_stored_root(session_project_identity_snapshots.root_path), -1) = '/' THEN agentsview_stored_root(session_project_identity_snapshots.root_path) ELSE agentsview_stored_root(session_project_identity_snapshots.root_path) || '/' END)), 0))
+agentsview_path_within(excluded.root_path, session_project_identity_snapshots.root_path)
+						AND EXISTS (SELECT 1 FROM main.sessions s
+							WHERE s.id = session_project_identity_snapshots.session_id
+							AND agentsview_path_within(session_project_identity_snapshots.root_path, s.cwd))
 					)
 				)
+			) AND NOT (
+				excluded.root_path = '' AND excluded.repository_path = '' AND excluded.worktree_root_path = ''
+				AND session_project_identity_snapshots.root_path != ''
+				AND excluded.normalized_remote = session_project_identity_snapshots.normalized_remote
 			) AND NOT (
 				-- An old placeholder with no identity key and no recorded root
 				-- carries no historical evidence, so it never replaces a
@@ -2275,6 +2287,19 @@ COALESCE(substr(agentsview_stored_root(session_project_identity_snapshots.root_p
 		oldDBHasTable(ctx, tx, "session_project_identity_snapshots") {
 		if err := reconcileRebuiltCheckoutRemotesTx(ctx, tx); err != nil {
 			return err
+		}
+	}
+	if oldDBHasTable(ctx, tx, "project_path_pending") {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO main.project_path_pending(session_id)
+			SELECT COALESCE(mapped.target_id, p.session_id)
+			FROM old_db.project_path_pending p
+			LEFT JOIN _codex_page_metadata mapped ON mapped.source_id = p.session_id
+			WHERE COALESCE(mapped.target_id, p.session_id) IN (
+				SELECT session_id FROM main.session_project_identity_snapshots
+				WHERE root_path = '' AND repository_path = '' AND worktree_root_path = ''
+			)`); err != nil {
+			return fmt.Errorf("copying pending project paths: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -3016,6 +3041,18 @@ func removeGeneratedIdentitySnapshotsWithoutSource(
 		WHERE session_id IN (SELECT id FROM `+tempIDsTable+`)
 		  AND `+missingSourceSnapshot); err != nil {
 		return fmt.Errorf("removing generated identity snapshots: %w", err)
+	}
+	// A generated snapshot is not fresh evidence for an orphan whose old
+	// snapshot is awaiting a source reparse.
+	if tempIDsTable == "_orphaned_ids" && oldDBHasTable(ctx, tx, "project_path_pending") {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM main.session_project_identity_snapshots
+			WHERE session_id IN (
+				SELECT ids.id FROM `+tempIDsTable+` ids
+				JOIN old_db.project_path_pending p ON p.session_id = ids.source_id
+			)`); err != nil {
+			return fmt.Errorf("removing generated pending snapshots: %w", err)
+		}
 	}
 	// Mapped orphans have no same-ID snapshot in the source. Preserve their
 	// archived evidence after removing the insert trigger's placeholder.

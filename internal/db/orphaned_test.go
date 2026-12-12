@@ -953,3 +953,63 @@ func TestCopyOrphanedDataKeepsStartCwd(t *testing.T) {
 	require.NoError(t, destination.getReader().QueryRowContext(ctx, `SELECT start_cwd FROM sessions WHERE id = 'orphan-start'`).Scan(&folder))
 	assert.Equal(t, "/work/start", folder)
 }
+
+func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		freshPath bool
+		dropTable bool
+		unmark    bool
+	}{
+		{name: "pending orphan"},
+		{name: "fresh path", freshPath: true},
+		{name: "source without pending table", dropTable: true},
+		{name: "unmarked source", unmark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "source.db")
+			source := testDBAtPath(t, path, "source")
+			require.NoError(t, source.UpsertSession(ctx, Session{ID: "s", Project: "p", Machine: "host", Agent: "codex", Cwd: "/old"}))
+			_, err := source.getWriter().ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path='', repository_path='', worktree_root_path='' WHERE session_id='s'; INSERT INTO project_path_pending VALUES ('s')`)
+			require.NoError(t, err)
+			if tc.dropTable {
+				_, err = source.getWriter().ExecContext(ctx, `DROP TABLE project_path_pending`)
+				require.NoError(t, err)
+			}
+			if tc.unmark {
+				_, err = source.getWriter().ExecContext(ctx, `DELETE FROM stats WHERE key='project_path_evidence_v1'`)
+				require.NoError(t, err)
+			}
+			require.NoError(t, source.Close())
+			dest := testDBAtPath(t, filepath.Join(dir, "dest.db"), "dest")
+			defer dest.Close()
+			if tc.freshPath {
+				require.NoError(t, dest.UpsertSession(ctx, Session{ID: "s", Project: "p", Machine: "host", Agent: "codex", Cwd: "/fresh"}))
+			} else {
+				_, err = dest.CopyOrphanedDataFrom(ctx, path)
+				require.NoError(t, err)
+			}
+			err = dest.CopySessionMetadataFrom(ctx, path)
+			if tc.unmark {
+				require.ErrorContains(t, err, "has not upgraded")
+				return
+			}
+			require.NoError(t, err)
+			var pending int
+			var root string
+			require.NoError(t, dest.getReader().QueryRowContext(ctx, `SELECT count(*) FROM project_path_pending WHERE session_id='s'`).Scan(&pending))
+			require.NoError(t, dest.getReader().QueryRowContext(ctx, `SELECT root_path FROM session_project_identity_snapshots WHERE session_id='s'`).Scan(&root))
+			if tc.freshPath {
+				require.Equal(t, "/fresh", root)
+				require.Zero(t, pending)
+			} else if tc.dropTable {
+				require.Zero(t, pending)
+			} else {
+				require.Empty(t, root)
+				require.Equal(t, 1, pending)
+			}
+		})
+	}
+}

@@ -2175,3 +2175,43 @@ func TestWriteSessionBatchPromotesCarriedStaleTouchesToLiveRemote(t *testing.T) 
 		assert.Equal(t, "example.com/org/wt-new", stored[0].Identity.NormalizedRemote, "session %s", id)
 	}
 }
+
+func TestCopyProjectIdentitySnapshotPathComparison(t *testing.T) {
+	cases := []struct {
+		name, oldRoot, freshRoot, cwd string
+		keepFresh                     bool
+	}{
+		{"literal backslash", `/work/a`, `/work/a\b`, `/work/a\b/sub`, false},
+		{"nested", `/work/a`, `/work/a/b`, `/work/a/b/sub`, true},
+		{"dot segment", `/work/a`, `/work/a/./b`, `/work/a/b/sub`, true},
+		{"drive case", `c:\work\a`, `C:/work/a/b`, `C:/work/a/b/sub`, true},
+		{"posix root", `/`, `/work/a`, `/work/a/sub`, true},
+		{"drive root", `C:\`, `C:/work/a`, `C:/work/a/sub`, true},
+		{"relative old", `work`, `/work/a`, `/work/a/sub`, false},
+		{"relative fresh", `/work`, `work/a`, `/work/a/sub`, false},
+		{"relative cwd", `/work`, `/work/a`, `work/a/sub`, false},
+		{"blank cwd", `/work`, `/work/a`, ` `, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			oldPath := filepath.Join(t.TempDir(), "old.db")
+			old, err := Open(ctx, oldPath)
+			require.NoError(t, err)
+			require.NoError(t, old.UpsertSession(ctx, Session{ID: "s", Project: "app", Machine: "host", Agent: "codex"}))
+			require.NoError(t, old.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{SessionID: "s", Project: "app", Machine: "host", RootPath: tc.oldRoot, GitRemote: "https://example.com/old.git", ObservedAt: time.Now()}))
+			require.NoError(t, old.Close())
+			fresh := testDB(t)
+			require.NoError(t, fresh.UpsertSession(ctx, Session{ID: "s", Project: "app", Machine: "host", Agent: "codex", Cwd: tc.cwd}))
+			require.NoError(t, fresh.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{SessionID: "s", Project: "app", Machine: "host", RootPath: tc.freshRoot, GitRemote: "https://example.com/new.git", GitRemoteName: "origin", ObservedAt: time.Now()}))
+			require.NoError(t, fresh.CopySessionMetadataFrom(ctx, oldPath))
+			snapshots, err := fresh.listSessionProjectIdentitySnapshots(ctx, []string{"s"})
+			require.NoError(t, err)
+			want := "https://example.com/old.git"
+			if tc.keepFresh {
+				want = "https://example.com/new.git"
+			}
+			assert.Equal(t, want, snapshots["s"].GitRemote)
+		})
+	}
+}

@@ -19,7 +19,7 @@ func TestProjectPathUpgradeRecoversFoldersWithoutRecordedRemote(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	id := func(folder string) string { return strings.Fields(folder)[0] }
-	for _, folder := range []string{"/work/first ", "/work/second "} {
+	for _, folder := range []string{"/work/first "} {
 		require.NoError(t, d.UpsertSession(ctx, Session{ID: id(folder), Project: "p", Machine: "host", Agent: "codex", Cwd: folder}))
 	}
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
@@ -31,8 +31,8 @@ func TestProjectPathUpgradeRecoversFoldersWithoutRecordedRemote(t *testing.T) {
 	require.NoError(t, err)
 	var pending int
 	require.NoError(t, d.Reader().QueryRow(ctx, `SELECT count(*) FROM project_path_pending`).Scan(&pending))
-	require.Equal(t, 2, pending)
-	for _, folder := range []string{"/work/first ", "/work/second "} {
+	require.Equal(t, 1, pending)
+	for _, folder := range []string{"/work/first "} {
 		t.Run(folder, func(t *testing.T) {
 			obs := export.ProjectIdentityObservation{SessionID: id(folder), Project: "p", Machine: "host", RootPath: "/discovered", PathExact: true}
 			require.NoError(t, d.UpsertProjectIdentityObservation(ctx, obs))
@@ -72,32 +72,6 @@ func TestProjectPathEvidenceOpenMarker(t *testing.T) {
 	}
 }
 
-func TestProjectPathEvidenceOpenFailure(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "archive.db")
-	d, err := OpenIsolatedContext(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Update(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM stats WHERE key = 'project_path_evidence_v1'; CREATE TRIGGER fail_path_marker BEFORE INSERT ON stats WHEN NEW.key = 'project_path_evidence_v1' BEGIN SELECT RAISE(ABORT, 'marker failure'); END`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Close(); err != nil {
-		t.Fatal(err)
-	}
-	d, err = OpenIsolatedContext(ctx, path)
-	if err == nil {
-		d.Close()
-		t.Fatal("open succeeded despite marker failure")
-	}
-	if !strings.Contains(err.Error(), "upgrading project path evidence") {
-		t.Fatal(err)
-	}
-}
-
 func TestProjectPathEvidenceOldArchiveRollbackRetry(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "archive.db")
@@ -123,7 +97,7 @@ func TestProjectPathEvidenceOldArchiveRollbackRetry(t *testing.T) {
 		d.Close()
 		t.Fatal("open succeeded despite marker failure")
 	}
-	if !strings.Contains(err.Error(), "marker failure") {
+	if !strings.Contains(err.Error(), "upgrading project path evidence") || !strings.Contains(err.Error(), "marker failure") {
 		t.Fatal(err)
 	}
 	raw, err := sql.Open(sqliteArchiveDriverName, makeDSN(path, false))

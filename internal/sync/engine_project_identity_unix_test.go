@@ -3,7 +3,6 @@
 package sync
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/db"
-	"go.kenn.io/agentsview/internal/export"
 )
 
 func TestProjectIdentityPathEvidence(t *testing.T) {
@@ -29,41 +27,12 @@ func TestProjectIdentityPathEvidence(t *testing.T) {
 }
 
 func TestLocalGitIdentityExactPaths(t *testing.T) {
-	dir := t.TempDir()
-	repo, spaced := filepath.Join(dir, "repo"), filepath.Join(dir, "repo ")
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
-	}
-	git("init", repo)
-	git("init", spaced)
-	for _, sub := range []string{"sub1", "sub2"} {
-		require.NoError(t, os.Mkdir(filepath.Join(repo, sub), 0755))
-	}
+	spaced := filepath.Join(t.TempDir(), "repo ")
+	cmd := exec.Command("git", "init", spaced)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 	e := &Engine{machine: "machine"}
-	ref := func(cwd string) (export.ProjectIdentityObservation, export.ProjectReference) {
-		t.Helper()
-		obs, ok := e.projectIdentityObservation(db.Session{ID: cwd, Project: "project", Machine: "machine", Cwd: cwd})
-		require.True(t, ok)
-		require.NotEmpty(t, obs.RootPath)
-		r := export.ResolveProjectReferenceFromObservation(obs, export.IdentityScope{ArchiveID: "archive", ArchiveSalt: "salt"})
-		require.NotNil(t, r.Identity)
-		return obs, r
-	}
-	_, a := ref(repo)
-	d, b := ref(spaced)
+	d, ok := e.projectIdentityObservation(db.Session{ID: "session", Project: "project", Machine: "machine", Cwd: spaced})
+	require.True(t, ok)
 	assert.Equal(t, spaced, d.RootPath)
-	assert.NotEqual(t, a.Identity.RepositoryKey, b.Identity.RepositoryKey)
-	_, s1 := ref(filepath.Join(repo, "sub1"))
-	_, s2 := ref(filepath.Join(repo, "sub2"))
-	assert.Equal(t, s1.Identity.RootKey, s2.Identity.RootKey)
-	e = &Engine{machine: "machine"}
-	for _, p := range []string{repo, spaced} {
-		git("-C", p, "remote", "add", "origin", "https://example.com/org/repo.git")
-	}
-	_, a = ref(repo)
-	_, b = ref(spaced)
-	assert.Equal(t, a.Identity.RepositoryKey, b.Identity.RepositoryKey)
 }

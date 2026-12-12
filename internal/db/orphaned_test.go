@@ -959,12 +959,10 @@ func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
 		name      string
 		freshPath bool
 		dropTable bool
-		unmark    bool
 	}{
 		{name: "pending orphan"},
 		{name: "fresh path", freshPath: true},
 		{name: "source without pending table", dropTable: true},
-		{name: "unmarked source", unmark: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -978,10 +976,6 @@ func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
 				_, err = source.getWriter().ExecContext(ctx, `DROP TABLE project_path_pending`)
 				require.NoError(t, err)
 			}
-			if tc.unmark {
-				_, err = source.getWriter().ExecContext(ctx, `DELETE FROM stats WHERE key='project_path_evidence_v1'`)
-				require.NoError(t, err)
-			}
 			require.NoError(t, source.Close())
 			dest := testDBAtPath(t, filepath.Join(dir, "dest.db"), "dest")
 			defer dest.Close()
@@ -992,10 +986,6 @@ func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
 				require.NoError(t, err)
 			}
 			err = dest.CopySessionMetadataFrom(ctx, path)
-			if tc.unmark {
-				require.ErrorContains(t, err, "has not upgraded")
-				return
-			}
 			require.NoError(t, err)
 			var pending int
 			var root string
@@ -1012,6 +1002,18 @@ func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCopySessionMetadataRejectsUnupgradedSource(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "source.db")
+	source := testDBAtPath(t, path, "source")
+	_, err := source.getWriter().ExecContext(ctx, `DELETE FROM stats WHERE key='project_path_evidence_v1'`)
+	require.NoError(t, err)
+	require.NoError(t, source.Close())
+	dest := testDB(t)
+	require.ErrorContains(t, dest.CopySessionMetadataFrom(ctx, path), "has not upgraded")
 }
 
 func TestCopyPendingPathForMappedCodexPage(t *testing.T) {

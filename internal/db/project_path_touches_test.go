@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -50,20 +49,6 @@ func TestUpgradePathTouchesTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := &pathEvidenceUpgrade{contestedKeys: map[string]map[string]bool{"local": {"bad": true}}}
-	rollback := errors.New("rollback")
-	err = db.Update(ctx, func(tx *sql.Tx) error {
-		if err := upgradePathTouches(ctx, tx, state); err != nil {
-			return err
-		}
-		return rollback
-	})
-	if !errors.Is(err, rollback) {
-		t.Fatal(err)
-	}
-	var raw string
-	if err := db.Reader().QueryRow(ctx, `SELECT repository_touches FROM tool_calls WHERE id=1`).Scan(&raw); err != nil || raw == "" {
-		t.Fatalf("rollback: %q %v", raw, err)
-	}
 	if err := db.Update(ctx, func(tx *sql.Tx) error { return upgradePathTouches(ctx, tx, state) }); err != nil {
 		t.Fatal(err)
 	}

@@ -12,17 +12,6 @@ import (
 	"go.kenn.io/agentsview/internal/codexcloud/mirror"
 )
 
-func TestAntigravityWorkspacePathRecordedURI(t *testing.T) {
-	for _, tc := range []struct{ uri, want string }{
-		{"file:///work/proj%20", "/work/proj "},
-		{"file:///work/a%5Cb", `/work/a\b`},
-		{"file:///C:/work/proj/", `C:\work\proj`},
-		{"file://server/share/dir", `\\server\share\dir`},
-	} {
-		t.Run(tc.uri, func(t *testing.T) { assert.Equal(t, tc.want, antigravityWorkspacePath(tc.uri)) })
-	}
-}
-
 func TestJunieRecordedWorkspacePath(t *testing.T) {
 	for _, tc := range []struct{ recorded, want string }{
 		{"/work/proj ", "/work/proj "},

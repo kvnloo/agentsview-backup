@@ -804,7 +804,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // the session awaiting_user; reparse Claude in place.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 224
+	dataVersion                         = 225
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -75,14 +75,15 @@ func TestPendingProjectPathDoesNotAcceptDiscoveredEvidenceFromExactParse(t *test
 	}))
 }
 
-func TestPendingExactPathWithoutUsableEvidence(t *testing.T) {
+func TestPendingExactPathRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, cwd, resolution, oldRemote, recorded, wantRecorded string
+		wantApplied                                              bool
 	}{
-		{"unusable cwd", "relative", "unknown", "", "", ""},
-		{"ambiguous without remote", "/recorded", "ambiguous", "", "", ""},
-		{"remote without source URL", "/recorded", "resolved", "github.com/example/old", "", ""},
-		{"different recorded remote", "/recorded", "resolved", "github.com/example/old", "https://github.com/example/new", "https://github.com/example/new"},
+		{"unusable cwd", "relative", "unknown", "", "", "", false},
+		{"ambiguous without remote", "/recorded", "ambiguous", "", "", "", false},
+		{"remote without source URL", "/recorded", "resolved", "github.com/example/old", "", "", true},
+		{"different recorded remote", "/recorded", "resolved", "github.com/example/old", "https://github.com/example/new", "https://github.com/example/new", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -100,16 +101,24 @@ func TestPendingExactPathWithoutUsableEvidence(t *testing.T) {
 			require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
 				applied, promotion, err := d.upsertProjectIdentityObservationWithSnapshotProjectTxContext(ctx, tx, obs, "p", false, false, false)
 				require.NoError(t, err)
-				require.False(t, applied)
+				require.Equal(t, tc.wantApplied, applied)
 				require.Nil(t, promotion)
 				var pending, aggregates int
 				var root, recorded string
 				require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM project_path_pending WHERE session_id='s'`).Scan(&pending))
 				require.Zero(t, pending)
 				require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM project_identity_observations`).Scan(&aggregates))
-				require.Zero(t, aggregates)
+				if tc.wantApplied {
+					require.Equal(t, 1, aggregates)
+				} else {
+					require.Zero(t, aggregates)
+				}
 				require.NoError(t, tx.QueryRowContext(ctx, `SELECT root_path, recorded_git_remote FROM session_project_identity_snapshots WHERE session_id='s'`).Scan(&root, &recorded))
-				require.Empty(t, root)
+				if tc.wantApplied {
+					require.Equal(t, tc.cwd, root)
+				} else {
+					require.Empty(t, root)
+				}
 				require.Equal(t, tc.wantRecorded, recorded)
 				return nil
 			}))

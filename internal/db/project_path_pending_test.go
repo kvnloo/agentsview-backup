@@ -47,3 +47,26 @@ func TestPendingProjectPathBlocksNonExactWriters(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestPendingProjectPathDoesNotAcceptDiscoveredEvidenceFromExactParse(t *testing.T) {
+	ctx := t.Context()
+	d := testDB(t)
+	require.NoError(t, d.UpsertSession(ctx, Session{ID: "pending-exact", Project: "original", Machine: "host", Agent: "codex", Cwd: "/recorded/sub "}))
+	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO project_path_pending(session_id) VALUES ('pending-exact')`)
+		return err
+	}))
+	obs := export.ProjectIdentityObservation{SessionID: "pending-exact", Project: "original", Machine: "host", RootPath: "/discovered", GitRemote: "https://github.com/example/repo", PathExact: true, ObservedAt: time.Now().UTC()}
+	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+		applied, promotion, err := d.upsertProjectIdentityObservationWithSnapshotProjectTxContext(ctx, tx, obs, "original", false, false, false)
+		require.NoError(t, err)
+		require.False(t, applied)
+		require.Nil(t, promotion)
+		var count int
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_identity_observations`).Scan(&count))
+		require.Zero(t, count)
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_path_pending WHERE session_id = 'pending-exact'`).Scan(&count))
+		require.Equal(t, 1, count)
+		return nil
+	}))
+}

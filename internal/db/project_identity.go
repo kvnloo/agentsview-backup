@@ -933,11 +933,9 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 	if err != nil {
 		return false, nil, err
 	}
-	if !normalized.PathExact {
-		pending, err := projectPathPending(ctx, tx, normalized.SessionID)
-		if err != nil || pending {
-			return false, nil, err
-		}
+	pending, err := projectPathPending(ctx, tx, normalized.SessionID)
+	if err != nil || pending {
+		return false, nil, err
 	}
 	if !recordedProject {
 		normalized, err = db.attributeRepositoryObservationTx(ctx, tx, normalized, snapshotProject)
@@ -1374,11 +1372,9 @@ func upsertSessionProjectIdentitySnapshotExec(
 	if obs.SessionID == "" {
 		return nil, nil
 	}
-	if !obs.PathExact {
-		pending, err := projectPathPending(ctx, tx, obs.SessionID)
-		if err != nil || pending {
-			return nil, err
-		}
+	pending, err := projectPathPending(ctx, tx, obs.SessionID)
+	if err != nil || pending {
+		return nil, err
 	}
 	var sessionProject, sessionCwd string
 	if err := queryRow(ctx, `SELECT project, cwd FROM sessions WHERE id = ?`,
@@ -1394,7 +1390,7 @@ func upsertSessionProjectIdentitySnapshotExec(
 	var existingRemote string
 	var existingRecordedRemote string
 	var existingMachine, existingRoot, existingRepoPath, existingNormalizedRemote, existingObservedAtStr string
-	err := queryRow(ctx, `
+	err = queryRow(ctx, `
 		SELECT remote_resolution, key, project, git_remote, recorded_git_remote,
 			machine, root_path, repository_path, normalized_remote, observed_at
 		FROM session_project_identity_snapshots

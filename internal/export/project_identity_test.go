@@ -1288,6 +1288,11 @@ func TestStoredRootWithin(t *testing.T) {
 		{"/a/b", "/a/bc", false},
 		{"/", "/a", true},
 		{"C:/", "C:/a", true},
+		{"/work/a/./b", "/work/a/b/sub", true},
+		{`c:\work\a`, "C:/work/a/b", true},
+		{"work", "/work/a", false},
+		{"/work", "work/a", false},
+		{"/work/a", " ", false},
 		{"/a", `/a\b`, false},
 		{" ", "/a", false},
 	} {

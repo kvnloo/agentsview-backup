@@ -2203,10 +2203,6 @@ func TestCopyProjectIdentitySnapshotPathComparison(t *testing.T) {
 	}{
 		{"literal backslash", `/work/a`, `/work/a\b`, `/work/a\b/sub`, false},
 		{"nested", `/work/a`, `/work/a/b`, `/work/a/b/sub`, true},
-		{"dot segment", `/work/a`, `/work/a/./b`, `/work/a/b/sub`, true},
-		{"drive case", `c:\work\a`, `C:/work/a/b`, `C:/work/a/b/sub`, true},
-		{"posix root", `/`, `/work/a`, `/work/a/sub`, true},
-		{"drive root", `C:\`, `C:/work/a`, `C:/work/a/sub`, true},
 		{"relative old", `work`, `/work/a`, `/work/a/sub`, false},
 		{"relative fresh", `/work`, `work/a`, `/work/a/sub`, false},
 		{"relative cwd", `/work`, `/work/a`, `work/a/sub`, false},

@@ -2319,6 +2319,10 @@ CREATE TABLE IF NOT EXISTS session_project_identity_snapshots (
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS project_path_pending (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_session_project_identity_snapshots_evidence
     ON session_project_identity_snapshots(
         machine, root_path, git_remote, observed_at DESC, session_id
@@ -4268,6 +4272,9 @@ func (db *DB) migrateColumns(ctx context.Context, progress OpenProgressFunc, def
 			key_source         TEXT NOT NULL DEFAULT '',
 			key                TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+		);
+		CREATE TABLE IF NOT EXISTS project_path_pending (
+			session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE
 		);
 		CREATE INDEX IF NOT EXISTS idx_session_project_identity_snapshots_evidence
 			ON session_project_identity_snapshots(

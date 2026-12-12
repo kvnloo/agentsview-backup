@@ -60,11 +60,14 @@ func (db *DB) upgradeProjectPathEvidenceTx(ctx context.Context, tx *sql.Tx) erro
 	if !populated {
 		return nil
 	}
-	_, err := db.clearOldProjectPathSnapshots(ctx, tx)
+	state, err := db.clearOldProjectPathSnapshots(ctx, tx)
 	if err != nil {
 		return err
 	}
-	// The observation and touch passes must run in this transaction before the marker.
+	if err := upgradePathObservations(ctx, tx, state); err != nil {
+		return err
+	}
+	// The touch pass must run in this transaction before the marker.
 	return fmt.Errorf("project path evidence upgrade is incomplete")
 }
 
@@ -207,4 +210,129 @@ func (db *DB) clearOldProjectPathSnapshots(ctx context.Context, tx *sql.Tx) (*pa
 		}
 	}
 	return state, nil
+}
+
+type pathObservation struct {
+	id                                                                                                                                   int64
+	session, archive, salt, project, machine, root, remote, remoteName, repo, name, worktree, relationship, checkout, branch, resolution string
+	count                                                                                                                                int
+	observed, normalized, keySource, key                                                                                                 string
+	originalRoot                                                                                                                         string
+	changed, deleted                                                                                                                     bool
+}
+
+func upgradePathObservations(ctx context.Context, tx *sql.Tx, state *pathEvidenceUpgrade) error {
+	rows, err := tx.QueryContext(ctx, `SELECT rowid, session_id, source_archive_id, source_archive_salt, project, machine, root_path, git_remote, git_remote_name, repository_path, worktree_name, worktree_root_path, worktree_relationship, checkout_state, git_branch, remote_resolution, remote_candidate_count, observed_at, normalized_remote, key_source, key FROM project_identity_observations`)
+	if err != nil {
+		return err
+	}
+	var all []*pathObservation
+	for rows.Next() {
+		o := new(pathObservation)
+		if err := rows.Scan(&o.id, &o.session, &o.archive, &o.salt, &o.project, &o.machine, &o.root, &o.remote, &o.remoteName, &o.repo, &o.name, &o.worktree, &o.relationship, &o.checkout, &o.branch, &o.resolution, &o.count, &o.observed, &o.normalized, &o.keySource, &o.key); err != nil {
+			rows.Close()
+			return err
+		}
+		o.originalRoot = o.root
+		all = append(all, o)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	backed := map[pathEvidenceCandidate]bool{}
+	rows, err = tx.QueryContext(ctx, `SELECT machine, root_path, git_remote FROM session_project_identity_snapshots`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var c pathEvidenceCandidate
+		if err := rows.Scan(&c.machine, &c.root, &c.remote); err != nil {
+			rows.Close()
+			return err
+		}
+		backed[c] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	type groupKey struct{ project, machine, remote string }
+	groups := map[groupKey][]*pathObservation{}
+	for _, o := range all {
+		p := state.contested[o.machine]
+		c := pathEvidenceCandidate{o.machine, o.root, o.remote}
+		rootBad := state.candidates[c] || p[o.root]
+		if rootBad && !backed[c] {
+			o.changed = true
+			if o.remote == "" && o.resolution != "ambiguous" {
+				o.deleted = true
+				continue
+			}
+			o.root, o.repo, o.worktree, o.name = "", "", "", ""
+			o.relationship, o.checkout = "unknown", "unknown"
+		} else {
+			if p[o.repo] {
+				o.repo = ""
+				o.changed = true
+			}
+			if p[o.worktree] {
+				o.worktree, o.name, o.relationship, o.checkout = "", "", "unknown", "unknown"
+				o.changed = true
+			}
+			if o.changed && o.remote == "" && o.resolution != "ambiguous" {
+				identity := export.BuildStoredProjectIdentity(export.ProjectIdentityInput{RootPath: o.root, WorktreeRootPath: o.worktree})
+				o.key, o.keySource = identity.Key, identity.KeySource
+			}
+		}
+		if o.root == "" {
+			k := groupKey{o.project, o.machine, o.remote}
+			groups[k] = append(groups[k], o)
+		}
+	}
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		winner := group[0]
+		maxCount, ambiguous := winner.count, winner.resolution == "ambiguous"
+		for _, o := range group[1:] {
+			if o.count > maxCount {
+				maxCount = o.count
+			}
+			ambiguous = ambiguous || o.resolution == "ambiguous"
+			if o.observed > winner.observed || (o.observed == winner.observed && (o.originalRoot < winner.originalRoot || (o.originalRoot == winner.originalRoot && o.id < winner.id))) {
+				winner = o
+			}
+		}
+		for _, o := range group {
+			o.changed = true
+			if o != winner {
+				o.deleted = true
+			}
+		}
+		winner.count = maxCount
+		if ambiguous {
+			winner.resolution = "ambiguous"
+		}
+	}
+	// Delete before updating primary keys so cleared rows can take an empty root.
+	for _, o := range all {
+		if o.deleted {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM project_identity_observations WHERE rowid=?`, o.id); err != nil {
+				return err
+			}
+		}
+	}
+	for _, o := range all {
+		if o.changed && !o.deleted {
+			_, err := tx.ExecContext(ctx, `UPDATE project_identity_observations SET root_path=?, repository_path=?, worktree_root_path=?, worktree_name=?, worktree_relationship=?, checkout_state=?, remote_resolution=?, remote_candidate_count=?, key=?, key_source=? WHERE rowid=?`, o.root, o.repo, o.worktree, o.name, o.relationship, o.checkout, o.resolution, o.count, o.key, o.keySource, o.id)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

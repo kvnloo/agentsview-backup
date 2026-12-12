@@ -933,6 +933,12 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 	if err != nil {
 		return false, nil, err
 	}
+	if !normalized.PathExact {
+		pending, err := projectPathPending(ctx, tx, normalized.SessionID)
+		if err != nil || pending {
+			return false, nil, err
+		}
+	}
 	if !recordedProject {
 		normalized, err = db.attributeRepositoryObservationTx(ctx, tx, normalized, snapshotProject)
 		if err != nil {
@@ -1009,6 +1015,17 @@ func (db *DB) upsertProjectIdentityObservationWithSnapshotProjectTxContext(
 		promoted = &liveTouchPromotion{obs: normalized}
 	}
 	return true, promoted, nil
+}
+
+func projectPathPending(ctx context.Context, tx *sql.Tx, sessionID string) (bool, error) {
+	if sessionID == "" {
+		return false, nil
+	}
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_path_pending WHERE session_id = ?)`, sessionID).Scan(&pending); err != nil {
+		return false, fmt.Errorf("checking pending project path: %w", err)
+	}
+	return pending, nil
 }
 
 type newerLiveCheckoutRemote struct {
@@ -1356,6 +1373,12 @@ func upsertSessionProjectIdentitySnapshotExec(
 ) (*liveTouchPromotion, error) {
 	if obs.SessionID == "" {
 		return nil, nil
+	}
+	if !obs.PathExact {
+		pending, err := projectPathPending(ctx, tx, obs.SessionID)
+		if err != nil || pending {
+			return nil, err
+		}
 	}
 	var sessionProject, sessionCwd string
 	if err := queryRow(ctx, `SELECT project, cwd FROM sessions WHERE id = ?`,

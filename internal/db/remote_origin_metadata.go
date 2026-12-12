@@ -553,6 +553,10 @@ func applyOriginSessionTx(
 	if err != nil || !found {
 		return false, err
 	}
+	pending, err := projectPathPending(ctx, tx, target.id)
+	if err != nil || pending {
+		return false, err
+	}
 
 	var existing storedSnapshotRow
 	hasExisting := true

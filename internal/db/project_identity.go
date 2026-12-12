@@ -1802,12 +1802,18 @@ func normalizeProjectIdentityObservation(
 	obs.SourceArchiveID = strings.TrimSpace(obs.SourceArchiveID)
 	obs.SourceArchiveSalt = strings.TrimSpace(obs.SourceArchiveSalt)
 	obs.Machine = strings.TrimSpace(obs.Machine)
-	obs.RootPath = strings.TrimSpace(obs.RootPath)
+	if strings.TrimSpace(obs.RootPath) == "" {
+		obs.RootPath = ""
+	}
 	obs.GitRemote = export.SanitizeGitRemoteForStorage(obs.GitRemote)
 	obs.GitRemoteName = strings.TrimSpace(obs.GitRemoteName)
-	obs.RepositoryPath = strings.TrimSpace(obs.RepositoryPath)
+	if strings.TrimSpace(obs.RepositoryPath) == "" {
+		obs.RepositoryPath = ""
+	}
 	obs.WorktreeName = strings.TrimSpace(obs.WorktreeName)
-	obs.WorktreeRootPath = strings.TrimSpace(obs.WorktreeRootPath)
+	if strings.TrimSpace(obs.WorktreeRootPath) == "" {
+		obs.WorktreeRootPath = ""
+	}
 	obs.GitBranch = strings.TrimSpace(obs.GitBranch)
 	if obs.Project == "" {
 		return obs, errors.New("project is required")

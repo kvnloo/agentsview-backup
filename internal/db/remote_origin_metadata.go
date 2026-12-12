@@ -588,9 +588,9 @@ func applyOriginSessionTx(
 		return false, nil
 	}
 
-	rootPath := strings.TrimSpace(item.RootPath)
+	rootPath := item.RootPath
 	if rootPath == "" {
-		rootPath = strings.TrimSpace(target.cwd)
+		rootPath = target.cwd
 	}
 	observedAt := parseOriginObservedAt(item.ObservedAt, existing.observedAt)
 
@@ -601,9 +601,9 @@ func applyOriginSessionTx(
 		RootPath:             rootPath,
 		GitRemote:            item.GitRemote,
 		GitRemoteName:        strings.TrimSpace(item.GitRemoteName),
-		RepositoryPath:       strings.TrimSpace(item.RepositoryPath),
+		RepositoryPath:       item.RepositoryPath,
 		WorktreeName:         strings.TrimSpace(item.WorktreeName),
-		WorktreeRootPath:     strings.TrimSpace(item.WorktreeRootPath),
+		WorktreeRootPath:     item.WorktreeRootPath,
 		WorktreeRelationship: item.WorktreeRelationship,
 		CheckoutState:        item.CheckoutState,
 		GitBranch:            strings.TrimSpace(item.GitBranch),

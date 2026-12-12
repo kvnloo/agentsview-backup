@@ -498,8 +498,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 }
 
 func normalizeAntigravityCLIWorkspace(workspace string) string {
-	workspace = strings.TrimSpace(workspace)
-	if workspace == "" {
+	if strings.TrimSpace(workspace) == "" {
 		return ""
 	}
 	if strings.HasPrefix(workspace, "/") || strings.HasPrefix(workspace, `\\`) {
@@ -1115,7 +1114,7 @@ func antigravityProjectMapFromLastConversations(path string) map[string]string {
 	}
 	root.ForEach(func(workspace, conversationID gjson.Result) bool {
 		id := strings.TrimSpace(conversationID.String())
-		path := strings.TrimSpace(workspace.String())
+		path := firstPath(workspace.String())
 		if id != "" && path != "" {
 			if _, exists := out[id]; !exists {
 				out[id] = path

@@ -1967,18 +1967,10 @@ func (d *DB) CopySessionMetadataFrom(
 					(trim(excluded.root_path) != '' AND excluded.root_path = session_project_identity_snapshots.root_path)
 					OR (trim(excluded.repository_path) != '' AND excluded.repository_path = session_project_identity_snapshots.repository_path)
 					OR (
-						trim(excluded.root_path) != '' AND trim(session_project_identity_snapshots.root_path) != ''
-						AND substr(replace(rtrim(session_project_identity_snapshots.root_path, '/\'), '\', '/'), 1, length(replace(rtrim(excluded.root_path, '/\'), '\', '/')) + 1)
-							= replace(rtrim(excluded.root_path, '/\'), '\', '/') || '/'
-						AND EXISTS (
-							SELECT 1 FROM main.sessions s
-							WHERE s.id = session_project_identity_snapshots.session_id
-							  AND (
-								replace(rtrim(s.cwd, '/\'), '\', '/') = replace(rtrim(session_project_identity_snapshots.root_path, '/\'), '\', '/')
-								OR substr(replace(rtrim(s.cwd, '/\'), '\', '/'), 1, length(replace(rtrim(session_project_identity_snapshots.root_path, '/\'), '\', '/')) + 1)
-									= replace(rtrim(session_project_identity_snapshots.root_path, '/\'), '\', '/') || '/'
-							  )
-						)
+COALESCE(substr(agentsview_stored_root(session_project_identity_snapshots.root_path), 1, length((CASE WHEN substr(agentsview_stored_root(excluded.root_path), -1) = '/' THEN agentsview_stored_root(excluded.root_path) ELSE agentsview_stored_root(excluded.root_path) || '/' END))) = (CASE WHEN substr(agentsview_stored_root(excluded.root_path), -1) = '/' THEN agentsview_stored_root(excluded.root_path) ELSE agentsview_stored_root(excluded.root_path) || '/' END), 0)
+                        AND EXISTS (SELECT 1 FROM main.sessions s
+                          WHERE s.id = session_project_identity_snapshots.session_id
+                          AND COALESCE((agentsview_stored_root(s.cwd) = agentsview_stored_root(session_project_identity_snapshots.root_path) OR substr(agentsview_stored_root(s.cwd), 1, length((CASE WHEN substr(agentsview_stored_root(session_project_identity_snapshots.root_path), -1) = '/' THEN agentsview_stored_root(session_project_identity_snapshots.root_path) ELSE agentsview_stored_root(session_project_identity_snapshots.root_path) || '/' END))) = (CASE WHEN substr(agentsview_stored_root(session_project_identity_snapshots.root_path), -1) = '/' THEN agentsview_stored_root(session_project_identity_snapshots.root_path) ELSE agentsview_stored_root(session_project_identity_snapshots.root_path) || '/' END)), 0))
 					)
 				)
 			) AND NOT (

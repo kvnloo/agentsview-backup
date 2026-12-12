@@ -61,3 +61,62 @@ func TestProjectPathEvidenceOpenFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProjectPathEvidenceOldArchiveRollbackRetry(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	d, err := OpenIsolatedContext(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Update(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,project,machine,agent,cwd,data_version) VALUES ('a','p','A','codex','/work/repo ',225);
+		UPDATE session_project_identity_snapshots SET root_path='/work/repo', git_remote='https://github.com/example/repo', key='old' WHERE session_id='a';
+		DELETE FROM stats WHERE key='project_path_evidence_v1';
+		CREATE TRIGGER fail_path_marker BEFORE INSERT ON stats WHEN NEW.key='project_path_evidence_v1' BEGIN SELECT RAISE(ABORT, 'marker failure'); END`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = OpenIsolatedContext(ctx, path)
+	if err == nil {
+		d.Close()
+		t.Fatal("open succeeded despite marker failure")
+	}
+	if !strings.Contains(err.Error(), "marker failure") {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open(sqliteArchiveDriverName, makeDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root string
+	var pending, marker, version int
+	if err := raw.QueryRowContext(ctx, `SELECT root_path FROM session_project_identity_snapshots WHERE session_id='a'`).Scan(&root); err != nil || root != "/work/repo" {
+		t.Fatalf("rollback root %q: %v", root, err)
+	}
+	if err := raw.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM project_path_pending), (SELECT COUNT(*) FROM stats WHERE key='project_path_evidence_v1'), (SELECT data_version FROM sessions WHERE id='a')`).Scan(&pending, &marker, &version); err != nil || pending != 0 || marker != 0 || version != 225 {
+		t.Fatalf("rollback pending=%d marker=%d version=%d: %v", pending, marker, version, err)
+	}
+	if _, err := raw.ExecContext(ctx, `DROP TRIGGER fail_path_marker`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = OpenIsolatedContext(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.Reader().QueryRow(ctx, `SELECT root_path FROM session_project_identity_snapshots WHERE session_id='a'`).Scan(&root); err != nil || root != "" {
+		t.Fatalf("upgraded root %q: %v", root, err)
+	}
+	if err := d.Reader().QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM project_path_pending), (SELECT COUNT(*) FROM stats WHERE key='project_path_evidence_v1'), (SELECT data_version FROM sessions WHERE id='a')`).Scan(&pending, &marker, &version); err != nil || pending != 1 || marker != 1 || version != dataVersion-1 {
+		t.Fatalf("upgrade pending=%d marker=%d version=%d: %v", pending, marker, version, err)
+	}
+}

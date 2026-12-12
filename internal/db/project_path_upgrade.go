@@ -70,8 +70,10 @@ func (db *DB) upgradeProjectPathEvidenceTx(ctx context.Context, tx *sql.Tx) erro
 	if err := upgradePathTouches(ctx, tx, state); err != nil {
 		return err
 	}
-	// Keep the guard until the remaining upgrade mechanisms are in place.
-	return fmt.Errorf("project path evidence upgrade is incomplete")
+	if !db.dataStale.Load() {
+		return invalidateStaleSkippedFiles(ctx, tx, dataVersion)
+	}
+	return nil
 }
 
 func (db *DB) clearOldProjectPathSnapshots(ctx context.Context, tx *sql.Tx) (*pathEvidenceUpgrade, error) {
@@ -205,11 +207,6 @@ func (db *DB) clearOldProjectPathSnapshots(ctx context.Context, tx *sql.Tx) (*pa
 			if _, err = tx.ExecContext(ctx, `UPDATE sessions SET data_version=MIN(data_version, ?) WHERE id=?`, dataVersion-1, s.id); err != nil {
 				return nil, err
 			}
-		}
-	}
-	if !db.dataStale.Load() {
-		if err := invalidateStaleSkippedFiles(ctx, tx, dataVersion); err != nil {
-			return nil, err
 		}
 	}
 	return state, nil

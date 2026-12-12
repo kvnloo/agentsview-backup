@@ -410,14 +410,21 @@ func (d *DB) CopyTrashedDataFrom(ctx context.Context, sourcePath string) ([]stri
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE _new_trashed_ids AS
+		SELECT id, source_id FROM _trashed_ids WHERE id NOT IN (SELECT id FROM main.sessions)`); err != nil {
+		return nil, fmt.Errorf("identifying new trashed sessions: %w", err)
+	}
 
 	if err := copySessionDataForIDs(ctx, tx, "_trashed_ids"); err != nil {
 		return nil, fmt.Errorf("copying trashed data: %w", err)
 	}
 	if err := removeGeneratedIdentitySnapshotsWithoutSource(
-		ctx, tx, "_trashed_ids", sourceVersion,
+		ctx, tx, "_new_trashed_ids", sourceVersion,
 	); err != nil {
 		return nil, fmt.Errorf("repairing trashed identity snapshots: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE _new_trashed_ids"); err != nil {
+		return nil, fmt.Errorf("dropping new trashed session IDs: %w", err)
 	}
 	if err := sanitizeCopiedSessionContent(
 		ctx, tx, "_trashed_ids", sourceVersion,
@@ -3044,7 +3051,7 @@ func removeGeneratedIdentitySnapshotsWithoutSource(
 	}
 	// A generated snapshot is not fresh evidence for an orphan whose old
 	// snapshot is awaiting a source reparse.
-	if tempIDsTable == "_orphaned_ids" && oldDBHasTable(ctx, tx, "project_path_pending") {
+	if oldDBHasTable(ctx, tx, "project_path_pending") {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM main.session_project_identity_snapshots
 			WHERE session_id IN (

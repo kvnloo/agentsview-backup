@@ -1013,3 +1013,45 @@ func TestCopySessionMetadataPreservesPendingPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyPendingPathForMappedCodexPage(t *testing.T) {
+	ctx := t.Context()
+	const thread = "codex:11111111-1111-4111-8111-111111111111"
+	const page = thread + "_22222222-2222-4222-8222-222222222222"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "old.db")
+	source := testDBAtPath(t, path, "source")
+	file := filepath.Join(dir, "rollout-2026-09-25T12-00-00-"+page[len("codex:"):]+".jsonl")
+	insertSession(t, source, thread, "p", func(s *Session) { s.Agent = "codex"; s.Cwd = "/old"; s.FilePath = &file })
+	_, err := source.getWriter().ExecContext(ctx, `UPDATE session_project_identity_snapshots SET root_path='', repository_path='', worktree_root_path='' WHERE session_id=?; INSERT INTO project_path_pending VALUES (?)`, thread, thread)
+	require.NoError(t, err)
+	_, err = source.getWriter().ExecContext(ctx, `PRAGMA user_version = 130`)
+	require.NoError(t, err)
+	require.NoError(t, source.Close())
+	dest := testDB(t)
+	insertSession(t, dest, page, "p")
+	_, err = dest.getWriter().ExecContext(ctx, `DELETE FROM session_project_identity_snapshots WHERE session_id=?`, page)
+	require.NoError(t, err)
+	require.NoError(t, dest.CopySessionMetadataFrom(ctx, path))
+	var count int
+	require.NoError(t, dest.getReader().QueryRowContext(ctx, `SELECT count(*) FROM project_path_pending WHERE session_id=?`, page).Scan(&count))
+	require.Equal(t, 1, count)
+}
+
+func TestCopyTrashedDataPreservesExistingSnapshot(t *testing.T) {
+	ctx := t.Context()
+	source := testDB(t)
+	insertSession(t, source, "s", "p", func(s *Session) { s.Cwd = "/old" })
+	require.NoError(t, source.SoftDeleteSession(ctx, "s"))
+	_, err := source.getWriter().ExecContext(ctx, `DELETE FROM session_project_identity_snapshots WHERE session_id='s'`)
+	require.NoError(t, err)
+	path := source.Path()
+	require.NoError(t, source.Close())
+	dest := testDB(t)
+	insertSession(t, dest, "s", "p", func(s *Session) { s.Cwd = "/fresh" })
+	_, err = dest.CopyTrashedDataFrom(ctx, path)
+	require.NoError(t, err)
+	var root string
+	require.NoError(t, dest.getReader().QueryRowContext(ctx, `SELECT root_path FROM session_project_identity_snapshots WHERE session_id='s'`).Scan(&root))
+	require.Equal(t, "/fresh", root)
+}

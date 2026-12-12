@@ -1220,13 +1220,32 @@ func marshalProjectJSON(t *testing.T, value any) string {
 }
 
 func TestStoredRootPathPreservesFolderNames(t *testing.T) {
+	scope := IdentityScope{ArchiveID: "archive", ArchiveSalt: "salt", MachineID: "machine"}
 	for _, pair := range [][2]string{{`/work/a\b`, `/work/a/b`}, {`/work/proj `, `/work/proj`}} {
 		a := BuildStoredProjectIdentity(ProjectIdentityInput{RootPath: pair[0]})
 		b := BuildStoredProjectIdentity(ProjectIdentityInput{RootPath: pair[1]})
 		require.NotEqual(t, a.Key, b.Key)
+		for _, remote := range []string{"", "https://example.com/team/repo.git"} {
+			first := ResolveProjectReference(ProjectIdentityInput{RootPath: pair[0], RepositoryPath: pair[0], GitRemote: remote}, scope)
+			second := ResolveProjectReference(ProjectIdentityInput{RootPath: pair[1], RepositoryPath: pair[1], GitRemote: remote}, scope)
+			require.NotNil(t, first.Identity)
+			require.NotNil(t, second.Identity)
+			assert.NotEqual(t, first.Identity.RootKey, second.Identity.RootKey)
+			if remote == "" {
+				assert.NotEqual(t, first.Identity.Key, second.Identity.Key)
+				assert.NotEqual(t, first.Identity.RepositoryKey, second.Identity.RepositoryKey)
+			} else {
+				assert.Equal(t, first.Identity.Key, second.Identity.Key)
+				assert.Equal(t, first.Identity.RepositoryKey, second.Identity.RepositoryKey)
+			}
+		}
 	}
 	for _, p := range []string{" ", " /work/a"} {
 		_, ok := NormalizeStoredRootPath(p)
 		require.False(t, ok)
 	}
+	remote := ResolveProjectReference(ProjectIdentityInput{RootPath: " /work/a", GitRemote: "https://example.com/team/repo.git"}, scope)
+	require.NotNil(t, remote.Identity)
+	assert.Empty(t, remote.Identity.RootKey)
+	assert.NotEmpty(t, remote.Identity.RepositoryKey)
 }

@@ -399,6 +399,7 @@ func TestProjectIdentityBackfillPersistsUnknownSnapshotForEmptyProject(
 	require.NoError(t, d.ApplyProjectIdentityBackfillBatch(ctx,
 		[]export.ProjectIdentityObservation{{
 			SessionID: "unresolved", Machine: "local",
+			RootPath:   "/work/proj ",
 			ObservedAt: time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC),
 		}}))
 	require.NoError(t, d.CompleteProjectIdentityBackfill(ctx))
@@ -408,6 +409,7 @@ func TestProjectIdentityBackfillPersistsUnknownSnapshotForEmptyProject(
 	require.Len(t, snapshots, 1)
 	assert.Equal(t, "unresolved", snapshots[0].SessionID)
 	assert.Empty(t, snapshots[0].Project)
+	assert.Equal(t, "/work/proj ", snapshots[0].RootPath)
 	assert.Equal(t, export.ProjectResolutionUnknown,
 		snapshots[0].RemoteResolution)
 	status, err := d.ProjectIdentityBackfillStatus(ctx)

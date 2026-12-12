@@ -133,6 +133,26 @@ func TestCopySessionMetadataPreservesRecordedMachineAttribution(
 	})
 }
 
+func TestProjectIdentityObservationPreservesFolderNames(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+	for _, tc := range []struct{ project, path, want string }{
+		{"exact", "/work/proj ", "/work/proj "},
+		{"blank", "   ", ""},
+	} {
+		require.NoError(t, d.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{
+			Project: tc.project, Machine: "local", RootPath: tc.path,
+			RepositoryPath: tc.path, WorktreeRootPath: tc.path, ObservedAt: time.Now(),
+		}))
+		observations, err := d.ListProjectIdentityObservations(ctx, []string{tc.project})
+		require.NoError(t, err)
+		require.Len(t, observations, 1)
+		assert.Equal(t, tc.want, observations[0].RootPath)
+		assert.Equal(t, tc.want, observations[0].RepositoryPath)
+		assert.Equal(t, tc.want, observations[0].WorktreeRootPath)
+	}
+}
+
 func TestSessionProjectIdentitySnapshotPreservesFirstRootKeyUntilRemoteEvidence(
 	t *testing.T,
 ) {

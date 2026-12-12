@@ -67,7 +67,10 @@ func (db *DB) upgradeProjectPathEvidenceTx(ctx context.Context, tx *sql.Tx) erro
 	if err := upgradePathObservations(ctx, tx, state); err != nil {
 		return err
 	}
-	// The touch pass must run in this transaction before the marker.
+	if err := upgradePathTouches(ctx, tx, state); err != nil {
+		return err
+	}
+	// Keep the guard until the remaining upgrade mechanisms are in place.
 	return fmt.Errorf("project path evidence upgrade is incomplete")
 }
 
@@ -335,4 +338,105 @@ func upgradePathObservations(ctx context.Context, tx *sql.Tx, state *pathEvidenc
 		}
 	}
 	return nil
+}
+
+// upgradePathTouches removes path evidence that the archive cannot trust.
+func upgradePathTouches(ctx context.Context, tx *sql.Tx, state *pathEvidenceUpgrade) error {
+	rows, err := tx.QueryContext(ctx, `SELECT t.id, t.session_id, s.machine, t.repository_touches FROM tool_calls t JOIN sessions s ON s.id=t.session_id WHERE t.repository_touches IS NOT NULL AND t.repository_touches<>''`)
+	if err != nil {
+		return err
+	}
+	type change struct {
+		id      int64
+		session string
+		value   any
+	}
+	var changes []change
+	for rows.Next() {
+		var id int64
+		var session, machine, raw string
+		if err := rows.Scan(&id, &session, &machine, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		refs, err := decodeRepositoryTouches(raw)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		refs, changed := clearUntrustedTouchPaths(refs, state.untrusted[session], state.contestedKeys[machine])
+		if !changed {
+			continue
+		}
+		value, err := encodeRepositoryTouches(ToolCall{RepositoryTouches: refs})
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		changes = append(changes, change{id, session, value})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	sessions := map[string]bool{}
+	for _, c := range changes {
+		if _, err := tx.ExecContext(ctx, `UPDATE tool_calls SET repository_touches=? WHERE id=?`, c.value, c.id); err != nil {
+			return err
+		}
+		sessions[c.session] = true
+	}
+	for session := range sessions {
+		if err := enqueueArtifactExportTx(contextTransaction{ctx: ctx, tx: tx}, session); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearUntrustedTouchPaths(refs []export.ProjectReference, untrusted bool, contested map[string]bool) ([]export.ProjectReference, bool) {
+	changed := false
+	kept := refs[:0]
+	for _, ref := range refs {
+		if ref.Identity == nil {
+			kept = append(kept, ref)
+			continue
+		}
+		switch ref.Identity.Kind {
+		case export.ProjectKindMachineRoot:
+			drop := untrusted || contested[ref.Identity.RootKey] || contested[ref.Identity.RepositoryKey] || contested[ref.Worktree.WorktreeKey] || contested[ref.Worktree.RepositoryKey]
+			for _, key := range ref.LocalAncestorRootKeys {
+				drop = drop || contested[key]
+			}
+			if drop {
+				changed = true
+				continue
+			}
+		case export.ProjectKindGitRemote:
+			if ref.Identity.RootKey != "" && (untrusted || contested[ref.Identity.RootKey]) {
+				ref.Identity.RootKey = ""
+				changed = true
+			}
+			if ref.Worktree.WorktreeKey != "" && (untrusted || contested[ref.Worktree.WorktreeKey]) {
+				ref.Worktree.WorktreeKey = ""
+				changed = true
+			}
+			var ancestors []string
+			for _, key := range ref.LocalAncestorRootKeys {
+				if untrusted || contested[key] {
+					changed = true
+				} else {
+					ancestors = append(ancestors, key)
+				}
+			}
+			if changed {
+				ref.LocalAncestorRootKeys = ancestors
+			}
+		}
+		kept = append(kept, ref)
+	}
+	return kept, changed
 }

@@ -23,6 +23,7 @@ import { ApiError, isAbortError, responseTimingOf } from "../api/runtime.js";
 import { sessions } from "./sessions.svelte.js";
 import { perf, type PerfEntryStatus } from "./perf.svelte.js";
 import { rollingRange, today } from "../utils/dates.js";
+import { panelReads } from "../utils/limit.js";
 
 export const ANALYTICS_DEFAULT_WINDOW_DAYS = 365;
 
@@ -509,7 +510,7 @@ class AnalyticsStore {
     const liveStep = liveQuery.start(panel, started);
     let status: Extract<PerfEntryStatus, "ok" | "error" | "aborted"> = "ok";
     try {
-      const data = await fetchRequest({ signal });
+      const data = await panelReads.run(() => fetchRequest({ signal }));
       if (this.versions[panel] === v) {
         onSuccess(data);
         this.errors[panel] = null;

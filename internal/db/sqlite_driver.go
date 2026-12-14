@@ -123,6 +123,12 @@ func (db *DB) openReaderDSN(dsn string) *sql.DB {
 }
 
 func configureSQLiteConnection(conn *sqlite3.SQLiteConn) error {
+	if err := conn.RegisterFunc("agentsview_terms_contains", func(text, term string) bool {
+		_, _, ok := CaseInsensitiveSpan(text, term)
+		return ok
+	}, true); err != nil {
+		return err
+	}
 	if err := conn.RegisterFunc("agentsview_transcript_may_contain", transcriptMayContain, false); err != nil {
 		return err
 	}

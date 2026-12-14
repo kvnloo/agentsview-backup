@@ -1536,18 +1536,18 @@ Candidate selection and body checks share one snapshot. The message and thinking
 branches keep candidate lists of up to 16,384 IDs in temporary tables. Above
 1,024 IDs, `+m.id IN` directs SQLite to read each session batch before testing
 the candidate list. Larger lists use a `+m.id IN` index subquery if they contain
-at most a quarter of scoped messages; otherwise the branch scans. Tool
-branches use lists with at most 4 million IDs and at most a quarter of their
-scoped source rows. A fill may include one extra ID to detect overflow. The
-index only narrows candidates. A search intersects the listed IDs for the
-pattern's sequences, up to 32 of them. Substring search uses `LIKE` to check
-each row. Regex search intersects index lists for required literals and filters
-every source with NUL-safe `instr`; Go's regex engine decides the final match.
-The filter folds case only for case-insensitive literals. Alternation branches
-keep scanning when no literal outside them is required. The tokenizer folds case
-for every script while `LIKE` and `lower()` fold only ASCII, so the index
-returns a superset and results stay identical to a scan. Patterns shorter than
-three characters and single-session searches keep the scan. Message and thinking
+at most a quarter of scoped messages; otherwise the branch scans. Tool branches
+use lists with at most 4 million IDs and at most a quarter of their scoped
+source rows. A fill may include one extra ID to detect overflow. The index only
+narrows candidates. A search intersects the listed IDs for the pattern's
+sequences, up to 32 of them. Substring search uses `LIKE` to check each row.
+Regex search intersects index lists for required literals and filters every
+source with NUL-safe `instr`; Go's regex engine decides the final match. The
+filter folds case only for case-insensitive literals. Alternation branches keep
+scanning when no literal outside them is required. The tokenizer folds case for
+every script while `LIKE` and `lower()` fold only ASCII, so the index returns a
+superset and results stay identical to a scan. Patterns shorter than three
+characters and single-session searches keep the scan. Message and thinking
 branches also scan when their index lists more than a quarter of the messages in
 the scope's sessions. A capped count of the listed IDs makes that choice; it
 stops as soon as the share is passed. Substring search also indexes tool input,
@@ -1575,7 +1575,9 @@ that exchange's messages, and joins bodies only for the page. When the index
 lists no term, the session prefilter finds the sessions where each term occurs
 and the query groups every message of those sessions into exchanges. Both
 queries must return the same rows; `TestSearchContentTermsAnchorMatchesScan`
-compares them.
+compares them. ASCII terms use SQLite `LIKE`; terms containing non-ASCII text
+use Go's Unicode lowercase matching. The trigram tokenizer and `LIKE` do not
+share all of Go's Unicode case mappings, including dotted I and Kelvin sign.
 
 Triggers keep both tables current on message insert, delete, and edits to
 `content`, `dialogue_text`, or `thinking_text`. Bulk session deletes remove a

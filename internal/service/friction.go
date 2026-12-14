@@ -14,7 +14,7 @@ import (
 var ErrFrictionDigestNotFound = errors.New("friction digest not found")
 
 // FrictionErrorGroupsAPIVersion introduced GET /api/v1/friction/groups.
-const FrictionErrorGroupsAPIVersion = 68
+const FrictionErrorGroupsAPIVersion = 70
 
 // FrictionCapability is implemented by services that can read friction
 // digests and patterns. MCP registers the friction tools only when true.

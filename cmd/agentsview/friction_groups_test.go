@@ -168,11 +168,11 @@ func TestFrictionGroupsCommandOldServer(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"api_version":67,"data_version":1,"friction_readable":true}`)
+		_, _ = io.WriteString(w, `{"api_version":69,"data_version":1,"friction_readable":true}`)
 	}))
 	t.Cleanup(ts.Close)
 	_, _, err := runInsightCommand(t, "friction", "groups", "--server", ts.URL)
-	require.ErrorContains(t, err, "server API version 67 does not support friction error groups")
+	require.ErrorContains(t, err, "server API version 69 does not support friction error groups")
 }
 
 func TestFrictionGroupsCommandPostgresTargets(t *testing.T) {

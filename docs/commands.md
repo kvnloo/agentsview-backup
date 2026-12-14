@@ -3034,7 +3034,7 @@ agentsview friction unlink <fingerprint>
 
 `friction groups` reads stored findings without running a review. It supports
 the local archive, an ordinary PostgreSQL replica (`--pg`), or an AgentsView
-server (`--server URL`, API version 68 or later). Hosted PostgreSQL tenants and
+server (`--server URL`, API version 70 or later). Hosted PostgreSQL tenants and
 restricted ingress do not serve error groups. After an upgrade, the writable
 archive backfills from saved transcripts with Friction Log enabled. Run a push
 to publish the new findings to your replica.

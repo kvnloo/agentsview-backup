@@ -135,7 +135,7 @@ func TestUsageCacheUpgradeRejectsInvalidCandidate(t *testing.T) {
 			assert.False(t, seeded)
 			if variant == "cancelled" {
 				require.ErrorIs(t, err, context.Canceled)
-				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, 24, id), id)
+				_, _, err = publishUsageCache(ctx, archive, usageCacheGenerationPath(archive, usageCacheFormatVersion, id), id)
 				require.ErrorIs(t, err, context.Canceled)
 				candidates, err := filepath.Glob(filepath.Join(filepath.Dir(archive), ".usage-cache-init-*"))
 				require.NoError(t, err)

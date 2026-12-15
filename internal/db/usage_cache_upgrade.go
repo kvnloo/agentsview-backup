@@ -121,13 +121,15 @@ func seedUsageCacheFrom(ctx context.Context, archivePath, candidate, databaseID,
 	if from == 21 {
 		queries = append(queries, `DROP INDEX usage_facts_claude_identity`, usageCacheClaudeIdentityIndexSQL)
 	}
-	queries = append(queries,
-		`ALTER TABLE usage_facts ADD COLUMN ranking_output_tokens INTEGER`,
-		`ALTER TABLE usage_rollup_exceptions ADD COLUMN ranking_output_tokens INTEGER`,
-		usageCacheAccountTotalsSQL,
-		`INSERT INTO usage_cache_metadata(key, value) VALUES ('reset_epoch', '0'), ('source_mutation_revision', '0')`,
-		fmt.Sprintf(`UPDATE usage_cache_metadata SET value = '%d' WHERE key = 'format_version'`, usageCacheUpgradeTo),
-	)
+	if from <= 23 {
+		queries = append(queries,
+			`ALTER TABLE usage_facts ADD COLUMN ranking_output_tokens INTEGER`,
+			`ALTER TABLE usage_rollup_exceptions ADD COLUMN ranking_output_tokens INTEGER`,
+			usageCacheAccountTotalsSQL,
+			`INSERT INTO usage_cache_metadata(key, value) VALUES ('reset_epoch', '0'), ('source_mutation_revision', '0')`,
+		)
+	}
+	queries = append(queries, fmt.Sprintf(`UPDATE usage_cache_metadata SET value = '%d' WHERE key = 'format_version'`, usageCacheUpgradeTo))
 	for _, query := range queries {
 		if _, err := tx.ExecContext(ctx, query); err != nil {
 			if unusableUsageCache(err, true) {

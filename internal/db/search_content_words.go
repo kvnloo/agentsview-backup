@@ -199,6 +199,11 @@ var (
 	// wordRareProbeLimit is the maximum global FTS hit count for a term,
 	// quoted phrase, or AND-expression to be materialized up front.
 	wordRareProbeLimit = 1024
+	// wordStreamMaxPostings bounds the random message reads for a scoped stream.
+	wordStreamMaxPostings = 12_000
+	// wordStreamVerifyBatch is the fewest ranked candidates a stream verifies
+	// per query, extended to the end of a score tie.
+	wordStreamVerifyBatch = 512
 	// wordWalkFirstBatch bounds the initial session-batch message count during
 	// newest-first word ranking in substring mode.
 	wordWalkFirstBatch = 1024
@@ -422,21 +427,17 @@ func queryIDSet(ctx context.Context, tx *sql.Tx, query string, args ...any) (map
 }
 
 // listWordScopeSessions lists sessions in filter's scope in the order
-// listScopeSessions gives, along with a rank map and summed message count.
-func listWordScopeSessions(ctx context.Context, tx *sql.Tx, filter contentWordFilter, sessionID string) ([]contentSession, map[string]int, int64, error) {
-	sessions, err := listScopeSessions(ctx, tx, filter.sessionsWhere, filter.sessionsArgs, sessionID)
+// listScopeSessions gives, along with the summed message count.
+func listWordScopeSessions(ctx context.Context, tx *sql.Tx, filter contentWordFilter, sessionID string, capMessages int64) ([]contentSession, int64, bool, error) {
+	sessions, complete, err := listScopeSessions(ctx, tx, filter.sessionsWhere, filter.sessionsArgs, sessionID, capMessages)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, 0, false, err
 	}
 	var totalMessages int64
 	for _, s := range sessions {
 		totalMessages += int64(max(s.messages, 0))
 	}
-	ranks := make(map[string]int, len(sessions))
-	for i, s := range sessions {
-		ranks[s.id] = i
-	}
-	return sessions, ranks, totalMessages, nil
+	return sessions, totalMessages, complete, nil
 }
 
 // populateBatchTemp fills temp table content_word_batch from the covering
@@ -580,7 +581,7 @@ func verifyWordCandidates(
 		return nil, nil
 	}
 	stmt, err := tx.PrepareContext(ctx,
-		`SELECT m.id FROM json_each(?) j
+		`SELECT m.id, m.ordinal FROM json_each(?) j
 		CROSS JOIN messages m ON m.id = j.value
 		CROSS JOIN sessions s ON s.id = m.session_id
 		WHERE `+where,
@@ -617,7 +618,8 @@ func verifyWordCandidates(
 			return nil, err
 		}
 		for _, c := range chunk {
-			if _, ok := passed[c.id]; ok {
+			if ordinal, ok := passed[c.id]; ok {
+				c.ordinal = ordinal
 				out = append(out, c)
 				if limit > 0 && len(out) >= limit {
 					return out, nil
@@ -631,19 +633,20 @@ func verifyWordCandidates(
 	return out, nil
 }
 
-func queryStmtIDSet(ctx context.Context, stmt *sql.Stmt, args []any, hint int) (map[int64]struct{}, error) {
+func queryStmtIDSet(ctx context.Context, stmt *sql.Stmt, args []any, hint int) (map[int64]int, error) {
 	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("filtering word matches: %w", err)
 	}
 	defer rows.Close()
-	passed := make(map[int64]struct{}, hint)
+	passed := make(map[int64]int, hint)
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var ordinal int
+		if err := rows.Scan(&id, &ordinal); err != nil {
 			return nil, fmt.Errorf("scanning filtered word match: %w", err)
 		}
-		passed[id] = struct{}{}
+		passed[id] = ordinal
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading filtered word matches: %w", err)
@@ -765,15 +768,49 @@ func selectContentWordPage(ctx context.Context, tx *sql.Tx, f ContentSearchFilte
 	if need <= 0 {
 		return nil, nil
 	}
-	sessions, sessionRank, scopeMessages, err := listWordScopeSessions(ctx, tx, filter, f.SessionID)
+	ranked := f.Mode == "fts" || f.Mode == "hybrid"
+	eligible := ranked && q.match == "" && len(q.phrases) == 0 && f.SessionID == "" && len(q.terms) >= 1 && len(q.terms) <= 2
+	where, whereArgs := filter.fullWhere(q)
+	scopedProbe := eligible && f.Mode == "fts" && len(q.terms) == 1 && (ContentSearchHasSessionScope(f, SQLiteQueryDialect()) || len(NormalizeExcludeSessionIDs(f.ExcludeSessionIDs)) > 0)
+	var capMessages int64
+	if eligible {
+		capMessages = wordScopedIndexMaxMessages
+	}
+	if scopedProbe {
+		capMessages = int64(wordStreamMaxPostings)
+	}
+	sessions, scopeMessages, complete, err := listWordScopeSessions(ctx, tx, filter, f.SessionID, capMessages)
 	if err != nil {
 		return nil, err
+	}
+	smallScope := scopedProbe && complete && capMessages > 0
+	if scopedProbe && !complete {
+		_, postingsComplete, err := ftsProbeMatch(ctx, tx, "content", q.terms[0], wordStreamMaxPostings)
+		if err != nil {
+			return nil, err
+		}
+		if postingsComplete {
+			return streamRankedWordPage(ctx, tx, f, q, filter, where, whereArgs, offset, need)
+		}
+		sessions, scopeMessages, complete, err = listWordScopeSessions(ctx, tx, filter, f.SessionID, wordScopedIndexMaxMessages)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(sessions) == 0 {
 		return nil, nil
 	}
-	where, whereArgs := filter.fullWhere(q)
-	ranked := f.Mode == "fts" || f.Mode == "hybrid"
+	if eligible {
+		var totalArchiveMessages int64
+		_ = tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM stats WHERE key = 'message_count'`).Scan(&totalArchiveMessages)
+		if !complete || (!smallScope && totalArchiveMessages != 0 && scopeMessages*2 > totalArchiveMessages) {
+			return streamRankedWordPage(ctx, tx, f, q, filter, where, whereArgs, offset, need)
+		}
+	}
+	sessionRank := make(map[string]int, len(sessions))
+	for i, s := range sessions {
+		sessionRank[s.id] = i
+	}
 
 	// Fast path when a required quoted phrase is globally rare: its matching
 	// rowids are already a complete superset of every valid result.
@@ -791,6 +828,110 @@ func selectContentWordPage(ctx context.Context, tx *sql.Tx, f ContentSearchFilte
 		return selectRecencyWordPage(ctx, tx, f, q, sessions, sessionRank, where, whereArgs, offset, need)
 	}
 	return selectRankedWordPage(ctx, tx, f, q, sessions, sessionRank, scopeMessages, where, whereArgs, offset, need)
+}
+
+// streamRankedWordPage verifies rank ties before choosing the requested page.
+func streamRankedWordPage(ctx context.Context, tx *sql.Tx, f ContentSearchFilter, q contentWords, filter contentWordFilter, where string, args []any, offset, need int) ([]ContentMatch, error) {
+	where += ` AND EXISTS (SELECT 1 FROM sessions WHERE id = m.session_id AND ` + filter.sessionsWhere + `)`
+	args = append(append([]any{}, args...), filter.sessionsArgs...)
+	want := offset + need
+	match := q.terms[0]
+	if len(q.terms) == 2 {
+		match = strings.Join(q.terms, " AND ")
+	}
+	picked, err := streamRankedCandidates(ctx, tx, f.Mode, match, where, args, len(q.terms), want, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(q.terms) == 2 && len(picked) < want {
+		skip := make(map[int64]struct{}, len(picked))
+		for _, c := range picked {
+			skip[c.id] = struct{}{}
+		}
+		more, err := streamRankedCandidates(ctx, tx, f.Mode, q.snippetTerm(), where, args, 1, want-len(picked), skip)
+		if err != nil {
+			return nil, err
+		}
+		picked = append(picked, more...)
+	}
+	if offset >= len(picked) {
+		return nil, nil
+	}
+	return hydrateContentWordPage(ctx, tx, f, q, picked[offset:min(len(picked), want)])
+}
+
+func streamRankedCandidates(ctx context.Context, tx *sql.Tx, mode, match, where string, args []any, n, want int, skip map[int64]struct{}) ([]wordCandidate, error) {
+	order := ` ORDER BY rank`
+	if mode == "hybrid" {
+		order += `, rowid`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT rowid, rank FROM messages_fts WHERE content MATCH ?`+order, match)
+	if err != nil {
+		return nil, fmt.Errorf("ranking word matches: %w", err)
+	}
+	defer rows.Close()
+	var picked, group []wordCandidate
+	consume := func() error {
+		limit := 0
+		if mode == "hybrid" {
+			limit = want - len(picked)
+		}
+		verified, err := verifyWordCandidates(ctx, tx, group, where, args, limit)
+		if err != nil {
+			return err
+		}
+		if mode != "hybrid" {
+			slices.SortFunc(verified, func(a, b wordCandidate) int {
+				if n := cmp.Compare(a.rank, b.rank); n != 0 {
+					return n
+				}
+				if n := cmp.Compare(a.ordinal, b.ordinal); n != 0 {
+					return n
+				}
+				return cmp.Compare(a.id, b.id)
+			})
+		}
+		picked = append(picked, verified...)
+		return nil
+	}
+	for rows.Next() {
+		var c wordCandidate
+		if err := rows.Scan(&c.id, &c.rank); err != nil {
+			return nil, fmt.Errorf("scanning ranked word match: %w", err)
+		}
+		if _, ok := skip[c.id]; ok {
+			continue
+		}
+		c.n = n
+		if mode != "hybrid" && len(group) >= wordStreamVerifyBatch && c.rank != group[len(group)-1].rank {
+			if err := consume(); err != nil {
+				return nil, err
+			}
+			if len(picked) >= want {
+				break
+			}
+			group = group[:0]
+		}
+		group = append(group, c)
+		if mode == "hybrid" && len(group) >= max(want, 32) {
+			if err := consume(); err != nil {
+				return nil, err
+			}
+			if len(picked) >= want {
+				break
+			}
+			group = group[:0]
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading ranked word matches: %w", err)
+	}
+	if len(picked) < want && len(group) > 0 {
+		if err := consume(); err != nil {
+			return nil, err
+		}
+	}
+	return picked, nil
 }
 
 // selectWordPageFromExactSet ranks a complete, small superset of candidate
@@ -1790,9 +1931,13 @@ func hydrateContentWordPage(
 	if err != nil {
 		return nil, err
 	}
+	body := "COALESCE(m.dialogue_text, m.content)"
+	if f.Mode == "hybrid" {
+		body = "''"
+	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT m.id, m.session_id, s.project, s.agent, s.transcript_revision,
-			m.role, m.ordinal, COALESCE(m.timestamp,''), COALESCE(m.dialogue_text, m.content)
+			m.role, m.ordinal, COALESCE(m.timestamp,''), `+body+`
 		FROM json_each(?) j
 		CROSS JOIN messages m ON m.id = j.value
 		CROSS JOIN sessions s ON s.id = m.session_id`,
@@ -1942,7 +2087,7 @@ func exactContentRows(
 	var out []ContentMatch
 	total := 0
 	want := f.Cursor + f.Limit + 1
-	err := walkContentSessions(ctx, candidates.sessions, func(scope string, scopeArgs []any) (bool, error) {
+	err := walkContentSessions(ctx, tx, candidates, func(scope string, scopeArgs []any) (bool, error) {
 		union, args := substringUnion(f, scope, scopeArgs, candidates)
 		if union == "" {
 			return true, nil

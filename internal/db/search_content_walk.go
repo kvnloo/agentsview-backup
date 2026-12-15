@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"fmt"
 )
@@ -12,6 +13,10 @@ import (
 // and one that must read every session runs only a few more statements than a
 // single scan.
 var substringWalkFirstBatch = 2048
+
+// Resolving 10,000 candidates costs about five batches (63,488 messages).
+// Narrowing after three slowed project searches and page three in measurements.
+var substringWalkNarrowBatches = 5
 
 // walkContentSessions calls visit with batches of the sessions in f's
 // lexical scope, newest first in substringOrder, until visit reports that it
@@ -25,13 +30,15 @@ var substringWalkFirstBatch = 2048
 // order therefore yields the rows in the same order as one statement over the
 // whole scope. Substring search checks candidate text in each batch and
 // fetches full bodies only for page rows. Stopping when a batch fills the page
-// avoids checking older sessions.
+// avoids checking older sessions. When candidate sets are bounded, the walk
+// narrows the remaining sessions once after five batches.
 func walkContentSessions(
-	ctx context.Context, sessions *contentSessions,
+	ctx context.Context, tx *sql.Tx, candidates substringCandidateFilters,
 	visit func(scope string, args []any) (bool, error),
 ) error {
-	budget := substringWalkFirstBatch
-	pos := 0
+	sessions := candidates.sessions
+	budget, pos, batches := substringWalkFirstBatch, 0, 0
+	var visited []string
 	for {
 		var ids []string
 		held := 0
@@ -50,6 +57,9 @@ func walkContentSessions(
 		if len(ids) == 0 {
 			break
 		}
+		if batches < substringWalkNarrowBatches && candidates.narrow != nil {
+			visited = append(visited, ids...)
+		}
 		scope, args, err := contentSessionScope(ids)
 		if err != nil {
 			return err
@@ -57,6 +67,17 @@ func walkContentSessions(
 		done, err := visit(scope, args)
 		if err != nil || done {
 			return err
+		}
+		batches++
+		if batches == substringWalkNarrowBatches && candidates.narrow != nil && (!sessions.done || pos < len(sessions.items)) {
+			remaining, narrowed, err := candidates.narrow(ctx, tx, visited)
+			if err != nil {
+				return err
+			}
+			if narrowed {
+				sessions = &contentSessions{items: remaining, done: true}
+				pos = 0
+			}
 		}
 		budget *= 2
 	}
@@ -109,7 +130,7 @@ func newContentSessions(ctx context.Context, q sessionExportQuerier, f ContentSe
 		}
 	}
 	if !wide {
-		s.items, err = listScopeSessions(ctx, q, where, args, f.SessionID)
+		s.items, _, err = listScopeSessions(ctx, q, where, args, f.SessionID, 0)
 		s.done = true
 	}
 	return s, err
@@ -233,29 +254,34 @@ func (s *contentSessions) rowsAtLeast(ctx context.Context, table string, require
 // listScopeSessions lists the sessions matching where, newest first, then by
 // ID.
 func listScopeSessions(
-	ctx context.Context, q messageRowsQuerier, where string, args []any, sessionID string,
-) ([]contentSession, error) {
+	ctx context.Context, q messageRowsQuerier, where string, args []any, sessionID string, capMessages int64,
+) ([]contentSession, bool, error) {
 	query, err := scopeSessionsSQL(ctx, q, where, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing search sessions: %w", err)
+		return nil, false, fmt.Errorf("listing search sessions: %w", err)
 	}
 	defer rows.Close()
 	var sessions []contentSession
+	var total int64
 	for rows.Next() {
 		var s contentSession
 		if err := rows.Scan(&s.id, &s.messages); err != nil {
-			return nil, fmt.Errorf("scanning search session: %w", err)
+			return nil, false, fmt.Errorf("scanning search session: %w", err)
 		}
 		sessions = append(sessions, s)
+		total += int64(max(s.messages, 0))
+		if capMessages > 0 && total > capMessages {
+			return sessions, false, nil
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing search sessions: %w", err)
+		return nil, false, fmt.Errorf("listing search sessions: %w", err)
 	}
-	return sessions, nil
+	return sessions, true, nil
 }
 
 // scopeSessionsSQL returns listScopeSessions' query. Unless one session is

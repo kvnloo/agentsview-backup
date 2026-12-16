@@ -2062,11 +2062,16 @@ describe("MessageList follow cancellation", () => {
       ["click", "pointerdown", () => {}, 0],
       ["failed page", "wheel", () => (messages.loadError = "network down"), 0],
       ["no earlier page", "wheel", () => (messages.hasOlder = false), 0],
-      ["no displayed rows", "wheel", () => {
-        messages.messages = [tool(100), tool(101)];
-        ui.setTranscriptMode("focused");
-        setVirtualRows(0);
-      }, 1],
+      [
+        "no displayed rows",
+        "wheel",
+        () => {
+          messages.messages = [tool(100), tool(101)];
+          ui.setTranscriptMode("focused");
+          setVirtualRows(0);
+        },
+        1,
+      ],
     ])("loads the previous page for %s", async (_name, event, arrange, expected) => {
       const loadOlder = vi.spyOn(messages, "loadOlder").mockResolvedValue(undefined);
       arrange();
@@ -2081,7 +2086,9 @@ describe("MessageList follow cancellation", () => {
     it("scrolls down by the height the page added once it lands", async () => {
       prependOnLoad([makeMessage(7), makeMessage(8), makeMessage(9)]);
       virtualizerMock.scrollOffset = 40;
-      type Adjustment = NonNullable<Virtualizer<HTMLElement, HTMLElement>["shouldAdjustScrollPositionOnItemSizeChange"]>;
+      type Adjustment = NonNullable<
+        Virtualizer<HTMLElement, HTMLElement>["shouldAdjustScrollPositionOnItemSizeChange"]
+      >;
       const compensation = virtualizerMock as {
         shouldAdjustScrollPositionOnItemSizeChange?: Adjustment;
       };
@@ -2241,7 +2248,10 @@ describe("MessageList follow cancellation", () => {
       await flushScrollUpdates();
       landed.resolve();
       await flushScrollUpdates();
-      expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
+      expect(toolOrdinals()).toEqual([
+        [98, 99],
+        [100, 101],
+      ]);
       // Revealing existing tools does not add to the page placement.
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
@@ -2271,7 +2281,10 @@ describe("MessageList follow cancellation", () => {
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(100);
       messages.loadedRevision = "new-revision";
       await flushScrollUpdates();
-      expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
+      expect(toolOrdinals()).toEqual([
+        [98, 99],
+        [100, 101],
+      ]);
     });
   });
 });

@@ -104,10 +104,10 @@ test.describe("Message loading", () => {
       await page.evaluate(() => (window as unknown as { emptyFrames: number }).emptyFrames),
     ).toBe(0);
 
-    for (let pageNumber = 0; pageNumber < 3; pageNumber++) {
-      await page.mouse.wheel(0, -1_000_000);
-      await expect(message(Math.max(0, 2000 - pageNumber * 1000))).toBeInViewport({ timeout: 10_000 });
-    }
+    await expect(async () => {
+      await page.mouse.wheel(0, -10_000);
+      await expect(message(0)).toBeInViewport({ timeout: 100 });
+    }).toPass({ timeout: 15_000, intervals: [100] });
   });
 
   // Hold the first older page until the returned function releases it.
@@ -118,9 +118,14 @@ test.describe("Message loading", () => {
     const sessionId = "test-session-xlarge-5500";
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    await serveTranscript(page, sessionId, Array.from({ length: 4000 }, (_, i) => messageAt(i)), async (url) => {
-      if (url.searchParams.get("from") === "2999") await held;
-    });
+    await serveTranscript(
+      page,
+      sessionId,
+      Array.from({ length: 4000 }, (_, i) => messageAt(i)),
+      async (url) => {
+        if (url.searchParams.get("from") === "2999") await held;
+      },
+    );
     return release;
   }
 

@@ -128,9 +128,21 @@ export function buildDisplayItems(
 export function splitAtSeams(items: DisplayItem[], seams: ReadonlySet<number>): DisplayItem[] {
   if (seams.size === 0) return items;
   return items.flatMap((item): DisplayItem[] => {
-    if (item.kind === "message") return [item];
+    if (item.kind === "message") {
+      if (
+        !item.skill ||
+        ![...seams].some((s) => item.skill!.ordinal < s && s <= item.message.ordinal)
+      )
+        return [item];
+      return [
+        { kind: "message", message: item.skill, ordinals: [item.skill.ordinal] },
+        { kind: "message", message: item.message, ordinals: [item.message.ordinal] },
+      ];
+    }
     const cuts = item.messages.flatMap((msg, i) =>
-      i > 0 && [...seams].some((s) => item.messages[i - 1]!.ordinal < s && s <= msg.ordinal) ? [i] : [],
+      i > 0 && [...seams].some((s) => item.messages[i - 1]!.ordinal < s && s <= msg.ordinal)
+        ? [i]
+        : [],
     );
     if (cuts.length === 0) return [item];
     return [0, ...cuts].map((from, n) => {

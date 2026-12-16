@@ -281,6 +281,21 @@ describe("buildDisplayItems empty groups", () => {
 });
 
 describe("splitAtSeams", () => {
+  it("keeps a skill across a page boundary separate from the existing prompt", () => {
+    const skill = msg({
+      ordinal: 9,
+      role: "user",
+      content: "[Skill: review]\nInstructions\n[/Skill]",
+      is_system: true,
+      source_type: "system",
+      source_subtype: "skill_invocation",
+    });
+    const prompt = textMsg(10, "Do the work", "user");
+    const items = buildDisplayItems([skill, prompt]);
+    expect(items).toHaveLength(1);
+    expect(splitAtSeams(items, new Set([10])).map((item) => item.ordinals)).toEqual([[9], [10]]);
+    expect(splitAtSeams(items, new Set([9]))).toEqual(items);
+  });
   const tools = (from: number, to: number) =>
     Array.from({ length: to - from + 1 }, (_, i) =>
       msg({

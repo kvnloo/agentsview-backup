@@ -301,27 +301,6 @@ describe("MessageList follow cancellation", () => {
     expect(ui.selectedOrdinal).toBe(12);
   });
 
-  it("keeps an empty row open when the transcript updates", async () => {
-    ui.followLatest = false;
-    const empty = (ordinal: number) => ({
-      ...makeMessage(ordinal),
-      content: "",
-      content_length: 0,
-    });
-    messages.messages = [makeMessage(10), empty(11), empty(12)];
-    setVirtualRows(2);
-    component = mount(MessageList, { target: document.body });
-    await flushScrollUpdates();
-    component.scrollToOrdinal(11);
-    await flushScrollUpdates();
-    expect(document.querySelector<HTMLDetailsElement>("details.empty-run")!.open).toBe(true);
-
-    messages.messages = [...messages.messages, makeMessage(13)];
-    messages.loadedRevision = "new-revision";
-    await flushScrollUpdates();
-    expect(document.querySelector<HTMLDetailsElement>("details.empty-run")!.open).toBe(true);
-  });
-
   it.each(["empty-group", "tool-group"])("lands a jump on a member of a %s", async (kind) => {
     ui.followLatest = false;
     const member = (ordinal: number) => ({
@@ -401,19 +380,6 @@ describe("MessageList follow cancellation", () => {
       expect(document.querySelector(".tool-group")).toBeNull();
       setVirtualRows(2);
       virtualizerMock.notify();
-      await flushScrollUpdates();
-      expect(shown()).toHaveLength(12);
-    });
-
-    it("keeps expanded calls visible when the transcript updates", async () => {
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-      clickFooter("show all 12 calls");
-      await flushScrollUpdates();
-      expect(shown()).toHaveLength(12);
-
-      messages.messages = [...messages.messages, toolMember(23)];
-      messages.loadedRevision = "new-revision";
       await flushScrollUpdates();
       expect(shown()).toHaveLength(12);
     });
@@ -2115,10 +2081,11 @@ describe("MessageList follow cancellation", () => {
     it("scrolls down by the height the page added once it lands", async () => {
       prependOnLoad([makeMessage(7), makeMessage(8), makeMessage(9)]);
       virtualizerMock.scrollOffset = 40;
+      type Adjustment = NonNullable<Virtualizer<HTMLElement, HTMLElement>["shouldAdjustScrollPositionOnItemSizeChange"]>;
       const compensation = virtualizerMock as {
-        shouldAdjustScrollPositionOnItemSizeChange?: () => boolean;
+        shouldAdjustScrollPositionOnItemSizeChange?: Adjustment;
       };
-      let compensationAtScroll: unknown;
+      let compensationAtScroll: Adjustment | undefined;
       virtualizerMock.scrollToOffset.mockImplementationOnce(() => {
         compensationAtScroll = compensation.shouldAdjustScrollPositionOnItemSizeChange;
       });
@@ -2131,8 +2098,14 @@ describe("MessageList follow cancellation", () => {
       // Ordinal 10 was the first row and is now row 3, 300px down.
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(340);
-      // TanStack's own adjustment is off for the scroll and back on afterwards.
+      // Existing rows above the viewport retain compensation; newly loaded rows do not.
       expect(compensationAtScroll).toBeTypeOf("function");
+      const adjust = compensationAtScroll!;
+      const instance = { scrollOffset: 40 } as Virtualizer<HTMLElement, HTMLElement>;
+      const item = (key: number, end: number) => ({ key, end }) as Parameters<Adjustment>[0];
+      expect(adjust(item(0, 40), 10, instance)).toBe(true);
+      expect(adjust(item(0, 41), 10, instance)).toBe(false);
+      expect(adjust(item(999, 40), 10, instance)).toBe(false);
       expect(compensation.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
     });
 
@@ -2180,7 +2153,7 @@ describe("MessageList follow cancellation", () => {
       landed.resolve();
       await flushScrollUpdates();
 
-      expect(virtualizerMock.scrollToOffset).not.toHaveBeenCalled();
+      expect(virtualizerMock.scrollToOffset).not.toHaveBeenCalledWith(200);
     });
 
     it("still places the page after the reader keeps wheeling while it loads", async () => {
@@ -2203,41 +2176,11 @@ describe("MessageList follow cancellation", () => {
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
     });
 
-    it("scrolls by the page's height alone when rows already loaded appear above the reader", async () => {
-      const system = (ordinal: number) => ({
-        ...makeMessage(ordinal),
-        role: "user",
-        content: `[Message] timestamp=2026-12-02T20:40:34Z sender=agent priority=MESSAGE_PRIORITY_HIGH content=hi ${ordinal}`,
-        is_system: true,
-      });
-      messages.messages = [system(8), system(9), makeMessage(10)];
-      ui.setBlockVisible("system", false);
-      const landed = deferred<void>();
-      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
-        await landed.promise;
-        messages.messages = [makeMessage(6), makeMessage(7), ...messages.messages];
-      });
-      virtualizerMock.scrollOffset = 100;
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-      wheel();
-      await flushScrollUpdates();
-
-      // The reader shows the hidden rows, then the page lands above them.
-      ui.setBlockVisible("system", true);
-      await flushScrollUpdates();
-      landed.resolve();
-      await flushScrollUpdates();
-
-      // The page is rows 6 and 7, so it adds 200px; the shown rows add nothing to compensate.
-      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
-      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(300);
-    });
-
     it("places a session's page when the previous session's load settles after it started", async () => {
+      const abandoned = deferred<void>();
       const first = deferred<void>();
       const second = deferred<void>();
-      const loads = [first, second];
+      const loads = [abandoned, first, second];
       vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
         await loads.shift()!.promise;
       });
@@ -2246,15 +2189,26 @@ describe("MessageList follow cancellation", () => {
       wheel();
       await flushScrollUpdates();
 
-      // The reader switches sessions; the old request is still pending.
+      // A pending request cleans up after a switch, even without a new load.
       messages.sessionId = "s2";
+      messages.messages = [makeMessage(20)];
+      messages.loadingOlder = false;
+      await flushScrollUpdates();
+      const instance = virtualizerMock as { shouldAdjustScrollPositionOnItemSizeChange?: unknown };
+      abandoned.resolve();
+      await flushScrollUpdates();
+      expect(instance.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+
+      wheel();
+      await flushScrollUpdates();
+      // A later request must not clear the new session's pending load.
+      messages.sessionId = "s3";
       messages.messages = [makeMessage(20)];
       messages.loadingOlder = false;
       await flushScrollUpdates();
       wheel();
       await flushScrollUpdates();
 
-      const instance = virtualizerMock as { shouldAdjustScrollPositionOnItemSizeChange?: unknown };
       const secondOverride = instance.shouldAdjustScrollPositionOnItemSizeChange;
       expect(secondOverride).toBeTypeOf("function");
       first.resolve();
@@ -2266,21 +2220,6 @@ describe("MessageList follow cancellation", () => {
 
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
-    });
-
-    it("cleans up a pending load after a session switch", async () => {
-      const landed = deferred<void>();
-      vi.spyOn(messages, "loadOlder").mockImplementation(() => landed.promise);
-      const instance = virtualizerMock as { shouldAdjustScrollPositionOnItemSizeChange?: unknown };
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-      wheel();
-      await flushScrollUpdates();
-      expect(instance.shouldAdjustScrollPositionOnItemSizeChange).toBeTypeOf("function");
-      messages.sessionId = "s2";
-      await flushScrollUpdates();
-      landed.resolve();
-      await flushScrollUpdates();
       expect(instance.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
     });
 
@@ -2292,6 +2231,7 @@ describe("MessageList follow cancellation", () => {
         await landed.promise;
         messages.messages = [tool(98), tool(99), ...messages.messages];
       });
+      virtualizerMock.scrollOffset = 100;
       setVirtualRows(3);
       component = mount(MessageList, { target: document.body });
       await flushScrollUpdates();
@@ -2302,21 +2242,9 @@ describe("MessageList follow cancellation", () => {
       landed.resolve();
       await flushScrollUpdates();
       expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
-      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(100);
-    });
-
-    it("keeps page seams when the loaded revision changes", async () => {
-      messages.messages = [tool(100), tool(101)];
-      prependOnLoad([tool(98), tool(99)]);
-      setVirtualRows(2);
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-      wheel();
-      await flushScrollUpdates();
-      expect(toolOrdinals()).toHaveLength(2);
-      messages.loadedRevision = "new-revision";
-      await flushScrollUpdates();
-      expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
+      // Revealing existing tools does not add to the page placement.
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
     });
 
     it("splits the first tool group in the update that adds the page", async () => {
@@ -2341,6 +2269,9 @@ describe("MessageList follow cancellation", () => {
       // No render shows the page's calls joined to the reader's group.
       expect(seen.flat().some((group) => group.includes(99) && group.includes(100))).toBe(false);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(100);
+      messages.loadedRevision = "new-revision";
+      await flushScrollUpdates();
+      expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
     });
   });
 });

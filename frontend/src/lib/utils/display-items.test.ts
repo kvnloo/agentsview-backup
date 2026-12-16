@@ -326,16 +326,13 @@ describe("splitAtSeams", () => {
     ]);
   });
 
-  it("leaves items alone when no seam falls inside them", () => {
-    const items = buildDisplayItems([textMsg(1, "hi", "user"), ...tools(10, 12)]);
-    // 10 is its group's first member, 99 is in no item.
-    expect(splitAtSeams(items, new Set([10, 99]))).toEqual(items);
-    expect(splitAtSeams(items, new Set())).toBe(items);
-  });
-
   it("cuts across an ordinal gap only when a seam lies inside the group", () => {
     const items = buildDisplayItems([tools(10, 10)[0]!, tools(15, 15)[0]!]);
     expect(splitAtSeams(items, new Set([12])).map((item) => item.ordinals)).toEqual([[10], [15]]);
     expect(splitAtSeams(items, new Set([10, 16]))).toEqual(items);
+    const mixed = buildDisplayItems([textMsg(1, "hi", "user"), ...tools(10, 12)]);
+    // 10 is its group's first member, 99 is in no item.
+    expect(splitAtSeams(mixed, new Set([10, 99]))).toEqual(mixed);
+    expect(splitAtSeams(mixed, new Set())).toBe(mixed);
   });
 });

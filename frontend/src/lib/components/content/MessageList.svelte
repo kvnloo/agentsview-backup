@@ -421,10 +421,11 @@
     if (messages.loadError !== null) return;
     const items =
       virtualizer.instance?.getVirtualItems() ?? [];
-    if (items.length > 0 && messages.hasOlder) {
-      const firstVisible = items[0]!.index;
+    // Filters can leave no row to scroll through; the reader is then at both ends.
+    if (messages.hasOlder && (items.length > 0 || displayItemsAsc.length === 0)) {
+      const firstVisible = items[0]?.index ?? 0;
       const lastVisible =
-        items[items.length - 1]!.index;
+        items[items.length - 1]?.index ?? displayItemsAsc.length;
       const threshold = 30;
       if (
         (ui.sortNewestFirst &&
@@ -441,14 +442,27 @@
   // The scroll request keepPlace compensates under, or null when no page is loading.
   let placeRequest: number | null = null;
 
+  // Scrolls down by the height of the rows an older page added above the oldest one loaded
+  // before it, the reader's rows included wherever filters now show them.
+  async function placeAfterPage(boundary: number) {
+    await tick();
+    const instance = virtualizer.instance;
+    const index = displayItemsAsc.findIndex((item) => item.ordinals.some((o) => o >= boundary));
+    if (!instance || index < 0) return;
+    instance.getTotalSize();
+    const start = instance.getOffsetForIndex(index, "start")?.[0] ?? 0;
+    if (start > 0) instance.scrollToOffset((instance.scrollOffset ?? 0) + start);
+  }
+
   // Runs an older-page load and, once the page is in the list, scrolls down by the height it
   // added so the row the reader was on stays where it was.
   async function keepPlace(load: () => Promise<unknown>) {
     if (messages.loadingOlder) return;
     const first = displayItemsAsc[0]?.ordinals[0];
+    const boundary = messages.messages[0]?.ordinal;
     const sessionId = messages.sessionId;
     const instance = virtualizer.instance;
-    if (first === undefined || !instance || ui.sortNewestFirst) {
+    if (first === undefined || boundary === undefined || !instance || ui.sortNewestFirst) {
       await load();
       return;
     }
@@ -456,13 +470,13 @@
     pageSeams.add(first);
     try {
       await load();
+      // Another session's request owns this state now.
+      if (destroyed || messages.sessionId !== sessionId) return;
       // The offset read below already counts the heights TanStack measured once the page is
       // in, so its own scroll adjustment for them would count them twice. Until then it
       // keeps compensating for rows that change above the reader.
       instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       if (
-        destroyed ||
-        messages.sessionId !== sessionId ||
         ui.sortNewestFirst ||
         ui.followLatest ||
         ordinalJump !== null ||
@@ -470,15 +484,12 @@
       ) {
         return;
       }
-      await tick();
-      const index = displayIndexOf(first);
-      if (index < 0) return;
-      instance.getTotalSize();
-      const start = instance.getOffsetForIndex(index, "start")?.[0] ?? 0;
-      if (start > 0) instance.scrollToOffset((instance.scrollOffset ?? 0) + start);
+      await placeAfterPage(boundary);
     } finally {
-      placeRequest = null;
-      instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+      if (messages.sessionId === sessionId) {
+        placeRequest = null;
+        instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+      }
     }
   }
 

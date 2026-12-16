@@ -2216,6 +2216,82 @@ describe("MessageList follow cancellation", () => {
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
     });
 
+    it("loads the previous page on a wheel when no row is displayed", async () => {
+      messages.messages = [tool(100), tool(101)];
+      ui.setTranscriptMode("focused");
+      setVirtualRows(0);
+      const loadOlder = vi.spyOn(messages, "loadOlder").mockResolvedValue(undefined);
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      expect(document.querySelector(".virtual-row")).toBeNull();
+
+      wheel();
+      await flushScrollUpdates();
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it("scrolls by the page's height alone when rows already loaded appear above the reader", async () => {
+      const system = (ordinal: number) => ({
+        ...makeMessage(ordinal),
+        role: "user",
+        content: `[Message] timestamp=2026-12-02T20:40:34Z sender=agent priority=MESSAGE_PRIORITY_HIGH content=hi ${ordinal}`,
+        is_system: true,
+      });
+      messages.messages = [system(8), system(9), makeMessage(10)];
+      ui.setBlockVisible("system", false);
+      const landed = deferred<void>();
+      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
+        await landed.promise;
+        messages.messages = [makeMessage(6), makeMessage(7), ...messages.messages];
+      });
+      virtualizerMock.scrollOffset = 100;
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      wheel();
+      await flushScrollUpdates();
+
+      // The reader shows the hidden rows, then the page lands above them.
+      ui.setBlockVisible("system", true);
+      await flushScrollUpdates();
+      landed.resolve();
+      await flushScrollUpdates();
+
+      // The page is rows 6 and 7, so it adds 200px; the shown rows add nothing to compensate.
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(300);
+    });
+
+    it("places a session's page when the previous session's load settles after it started", async () => {
+      const first = deferred<void>();
+      const second = deferred<void>();
+      const loads = [first, second];
+      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
+        await loads.shift()!.promise;
+      });
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      wheel();
+      await flushScrollUpdates();
+
+      // The reader switches sessions; the old request is still pending.
+      messages.sessionId = "s2";
+      messages.messages = [makeMessage(20)];
+      messages.loadingOlder = false;
+      await flushScrollUpdates();
+      wheel();
+      await flushScrollUpdates();
+
+      first.resolve();
+      await flushScrollUpdates();
+      messages.messages = [makeMessage(18), makeMessage(19), ...messages.messages];
+      second.resolve();
+      await flushScrollUpdates();
+
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
+    });
+
     it("splits the first tool group in the update that adds the page", async () => {
       messages.messages = [tool(100), tool(101)];
       prependOnLoad([tool(98), tool(99)]);

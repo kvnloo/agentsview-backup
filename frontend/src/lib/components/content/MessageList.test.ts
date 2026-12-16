@@ -223,7 +223,9 @@ describe("MessageList follow cancellation", () => {
       const control = document.createElement(kind === "editable" ? "div" : kind);
       if (kind === "a") control.setAttribute("href", "#target");
       if (kind === "editable") control.setAttribute("contenteditable", "true");
-      const target = ["input", "textarea", "select"].includes(kind) ? control : document.createElement("span");
+      const target = ["input", "textarea", "select"].includes(kind)
+        ? control
+        : document.createElement("span");
       if (target !== control) control.append(target);
       scroll.append(control);
       const loadOlder = vi.spyOn(messages, "loadOlder").mockResolvedValue();

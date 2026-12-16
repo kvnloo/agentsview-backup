@@ -127,7 +127,8 @@ export function buildDisplayItems(
 /** Cuts groups at page boundaries so a reader's existing group keeps its key and height. */
 export function splitAtSeams(items: DisplayItem[], seams: ReadonlySet<number>): DisplayItem[] {
   if (seams.size === 0) return items;
-  const crosses = (a: Message, b: Message) => [...seams].some((s) => a.ordinal < s && s <= b.ordinal);
+  const crosses = (a: Message, b: Message) =>
+    [...seams].some((s) => a.ordinal < s && s <= b.ordinal);
   return items.flatMap((item): DisplayItem[] => {
     if (item.kind === "message") {
       if (!item.skill || !crosses(item.skill, item.message)) return [item];

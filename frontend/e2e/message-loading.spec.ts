@@ -135,15 +135,19 @@ test.describe("Message loading", () => {
   test("a long tool group keeps its visible call in place when an older page joins it", async ({
     page,
   }) => {
-    const releaseOlder = await serveSession(page, (ordinal) => {
-      if (ordinal < 50 || ordinal > 150)
-        return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
-      return {
-        ...baseMessage(ordinal),
-        has_tool_use: true,
-        tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
-      };
-    }, 1100);
+    const releaseOlder = await serveSession(
+      page,
+      (ordinal) => {
+        if (ordinal < 50 || ordinal > 150)
+          return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
+        return {
+          ...baseMessage(ordinal),
+          has_tool_use: true,
+          tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
+        };
+      },
+      1100,
+    );
     const sp = new SessionsPage(page);
     await sp.goto();
     await sp.selectFirstSession();

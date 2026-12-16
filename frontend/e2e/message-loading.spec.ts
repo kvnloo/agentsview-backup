@@ -145,8 +145,9 @@ test.describe("Message loading", () => {
     await sp.selectFirstSession();
     await expect(page.getByText("Message 1", { exact: true })).toBeVisible();
 
-    const copyLink = page.getByRole("button", { name: "Copy link to session" });
-    await copyLink.focus();
+    // Arrow keys follow the last pointer or focus interaction; the transcript is the last one.
+    await sp.scroller.click({ position: { x: 2, y: 2 } });
+    await page.getByRole("button", { name: "Copy link to session" }).focus();
     await page.keyboard.press("k");
     await expect(
       page.locator(".virtual-row.selected").filter({ hasText: "Message 1" }),

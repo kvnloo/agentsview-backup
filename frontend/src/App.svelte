@@ -98,6 +98,7 @@
         scrollToOrdinal: (o: number, call?: ScrollCall) => void;
         getDisplayItems: () => DisplayItem[];
         getNormalDisplayItems: () => DisplayItem[];
+        loadOlder: () => Promise<unknown>;
       }
     | undefined = $state(undefined);
 
@@ -262,32 +263,22 @@
     });
   });
 
-  function navigateMessage(delta: number) {
-    const items = messageListRef?.getDisplayItems();
-    if (!items || items.length === 0) return;
-
-    const sorted = ui.sortNewestFirst
-      ? [...items].reverse()
-      : items;
-
-    const selected = ui.selectedOrdinal;
-    if (selected === null) {
-      const first = sorted[0]!;
-      navigateToMessageOrdinal(primaryOrdinal(first));
-      return;
+  async function navigateMessage(delta: number) {
+    const list = messageListRef;
+    const from = ui.selectedOrdinal;
+    const pick = () => {
+      const items = list?.getDisplayItems() ?? [];
+      const sorted = ui.sortNewestFirst ? [...items].reverse() : items;
+      const cur = sorted.findIndex((item) => item.ordinals.includes(from ?? -1));
+      return sorted[cur < 0 ? 0 : cur + delta];
+    };
+    let next = pick();
+    // Past the oldest loaded message, continue into older history.
+    if (!next && list && (delta < 0) !== ui.sortNewestFirst) {
+      await list.loadOlder();
+      next = ui.selectedOrdinal === from ? pick() : undefined;
     }
-
-    const curIdx = sorted.findIndex((item) =>
-      item.ordinals.includes(selected),
-    );
-    const nextIdx = Math.max(
-      0,
-      Math.min(sorted.length - 1, curIdx + delta),
-    );
-    if (nextIdx === curIdx) return;
-
-    const next = sorted[nextIdx]!;
-    navigateToMessageOrdinal(primaryOrdinal(next));
+    if (next) navigateToMessageOrdinal(primaryOrdinal(next));
   }
 
   function navigateUserPrompt(delta: number) {

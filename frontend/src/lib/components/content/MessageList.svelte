@@ -1018,6 +1018,11 @@
     scrollToLatestInternal();
   }
 
+  // Loads the page of messages older than the oldest loaded, or waits for the one already loading.
+  export function loadOlder(): Promise<unknown> {
+    return messages.loadingOlder ? messages.loadOlder() : keepPlace(() => messages.loadOlder());
+  }
+
   export function getDisplayItems(): DisplayItem[] {
     return displayItemsAsc;
   }

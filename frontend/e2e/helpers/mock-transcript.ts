@@ -40,6 +40,7 @@ export async function serveTranscript(
   sessionId: string,
   messages: Message[],
   beforeResponse?: (url: URL) => Promise<void>,
+  pageSize?: number,
 ) {
   await page.route(`**/api/v1/sessions/${sessionId}/messages*`, async (route) => {
     const url = new URL(route.request().url());
@@ -47,7 +48,7 @@ export async function serveTranscript(
     const descending = url.searchParams.get("direction") === "desc";
     const last = messages.length - 1;
     const from = Number(url.searchParams.get("from") ?? (descending ? last : 0));
-    const limit = Number(url.searchParams.get("limit") ?? 1000);
+    const limit = Math.min(Number(url.searchParams.get("limit") ?? 1000), pageSize ?? Infinity);
     const selected = descending
       ? messages
           .filter((m) => m.ordinal <= from)

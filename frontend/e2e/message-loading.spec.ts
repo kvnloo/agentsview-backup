@@ -64,16 +64,16 @@ test.describe("Message loading", () => {
     const releaseOlder = await serveSession(page, (ordinal) => ({
       ...baseMessage(ordinal),
       role: "user",
-      content: `User message ${ordinal} of 4000.`,
+      content: `User message ${ordinal} of 120.`,
     }));
     const olderPage = page.waitForResponse(
-      (res) => res.url().includes("/messages?from=2999") && res.ok(),
+      (res) => res.url().includes("/messages?from=79") && res.ok(),
     );
     await sp.selectFirstSession();
-    const message = (ordinal: number) => page.getByText(`User message ${ordinal} of 4000.`);
+    const message = (ordinal: number) => page.getByText(`User message ${ordinal} of 120.`);
 
-    await expect(message(3000)).toBeInViewport();
-    const before = await message(3000).boundingBox();
+    await expect(message(80)).toBeInViewport();
+    const before = await message(80).boundingBox();
     expect(before).not.toBeNull();
 
     // A wheel at the very top fires no scroll event, and still loads the page before.
@@ -97,7 +97,7 @@ test.describe("Message loading", () => {
     releaseOlder();
     await olderPage;
     await expect(async () => {
-      const after = await message(3000).boundingBox();
+      const after = await message(80).boundingBox();
       expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(4);
     }).toPass({ timeout: 5_000 });
     expect(
@@ -114,7 +114,8 @@ test.describe("Message loading", () => {
   async function serveSession(
     page: Page,
     messageAt: (ordinal: number) => DbMessage,
-    count = 4000,
+    count = 120,
+    pageSize = 40,
   ): Promise<() => void> {
     const sessionId = "test-session-xlarge-5500";
     let release!: () => void;
@@ -124,8 +125,9 @@ test.describe("Message loading", () => {
       sessionId,
       Array.from({ length: count }, (_, i) => messageAt(i)),
       async (url) => {
-        if (url.searchParams.get("from") === String(count - 1001)) await held;
+        if (url.searchParams.get("from") === String(count - pageSize - 1)) await held;
       },
+      pageSize,
     );
     return release;
   }
@@ -138,7 +140,7 @@ test.describe("Message loading", () => {
     const releaseOlder = await serveSession(
       page,
       (ordinal) => ({ ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` }),
-      1001,
+      41,
     );
     const sp = new SessionsPage(page);
     await sp.goto();
@@ -165,7 +167,7 @@ test.describe("Message loading", () => {
     const releaseOlder = await serveSession(
       page,
       (ordinal) => {
-        if (ordinal > 50)
+        if (ordinal > 110)
           return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
         return {
           ...baseMessage(ordinal),
@@ -173,7 +175,8 @@ test.describe("Message loading", () => {
           tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
         };
       },
-      1001,
+      120,
+      60,
     );
     const sp = new SessionsPage(page);
     await sp.goto();

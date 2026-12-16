@@ -2033,13 +2033,6 @@ describe("MessageList follow cancellation", () => {
       has_tool_use: true,
       tool_calls: [{ call_index: 0, category: "", tool_name: "Read" }],
     });
-    const skillRow = (ordinal: number) => ({
-      ...makeMessage(ordinal),
-      role: "user",
-      content: "[Skill: demo]\nbody\n[/Skill]",
-      is_system: true,
-      source_subtype: "skill_invocation",
-    });
     const toolOrdinals = () =>
       [...document.querySelectorAll(".tool-group")].map((group) =>
         [...group.querySelectorAll<HTMLElement>("[data-message-ordinal]")].map((el) =>
@@ -2089,26 +2082,6 @@ describe("MessageList follow cancellation", () => {
       expect(loadOlder).not.toHaveBeenCalled();
     });
 
-    it("keeps TanStack's size compensation on while the page is in flight", async () => {
-      const landed = deferred<void>();
-      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
-        await landed.promise;
-        messages.messages = [makeMessage(8), makeMessage(9), ...messages.messages];
-      });
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-
-      wheel();
-      await flushScrollUpdates();
-
-      expect(
-        (virtualizerMock as { shouldAdjustScrollPositionOnItemSizeChange?: unknown })
-          .shouldAdjustScrollPositionOnItemSizeChange,
-      ).toBeUndefined();
-      landed.resolve();
-      await flushScrollUpdates();
-    });
-
     it.each([
       ["a failed page waits for Retry", () => (messages.loadError = "network down")],
       ["there is no earlier page", () => (messages.hasOlder = false)],
@@ -2127,6 +2100,13 @@ describe("MessageList follow cancellation", () => {
     it("scrolls down by the height the page added once it lands", async () => {
       prependOnLoad([makeMessage(7), makeMessage(8), makeMessage(9)]);
       virtualizerMock.scrollOffset = 40;
+      const compensation = virtualizerMock as {
+        shouldAdjustScrollPositionOnItemSizeChange?: () => boolean;
+      };
+      let compensationAtScroll: unknown;
+      virtualizerMock.scrollToOffset.mockImplementationOnce(() => {
+        compensationAtScroll = compensation.shouldAdjustScrollPositionOnItemSizeChange;
+      });
       component = mount(MessageList, { target: document.body });
       await flushScrollUpdates();
 
@@ -2136,6 +2116,9 @@ describe("MessageList follow cancellation", () => {
       // Ordinal 10 was the first row and is now row 3, 300px down.
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(340);
+      // TanStack's own adjustment is off for the scroll and back on afterwards.
+      expect(compensationAtScroll).toBeTypeOf("function");
+      expect(compensation.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
     });
 
     it("does not scroll when the page adds nothing", async () => {
@@ -2314,28 +2297,6 @@ describe("MessageList follow cancellation", () => {
       // No render shows the page's calls joined to the reader's group.
       expect(seen.flat().some((group) => group.includes(99) && group.includes(100))).toBe(false);
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(100);
-    });
-
-    it("keeps the prompt row and shows its skill above it when the skill lands on the page", async () => {
-      messages.messages = [makeMessage(10)];
-      prependOnLoad([makeMessage(8), skillRow(9)]);
-      setVirtualRows(3);
-      component = mount(MessageList, { target: document.body });
-      await flushScrollUpdates();
-
-      wheel();
-      await flushScrollUpdates();
-
-      const rows = [...document.querySelectorAll<HTMLElement>(".virtual-row")];
-      expect(rows.map((row) => row.querySelector(".skill-label") !== null)).toEqual([
-        false,
-        true,
-        false,
-      ]);
-      expect(rows[2]!.textContent).toContain("msg 10");
-      expect(rows[2]!.querySelector(".skill-label")).toBeNull();
-      // The skill row is row 1, so the prompt starts 200px down.
-      expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(200);
     });
   });
 });

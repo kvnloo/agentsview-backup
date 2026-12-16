@@ -695,12 +695,15 @@
   const toolGroupShownCalls = new SvelteMap<number, number>();
   $effect(() => {
     void messages.sessionId;
-    void messages.loadedRevision;
     untrack(() => {
       openEmptyOrdinals.clear();
       toolGroupShownCalls.clear();
       pageSeams.clear();
     });
+  });
+  $effect(() => {
+    void messages.loadedRevision;
+    untrack(() => pageSeams.clear());
   });
 
   function setEmptyGroupOpen(ordinals: number[], open: boolean) {

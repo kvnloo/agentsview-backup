@@ -301,6 +301,27 @@ describe("MessageList follow cancellation", () => {
     expect(ui.selectedOrdinal).toBe(12);
   });
 
+  it("keeps an empty row open when the transcript updates", async () => {
+    ui.followLatest = false;
+    const empty = (ordinal: number) => ({
+      ...makeMessage(ordinal),
+      content: "",
+      content_length: 0,
+    });
+    messages.messages = [makeMessage(10), empty(11), empty(12)];
+    setVirtualRows(2);
+    component = mount(MessageList, { target: document.body });
+    await flushScrollUpdates();
+    component.scrollToOrdinal(11);
+    await flushScrollUpdates();
+    expect(document.querySelector<HTMLDetailsElement>("details.empty-run")!.open).toBe(true);
+
+    messages.messages = [...messages.messages, makeMessage(13)];
+    messages.loadedRevision = "new-revision";
+    await flushScrollUpdates();
+    expect(document.querySelector<HTMLDetailsElement>("details.empty-run")!.open).toBe(true);
+  });
+
   it.each(["empty-group", "tool-group"])("lands a jump on a member of a %s", async (kind) => {
     ui.followLatest = false;
     const member = (ordinal: number) => ({
@@ -380,6 +401,19 @@ describe("MessageList follow cancellation", () => {
       expect(document.querySelector(".tool-group")).toBeNull();
       setVirtualRows(2);
       virtualizerMock.notify();
+      await flushScrollUpdates();
+      expect(shown()).toHaveLength(12);
+    });
+
+    it("keeps expanded calls visible when the transcript updates", async () => {
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      clickFooter("show all 12 calls");
+      await flushScrollUpdates();
+      expect(shown()).toHaveLength(12);
+
+      messages.messages = [...messages.messages, toolMember(23)];
+      messages.loadedRevision = "new-revision";
       await flushScrollUpdates();
       expect(shown()).toHaveLength(12);
     });

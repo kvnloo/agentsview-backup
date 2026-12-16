@@ -178,6 +178,7 @@ func TestFindOpenersMacEditorBundles(t *testing.T) {
 		{"vscode", "Visual Studio Code.app"},
 		{"zed", "Zed.app"},
 		{"sublime", "Sublime Text.app"},
+		{"codex-desktop", "Codex.app"},
 	}
 	// shipped returns the table's entry for id, looking for apps
 	// under root instead of /Applications.
@@ -208,6 +209,13 @@ func TestFindOpenersMacEditorBundles(t *testing.T) {
 			assert.Equal(t, root+"/"+w.bundle, got[0].Bin)
 		})
 	}
+	t.Run("Codex CLI does not count as Desktop", func(t *testing.T) {
+		root := t.TempDir()
+		bindir := t.TempDir()
+		t.Setenv("PATH", bindir)
+		require.NoError(t, os.WriteFile(filepath.Join(bindir, "codex"), []byte("#!/bin/sh\n"), 0o755))
+		assert.Empty(t, findOpeners([]openerCandidate{shipped(t, "codex-desktop", root)}))
+	})
 	t.Run("PATH command wins over bundle", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("test fixture uses a POSIX executable script")
@@ -222,6 +230,18 @@ func TestFindOpenersMacEditorBundles(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, subl, got[0].Bin)
 	})
+}
+
+func TestWithStaticCodexDesktop(t *testing.T) {
+	found := []Opener{{ID: "terminal", Kind: "terminal"}}
+	codex := Opener{ID: "codex-desktop", Name: "Codex Desktop", Kind: "action"}
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			assert.Equal(t, []Opener{found[0], codex}, withStaticCodexDesktop(goos, found))
+		})
+	}
+	assert.Equal(t, found, withStaticCodexDesktop("darwin", found))
+	assert.Equal(t, []Opener{codex}, withStaticCodexDesktop("darwin", []Opener{codex}))
 }
 
 func TestLaunchOpenerEditorBundle(t *testing.T) {

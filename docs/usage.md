@@ -806,6 +806,8 @@ Consecutive tool-only assistant messages collapse into compact "N tool calls"
 sections with a gear icon and timestamp. Click a group to expand its individual
 tool blocks. Long runs show the first 8 calls with buttons to **show 8 more**,
 **show all**, or **show fewer**; in-session find still searches hidden calls.
+A run that spans two loaded pages of a long session shows as two groups until
+you reopen the session.
 
 ![Tool call groups](/docs/assets/generated/screenshots/tool-groups.png)
 

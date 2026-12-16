@@ -453,12 +453,13 @@
       return;
     }
     placeRequest = lastScrollRequest;
-    // The offset read below already counts the heights TanStack measured, so its own scroll
-    // adjustment for them would count them twice.
-    instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
     pageSeams.add(first);
     try {
       await load();
+      // The offset read below already counts the heights TanStack measured once the page is
+      // in, so its own scroll adjustment for them would count them twice. Until then it
+      // keeps compensating for rows that change above the reader.
+      instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       if (
         destroyed ||
         messages.sessionId !== sessionId ||
@@ -499,7 +500,7 @@
     });
   }
 
-  function handleManualScrollIntent() {
+  function handleManualScrollIntent(event?: Event) {
     endScrollOwnership();
     // The reader's own input leaves a page being loaded theirs to place.
     if (placeRequest !== null) placeRequest = lastScrollRequest;
@@ -507,7 +508,9 @@
       cancelFollowLatestWork();
       ui.setFollowLatest(false);
     }
-    maybeLoadOlder();
+    // A click isn't navigation toward older messages, and wheel, touch, and keys can't fire a
+    // scroll event at the top.
+    if (event?.type !== "pointerdown") maybeLoadOlder();
   }
 
   function manualScrollIntent(node: HTMLElement) {

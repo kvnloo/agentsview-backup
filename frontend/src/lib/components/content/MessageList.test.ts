@@ -2076,6 +2076,39 @@ describe("MessageList follow cancellation", () => {
       expect(loadOlder).toHaveBeenCalledTimes(1);
     });
 
+    it("does not load an earlier page when the reader clicks the list", async () => {
+      const loadOlder = vi.spyOn(messages, "loadOlder").mockResolvedValue(undefined);
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+
+      document
+        .querySelector<HTMLElement>(".message-list-scroll")!
+        .dispatchEvent(new Event("pointerdown"));
+      await flushScrollUpdates();
+
+      expect(loadOlder).not.toHaveBeenCalled();
+    });
+
+    it("keeps TanStack's size compensation on while the page is in flight", async () => {
+      const landed = deferred<void>();
+      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
+        await landed.promise;
+        messages.messages = [makeMessage(8), makeMessage(9), ...messages.messages];
+      });
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+
+      wheel();
+      await flushScrollUpdates();
+
+      expect(
+        (virtualizerMock as { shouldAdjustScrollPositionOnItemSizeChange?: unknown })
+          .shouldAdjustScrollPositionOnItemSizeChange,
+      ).toBeUndefined();
+      landed.resolve();
+      await flushScrollUpdates();
+    });
+
     it.each([
       ["a failed page waits for Retry", () => (messages.loadError = "network down")],
       ["there is no earlier page", () => (messages.hasOlder = false)],

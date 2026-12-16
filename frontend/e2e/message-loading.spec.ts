@@ -114,13 +114,21 @@ test.describe("Message loading", () => {
     const sp = new SessionsPage(page);
     await sp.goto();
     const releaseOlder = await serveSession(page, (ordinal) => ({
-      ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}`,
+      ...baseMessage(ordinal),
+      role: "user",
+      content: `Message ${ordinal}`,
     }));
     await sp.selectFirstSession();
     await page.getByText("Message 80", { exact: true }).click();
-    const older = page.waitForRequest((req) => req.url().includes("/messages?from=79"), { timeout: 3000 });
+    const older = page.waitForRequest((req) => req.url().includes("/messages?from=79"), {
+      timeout: 3000,
+    });
     await page.keyboard.press("PageUp");
-    try { await older; } finally { releaseOlder(); }
+    try {
+      await older;
+    } finally {
+      releaseOlder();
+    }
   });
 
   // Hold the first older page until the returned function releases it.

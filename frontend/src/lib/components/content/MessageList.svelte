@@ -473,10 +473,7 @@
     const boundary = messages.messages[0]?.ordinal;
     const sessionId = messages.sessionId;
     const instance = virtualizer.instance;
-    if (boundary === undefined || !instance || ui.sortNewestFirst) {
-      await load();
-      return;
-    }
+    if (boundary === undefined || !instance || ui.sortNewestFirst) return void (await load());
     placeRequest = lastScrollRequest;
     pageSeams.add(boundary);
     // While the request is pending, rows above the reader keep TanStack's compensation for their
@@ -502,6 +499,7 @@
       }
       await placeAfterPage(boundary);
     } finally {
+      if ((messages.messages[0]?.ordinal ?? boundary) >= boundary) pageSeams.delete(boundary);
       if (instance.shouldAdjustScrollPositionOnItemSizeChange === mine) {
         placeRequest = null;
         instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;

@@ -2305,7 +2305,7 @@ describe("MessageList follow cancellation", () => {
       expect(virtualizerMock.scrollToOffset).toHaveBeenCalledWith(100);
     });
 
-    it("clears page seams when the loaded revision changes", async () => {
+    it("keeps page seams when the loaded revision changes", async () => {
       messages.messages = [tool(100), tool(101)];
       prependOnLoad([tool(98), tool(99)]);
       setVirtualRows(2);
@@ -2316,7 +2316,7 @@ describe("MessageList follow cancellation", () => {
       expect(toolOrdinals()).toHaveLength(2);
       messages.loadedRevision = "new-revision";
       await flushScrollUpdates();
-      expect(toolOrdinals()).toEqual([[98, 99, 100, 101]]);
+      expect(toolOrdinals()).toEqual([[98, 99], [100, 101]]);
     });
 
     it("splits the first tool group in the update that adds the page", async () => {

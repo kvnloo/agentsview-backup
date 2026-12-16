@@ -1,6 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { SessionsPage } from "./pages/sessions-page";
 import { waitForStableValue, waitForRowCountStable } from "./helpers/virtual-list-helpers";
+import { serveTranscript, transcriptMessage } from "./helpers/mock-transcript";
+import type { DbMessage } from "../src/lib/api/generated/index.js";
 
 // The follow-latest test replaces requestAnimationFrame in the page and parks
 // the held callbacks here so later evaluate calls can inspect and release them.
@@ -108,47 +110,21 @@ test.describe("Message loading", () => {
     }
   });
 
-  // Serves a 4000-message session whose newest page is `newest` and whose older pages are `older`,
-  // holding the first older page until the returned function releases it.
+  // Hold the first older page until the returned function releases it.
   async function serveSession(
     page: Page,
-    messageAt: (ordinal: number) => Record<string, unknown>,
+    messageAt: (ordinal: number) => DbMessage,
   ): Promise<() => void> {
     const sessionId = "test-session-xlarge-5500";
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
-    await page.route(`**/api/v1/sessions/${sessionId}/messages*`, async (route) => {
-      const url = new URL(route.request().url());
-      const from = url.searchParams.get("from");
-      if (from === "2999") await held;
-      const limit = Number(url.searchParams.get("limit") ?? 1000);
-      const newest = from === null ? 3999 : Number(from);
-      const first = Math.max(0, newest - limit + 1);
-      const messages = Array.from({ length: newest - first + 1 }, (_, i) => messageAt(first + i));
-      await route.fulfill({ json: { messages: messages.reverse(), count: messages.length } });
+    await serveTranscript(page, sessionId, Array.from({ length: 4000 }, (_, i) => messageAt(i)), async (url) => {
+      if (url.searchParams.get("from") === "2999") await held;
     });
     return release;
   }
 
-  const baseMessage = (ordinal: number) => ({
-    id: ordinal,
-    session_id: "test-session-xlarge-5500",
-    ordinal,
-    role: "assistant",
-    content: `Assistant response ${ordinal}.`,
-    timestamp: new Date().toISOString(),
-    has_thinking: false,
-    thinking_text: "",
-    has_tool_use: false,
-    content_length: 0,
-    model: "",
-    token_usage: null,
-    context_tokens: 0,
-    output_tokens: 0,
-    has_context_tokens: false,
-    has_output_tokens: false,
-    is_system: false,
-  });
+  const baseMessage = (ordinal: number) => transcriptMessage("test-session-xlarge-5500", ordinal);
 
   test("a long tool group keeps its visible call in place when an older page joins it", async ({
     page,

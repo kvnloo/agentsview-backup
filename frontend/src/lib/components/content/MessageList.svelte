@@ -701,10 +701,6 @@
       pageSeams.clear();
     });
   });
-  $effect(() => {
-    void messages.loadedRevision;
-    untrack(() => pageSeams.clear());
-  });
 
   function setEmptyGroupOpen(ordinals: number[], open: boolean) {
     for (const ordinal of ordinals) {

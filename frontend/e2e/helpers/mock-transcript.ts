@@ -35,9 +35,15 @@ export function transcriptMessage(
  * `from`, up to `limit`. Older reads past the start come back empty, so
  * the app sees the transcript once, in order.
  */
-export async function serveTranscript(page: Page, sessionId: string, messages: Message[]) {
+export async function serveTranscript(
+  page: Page,
+  sessionId: string,
+  messages: Message[],
+  beforeResponse?: (url: URL) => Promise<void>,
+) {
   await page.route(`**/api/v1/sessions/${sessionId}/messages*`, async (route) => {
     const url = new URL(route.request().url());
+    await beforeResponse?.(url);
     const descending = url.searchParams.get("direction") === "desc";
     const last = messages.length - 1;
     const from = Number(url.searchParams.get("from") ?? (descending ? last : 0));

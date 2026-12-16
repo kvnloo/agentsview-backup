@@ -124,6 +124,37 @@ export function buildDisplayItems(
   return items;
 }
 
+/**
+ * Cuts each group before every member whose ordinal is a seam, and a prompt
+ * merged with its skill row back into the two rows. A page of older history
+ * lands above the seam, so the row the reader was on keeps its key, members,
+ * and height.
+ */
+export function splitAtSeams(items: DisplayItem[], seams: ReadonlySet<number>): DisplayItem[] {
+  if (seams.size === 0) return items;
+  return items.flatMap((item): DisplayItem[] => {
+    if (item.kind === "message") {
+      const { skill } = item;
+      if (!skill || !seams.has(item.message.ordinal)) return [item];
+      return [
+        { kind: "message", message: skill, ordinals: [skill.ordinal] },
+        { kind: "message", message: item.message, ordinals: [item.message.ordinal] },
+      ];
+    }
+    const cuts = item.messages.flatMap((msg, i) => (i > 0 && seams.has(msg.ordinal) ? [i] : []));
+    if (cuts.length === 0) return [item];
+    return [0, ...cuts].map((from, n) => {
+      const members = item.messages.slice(from, cuts[n]);
+      return {
+        kind: item.kind,
+        messages: members,
+        ordinals: members.map((msg) => msg.ordinal),
+        timestamp: members[0]!.timestamp,
+      };
+    });
+  });
+}
+
 /** The ordinal of the next or previous user prompt from the selected stop. */
 export function findUserPromptOrdinal(
   items: DisplayItem[],

@@ -20,7 +20,7 @@
   import ToolCallGroup from "./ToolCallGroup.svelte";
   import { savedShownCalls, TOOL_GROUP_PAGE_CALLS } from "../../utils/toolGroupVisibility.js";
   import type { DbMessage as Message } from "../../api/generated/index.js";
-  import { primaryOrdinal, type DisplayItem } from "../../utils/display-items.js";
+  import { primaryOrdinal, splitAtSeams, type DisplayItem } from "../../utils/display-items.js";
   import {
     isSystemMessage,
     systemBoundarySubtype,
@@ -91,7 +91,11 @@
     }),
   );
 
-  let displayItemsAsc = $derived(sessionScope.items);
+  // Ordinals where a loaded page begins. keepPlace adds one before a page lands, so the page's
+  // older members join the list as their own rows above the row the reader is on.
+  const pageSeams = new SvelteSet<number>();
+
+  let displayItemsAsc = $derived(splitAtSeams(sessionScope.items, pageSeams));
 
   let normalDisplayItemsAsc = $derived(sessionScope.normalItems);
 
@@ -413,6 +417,70 @@
     });
   }
 
+  function maybeLoadOlder() {
+    if (messages.loadError !== null) return;
+    const items =
+      virtualizer.instance?.getVirtualItems() ?? [];
+    if (items.length > 0 && messages.hasOlder) {
+      const firstVisible = items[0]!.index;
+      const lastVisible =
+        items[items.length - 1]!.index;
+      const threshold = 30;
+      if (
+        (ui.sortNewestFirst &&
+          lastVisible >=
+            displayItemsAsc.length - threshold) ||
+        (!ui.sortNewestFirst &&
+          firstVisible <= threshold)
+      ) {
+        void keepPlace(() => messages.loadOlder());
+      }
+    }
+  }
+
+  // The scroll request keepPlace compensates under, or null when no page is loading.
+  let placeRequest: number | null = null;
+
+  // Runs an older-page load and, once the page is in the list, scrolls down by the height it
+  // added so the row the reader was on stays where it was.
+  async function keepPlace(load: () => Promise<unknown>) {
+    if (messages.loadingOlder) return;
+    const first = displayItemsAsc[0]?.ordinals[0];
+    const sessionId = messages.sessionId;
+    const instance = virtualizer.instance;
+    if (first === undefined || !instance || ui.sortNewestFirst) {
+      await load();
+      return;
+    }
+    placeRequest = lastScrollRequest;
+    // The offset read below already counts the heights TanStack measured, so its own scroll
+    // adjustment for them would count them twice.
+    instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+    pageSeams.add(first);
+    try {
+      await load();
+      if (
+        destroyed ||
+        messages.sessionId !== sessionId ||
+        ui.sortNewestFirst ||
+        ui.followLatest ||
+        ordinalJump !== null ||
+        lastScrollRequest !== placeRequest
+      ) {
+        return;
+      }
+      await tick();
+      const index = displayIndexOf(first);
+      if (index < 0) return;
+      instance.getTotalSize();
+      const start = instance.getOffsetForIndex(index, "start")?.[0] ?? 0;
+      if (start > 0) instance.scrollToOffset((instance.scrollOffset ?? 0) + start);
+    } finally {
+      placeRequest = null;
+      instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+    }
+  }
+
   function handleScroll() {
     if (!containerRef) return;
     containerScrollTop = containerRef.scrollTop;
@@ -420,23 +488,7 @@
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = null;
       if (!containerRef) return;
-      const items =
-        virtualizer.instance?.getVirtualItems() ?? [];
-      if (items.length > 0 && messages.hasOlder) {
-        const firstVisible = items[0]!.index;
-        const lastVisible =
-          items[items.length - 1]!.index;
-        const threshold = 30;
-        if (
-          (ui.sortNewestFirst &&
-            lastVisible >=
-              displayItemsAsc.length - threshold) ||
-          (!ui.sortNewestFirst &&
-            firstVisible <= threshold)
-        ) {
-          messages.loadOlder();
-        }
-      }
+      maybeLoadOlder();
 
       if (ui.vitalsOpen) {
         publishVisibleTimestamp();
@@ -449,10 +501,13 @@
 
   function handleManualScrollIntent() {
     endScrollOwnership();
+    // The reader's own input leaves a page being loaded theirs to place.
+    if (placeRequest !== null) placeRequest = lastScrollRequest;
     if (ui.followLatest) {
       cancelFollowLatestWork();
       ui.setFollowLatest(false);
     }
+    maybeLoadOlder();
   }
 
   function manualScrollIntent(node: HTMLElement) {
@@ -613,6 +668,7 @@
     untrack(() => {
       openEmptyOrdinals.clear();
       toolGroupShownCalls.clear();
+      pageSeams.clear();
     });
   });
 
@@ -1084,7 +1140,7 @@
   <LoadError
     class="message-list-error"
     message={messages.loadError}
-    onRetry={() => void messages.retryLoad()}
+    onRetry={() => void keepPlace(() => messages.retryLoad())}
     telemetry="session"
   />
 {:else}
@@ -1092,7 +1148,7 @@
     <LoadError
       class="message-list-error"
       message={messages.loadError}
-      onRetry={() => void messages.retryLoad()}
+      onRetry={() => void keepPlace(() => messages.retryLoad())}
       telemetry="session"
     />
   {/if}

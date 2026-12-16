@@ -448,10 +448,22 @@
     await tick();
     const instance = virtualizer.instance;
     const index = displayItemsAsc.findIndex((item) => item.ordinals.some((o) => o >= boundary));
-    if (!instance || index < 0) return;
-    instance.getTotalSize();
-    const start = instance.getOffsetForIndex(index, "start")?.[0] ?? 0;
-    if (start > 0) instance.scrollToOffset((instance.scrollOffset ?? 0) + start);
+    if (!instance || index < 0 || !containerRef) return;
+    const readerStart = () => {
+      instance.getTotalSize();
+      return instance.getOffsetForIndex(index, "start")?.[0] ?? 0;
+    };
+    const start = readerStart();
+    if (start <= 0) return;
+    instance.scrollToOffset((instance.scrollOffset ?? 0) + start);
+    // TanStack renders the rows for the new position once the scroll event arrives, a frame
+    // after the write, which would paint the list empty. Render them now, and move by the
+    // difference their measured heights make above the reader.
+    instance.scrollOffset = containerRef.scrollTop;
+    instance.options.onChange?.(instance, false);
+    await tick();
+    const drift = readerStart() - start;
+    if (drift !== 0) instance.scrollToOffset(containerRef.scrollTop + drift);
   }
 
   // Runs an older-page load and, once the page is in the list, scrolls down by the height it
@@ -468,14 +480,18 @@
     }
     placeRequest = lastScrollRequest;
     pageSeams.add(first);
+    // While the request is pending, rows above the reader keep TanStack's compensation for their
+    // growth. The page's rows are measured as they mount, and the offset read after it lands
+    // already counts those heights, so compensating for them as well would count them twice.
+    const listed = new Set(
+      Array.from({ length: instance.options.count }, (_, i) => instance.options.getItemKey(i)),
+    );
+    instance.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, v) =>
+      listed.has(item.key) && item.end <= (v.scrollOffset ?? 0);
     try {
       await load();
       // Another session's request owns this state now.
       if (destroyed || messages.sessionId !== sessionId) return;
-      // The offset read below already counts the heights TanStack measured once the page is
-      // in, so its own scroll adjustment for them would count them twice. Until then it
-      // keeps compensating for rows that change above the reader.
-      instance.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       if (
         ui.sortNewestFirst ||
         ui.followLatest ||

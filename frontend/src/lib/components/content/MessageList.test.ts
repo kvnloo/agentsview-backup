@@ -18,7 +18,7 @@ import { setLocale } from "../../i18n/index.js";
 
 const virtualizerMock = vi.hoisted(() => ({
   real: undefined as Virtualizer<HTMLElement, HTMLElement> | undefined,
-  options: { count: 0 },
+  options: { count: 0, getItemKey: (index: number) => index },
   scrollOffset: 0,
   notify: () => {},
   scrollRect: { height: 200 },

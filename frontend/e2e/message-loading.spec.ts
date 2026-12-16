@@ -80,12 +80,30 @@ test.describe("Message loading", () => {
     // A wheel at the very top fires no scroll event, and still loads the page before.
     await sp.scroller.hover();
     await page.mouse.wheel(0, -100);
+    // Count the frames that paint the list with no row in view.
+    await sp.scroller.evaluate((scroller) => {
+      const w = window as unknown as { emptyFrames: number };
+      w.emptyFrames = 0;
+      const frame = () => {
+        const view = scroller.getBoundingClientRect();
+        const covered = [...scroller.querySelectorAll(".virtual-row")].some((row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        });
+        if (!covered) w.emptyFrames++;
+        requestAnimationFrame(frame);
+      };
+      frame();
+    });
     releaseOlder();
     await olderPage;
     await expect(async () => {
       const after = await message(4500).boundingBox();
       expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(4);
     }).toPass({ timeout: 5_000 });
+    expect(
+      await page.evaluate(() => (window as unknown as { emptyFrames: number }).emptyFrames),
+    ).toBe(0);
 
     await expect(async () => {
       await page.mouse.wheel(0, -100_000);

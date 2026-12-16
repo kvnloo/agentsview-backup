@@ -2312,6 +2312,21 @@ describe("MessageList follow cancellation", () => {
         [100, 101],
       ]);
     });
+
+    it("does not split a group when an older page failed before history lands", async () => {
+      messages.messages = [tool(100), tool(101)];
+      vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
+        messages.loadError = "network down";
+      });
+      setVirtualRows(2);
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      wheel();
+      await flushScrollUpdates();
+      messages.messages = [tool(98), tool(99), ...messages.messages];
+      await flushScrollUpdates();
+      expect(toolOrdinals()).toEqual([[98, 99, 100, 101]]);
+    });
   });
 });
 

@@ -114,6 +114,7 @@ test.describe("Message loading", () => {
   async function serveSession(
     page: Page,
     messageAt: (ordinal: number) => DbMessage,
+    count = 4000,
   ): Promise<() => void> {
     const sessionId = "test-session-xlarge-5500";
     let release!: () => void;
@@ -121,9 +122,9 @@ test.describe("Message loading", () => {
     await serveTranscript(
       page,
       sessionId,
-      Array.from({ length: 4000 }, (_, i) => messageAt(i)),
+      Array.from({ length: count }, (_, i) => messageAt(i)),
       async (url) => {
-        if (url.searchParams.get("from") === "2999") await held;
+        if (url.searchParams.get("from") === String(count - 1001)) await held;
       },
     );
     return release;
@@ -134,12 +135,15 @@ test.describe("Message loading", () => {
   test("a long tool group keeps its visible call in place when an older page joins it", async ({
     page,
   }) => {
-    const releaseOlder = await serveSession(page, (ordinal) => ({
-      ...baseMessage(ordinal),
-      content: "",
-      has_tool_use: true,
-      tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
-    }));
+    const releaseOlder = await serveSession(page, (ordinal) => {
+      if (ordinal < 2000 || ordinal > 2050)
+        return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
+      return {
+        ...baseMessage(ordinal),
+        has_tool_use: true,
+        tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
+      };
+    }, 3001);
     const sp = new SessionsPage(page);
     await sp.goto();
     await sp.selectFirstSession();

@@ -214,6 +214,30 @@ describe("MessageList follow cancellation", () => {
     document.body.innerHTML = "";
   });
 
+  it.each(["button", "input", "textarea", "select", "a", "editable"])(
+    "does not treat Space inside %s as a scroll",
+    async (kind) => {
+      component = mount(MessageList, { target: document.body });
+      await flushScrollUpdates();
+      const scroll = document.querySelector<HTMLElement>(".message-list-scroll")!;
+      const control = document.createElement(kind === "editable" ? "div" : kind);
+      if (kind === "a") control.setAttribute("href", "#target");
+      if (kind === "editable") control.setAttribute("contenteditable", "true");
+      const target = ["input", "textarea", "select"].includes(kind) ? control : document.createElement("span");
+      if (target !== control) control.append(target);
+      scroll.append(control);
+      const loadOlder = vi.spyOn(messages, "loadOlder").mockResolvedValue();
+
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+
+      expect(ui.followLatest).toBe(true);
+      expect(loadOlder).not.toHaveBeenCalled();
+      scroll.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      expect(ui.followLatest).toBe(false);
+      expect(loadOlder).toHaveBeenCalled();
+    },
+  );
+
   it("keeps row positions matched to message heights when sort order changes", async () => {
     ui.followLatest = false;
     messages.messages = [makeMessage(0), makeMessage(1), makeMessage(2), makeMessage(3)];

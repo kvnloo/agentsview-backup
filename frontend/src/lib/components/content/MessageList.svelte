@@ -543,6 +543,11 @@
   function manualScrollIntent(node: HTMLElement) {
     const handleKeydown = (event: KeyboardEvent) => {
       if (
+        event.key === " " &&
+        event.target instanceof Element &&
+        event.target.closest('button, input, textarea, select, a[href], [contenteditable]:not([contenteditable="false"])')
+      ) return;
+      if (
         [
           "ArrowDown",
           "ArrowUp",

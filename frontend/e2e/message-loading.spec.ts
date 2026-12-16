@@ -132,13 +132,39 @@ test.describe("Message loading", () => {
 
   const baseMessage = (ordinal: number) => transcriptMessage("test-session-xlarge-5500", ordinal);
 
+  test("ArrowUp from the oldest selected message loads and selects the previous message", async ({
+    page,
+  }) => {
+    const releaseOlder = await serveSession(
+      page,
+      (ordinal) => ({ ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` }),
+      1001,
+    );
+    const sp = new SessionsPage(page);
+    await sp.goto();
+    await sp.selectFirstSession();
+    await expect(page.getByText("Message 1", { exact: true })).toBeVisible();
+
+    const copyLink = page.getByRole("button", { name: "Copy link to session" });
+    await copyLink.focus();
+    await page.keyboard.press("k");
+    await expect(
+      page.locator(".virtual-row.selected").filter({ hasText: "Message 1" }),
+    ).toBeAttached();
+    await page.keyboard.press("ArrowUp");
+    releaseOlder();
+    await expect(
+      page.locator(".virtual-row.selected").filter({ hasText: "Message 0" }),
+    ).toBeAttached();
+  });
+
   test("a long tool group keeps its visible call in place when an older page joins it", async ({
     page,
   }) => {
     const releaseOlder = await serveSession(
       page,
       (ordinal) => {
-        if (ordinal < 50 || ordinal > 150)
+        if (ordinal > 50)
           return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
         return {
           ...baseMessage(ordinal),
@@ -146,7 +172,7 @@ test.describe("Message loading", () => {
           tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
         };
       },
-      1100,
+      1001,
     );
     const sp = new SessionsPage(page);
     await sp.goto();

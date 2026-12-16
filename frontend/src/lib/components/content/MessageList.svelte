@@ -1199,6 +1199,7 @@
   >
   <div
     class="message-list-scroll layout-{effectiveLayout}"
+    tabindex="-1"
     bind:this={containerRef}
     data-session-id={sessions.activeSessionId}
     data-messages-session-id={messages.sessionId}
@@ -1296,6 +1297,7 @@
     overflow-x: hidden;
     padding: 4px 0 8px;
     overflow-anchor: none;
+    outline: none;
   }
 
   .virtual-row {

@@ -136,14 +136,14 @@ test.describe("Message loading", () => {
     page,
   }) => {
     const releaseOlder = await serveSession(page, (ordinal) => {
-      if (ordinal < 2000 || ordinal > 2050)
+      if (ordinal < 50 || ordinal > 150)
         return { ...baseMessage(ordinal), role: "user", content: `Message ${ordinal}` };
       return {
         ...baseMessage(ordinal),
         has_tool_use: true,
         tool_calls: [{ call_index: 0, category: "", tool_name: "Read", input_json: "{}" }],
       };
-    }, 3001);
+    }, 1100);
     const sp = new SessionsPage(page);
     await sp.goto();
     await sp.selectFirstSession();

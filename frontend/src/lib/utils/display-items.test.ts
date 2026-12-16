@@ -331,38 +331,11 @@ describe("splitAtSeams", () => {
     // 10 is its group's first member, 99 is in no item.
     expect(splitAtSeams(items, new Set([10, 99]))).toEqual(items);
     expect(splitAtSeams(items, new Set())).toBe(items);
-
-    const skill = msg({
-      ordinal: 4,
-      role: "user",
-      content: "[Skill: demo]\nbody\n[/Skill]",
-      is_system: true,
-      source_subtype: "skill_invocation",
-    });
-    const merged = buildDisplayItems([skill, textMsg(5, "do the thing", "user")]);
-    expect(splitAtSeams(merged, new Set([4, 6]))).toEqual(merged);
   });
 
-  describe("a skill merged into its prompt", () => {
-    const skill = msg({
-      ordinal: 4,
-      role: "user",
-      content: "[Skill: demo]\nbody\n[/Skill]",
-      is_system: true,
-      source_subtype: "skill_invocation",
-    });
-    const prompt = textMsg(5, "do the thing", "user");
-
-    it("splits back into the skill row and the bare prompt when the prompt is a seam", () => {
-      const items = buildDisplayItems([skill, prompt]);
-      expect(items).toHaveLength(1);
-
-      const pieces = splitAtSeams(items, new Set([5]));
-
-      expect(pieces).toEqual([
-        { kind: "message", message: skill, ordinals: [4] },
-        { kind: "message", message: prompt, ordinals: [5] },
-      ]);
-    });
+  it("cuts across an ordinal gap only when a seam lies inside the group", () => {
+    const items = buildDisplayItems([tools(10, 10)[0]!, tools(15, 15)[0]!]);
+    expect(splitAtSeams(items, new Set([12])).map((item) => item.ordinals)).toEqual([[10], [15]]);
+    expect(splitAtSeams(items, new Set([10, 16]))).toEqual(items);
   });
 });

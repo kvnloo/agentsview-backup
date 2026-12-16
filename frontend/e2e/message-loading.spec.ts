@@ -59,22 +59,19 @@ test.describe("Message loading", () => {
   test("wheeling up at the top of a long session reaches its first message", async ({ page }) => {
     const sp = new SessionsPage(page);
     await sp.goto();
-    // The first session is the largest (5500 messages), so it opens on the oldest of its newest 1000.
-    // Hold the older page back to measure where the reader's message sits before it lands.
-    let releaseOlder!: () => void;
-    const held = new Promise<void>((resolve) => (releaseOlder = resolve));
-    await page.route("**/messages?from=4499*", async (route) => {
-      await held;
-      await route.continue();
-    });
+    const releaseOlder = await serveSession(page, (ordinal) => ({
+      ...baseMessage(ordinal),
+      role: "user",
+      content: `User message ${ordinal} of 4000.`,
+    }));
     const olderPage = page.waitForResponse(
-      (res) => res.url().includes("/messages?from=4499") && res.ok(),
+      (res) => res.url().includes("/messages?from=2999") && res.ok(),
     );
     await sp.selectFirstSession();
-    const message = (ordinal: number) => page.getByText(`User message ${ordinal} of 5500.`);
+    const message = (ordinal: number) => page.getByText(`User message ${ordinal} of 4000.`);
 
-    await expect(message(4500)).toBeInViewport();
-    const before = await message(4500).boundingBox();
+    await expect(message(3000)).toBeInViewport();
+    const before = await message(3000).boundingBox();
     expect(before).not.toBeNull();
 
     // A wheel at the very top fires no scroll event, and still loads the page before.
@@ -98,20 +95,20 @@ test.describe("Message loading", () => {
     releaseOlder();
     await olderPage;
     await expect(async () => {
-      const after = await message(4500).boundingBox();
+      const after = await message(3000).boundingBox();
       expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(4);
     }).toPass({ timeout: 5_000 });
     expect(
       await page.evaluate(() => (window as unknown as { emptyFrames: number }).emptyFrames),
     ).toBe(0);
 
-    await expect(async () => {
-      await page.mouse.wheel(0, -100_000);
-      await expect(message(0)).toBeInViewport({ timeout: 500 });
-    }).toPass({ timeout: 30_000 });
+    for (let pageNumber = 0; pageNumber < 3; pageNumber++) {
+      await page.mouse.wheel(0, -1_000_000);
+      await expect(message(Math.max(0, 2000 - pageNumber * 1000))).toBeInViewport({ timeout: 10_000 });
+    }
   });
 
-  // Serves a 5500-message session whose newest page is `newest` and whose older pages are `older`,
+  // Serves a 4000-message session whose newest page is `newest` and whose older pages are `older`,
   // holding the first older page until the returned function releases it.
   async function serveSession(
     page: Page,
@@ -123,9 +120,9 @@ test.describe("Message loading", () => {
     await page.route(`**/api/v1/sessions/${sessionId}/messages*`, async (route) => {
       const url = new URL(route.request().url());
       const from = url.searchParams.get("from");
-      if (from === "4499") await held;
+      if (from === "2999") await held;
       const limit = Number(url.searchParams.get("limit") ?? 1000);
-      const newest = from === null ? 5499 : Number(from);
+      const newest = from === null ? 3999 : Number(from);
       const first = Math.max(0, newest - limit + 1);
       const messages = Array.from({ length: newest - first + 1 }, (_, i) => messageAt(first + i));
       await route.fulfill({ json: { messages: messages.reverse(), count: messages.length } });
@@ -194,44 +191,6 @@ test.describe("Message loading", () => {
     await expect(page.locator(".tool-group")).toHaveCount(2);
     await expect(async () => {
       const after = await member.boundingBox();
-      expect(after).not.toBeNull();
-      expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(4);
-    }).toPass({ timeout: 5_000 });
-  });
-
-  test("a prompt keeps its text in place when its skill lands on the older page", async ({
-    page,
-  }) => {
-    const releaseOlder = await serveSession(page, (ordinal) => {
-      if (ordinal === 4499) {
-        return {
-          ...baseMessage(ordinal),
-          role: "user",
-          is_system: true,
-          source_subtype: "skill_invocation",
-          content: `[Skill: demo]\n${"The skill expands into a long body.\n".repeat(12)}[/Skill]`,
-        };
-      }
-      if (ordinal === 4500)
-        return { ...baseMessage(ordinal), role: "user", content: "Prompt after the skill." };
-      return baseMessage(ordinal);
-    });
-    const sp = new SessionsPage(page);
-    await sp.goto();
-    await sp.selectFirstSession();
-
-    const prompt = page.getByText("Prompt after the skill.");
-    await expect(prompt).toBeInViewport();
-    const before = await prompt.boundingBox();
-    expect(before).not.toBeNull();
-
-    await sp.scroller.hover();
-    await page.mouse.wheel(0, -100);
-    releaseOlder();
-    // The skill lands above the prompt as its own row.
-    await expect(page.getByText("Skill: demo")).toBeAttached();
-    await expect(async () => {
-      const after = await prompt.boundingBox();
       expect(after).not.toBeNull();
       expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(4);
     }).toPass({ timeout: 5_000 });

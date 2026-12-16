@@ -470,24 +470,24 @@
   // added so the row the reader was on stays where it was.
   async function keepPlace(load: () => Promise<unknown>) {
     if (messages.loadingOlder) return;
-    const first = displayItemsAsc[0]?.ordinals[0];
     const boundary = messages.messages[0]?.ordinal;
     const sessionId = messages.sessionId;
     const instance = virtualizer.instance;
-    if (first === undefined || boundary === undefined || !instance || ui.sortNewestFirst) {
+    if (boundary === undefined || !instance || ui.sortNewestFirst) {
       await load();
       return;
     }
     placeRequest = lastScrollRequest;
-    pageSeams.add(first);
+    pageSeams.add(boundary);
     // While the request is pending, rows above the reader keep TanStack's compensation for their
     // growth. The page's rows are measured as they mount, and the offset read after it lands
     // already counts those heights, so compensating for them as well would count them twice.
     const listed = new Set(
       Array.from({ length: instance.options.count }, (_, i) => instance.options.getItemKey(i)),
     );
-    instance.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, v) =>
+    const mine: NonNullable<typeof instance.shouldAdjustScrollPositionOnItemSizeChange> = (item, _delta, v) =>
       listed.has(item.key) && item.end <= (v.scrollOffset ?? 0);
+    instance.shouldAdjustScrollPositionOnItemSizeChange = mine;
     try {
       await load();
       // Another session's request owns this state now.
@@ -502,7 +502,7 @@
       }
       await placeAfterPage(boundary);
     } finally {
-      if (messages.sessionId === sessionId) {
+      if (instance.shouldAdjustScrollPositionOnItemSizeChange === mine) {
         placeRequest = null;
         instance.shouldAdjustScrollPositionOnItemSizeChange = undefined;
       }
@@ -695,6 +695,7 @@
   const toolGroupShownCalls = new SvelteMap<number, number>();
   $effect(() => {
     void messages.sessionId;
+    void messages.loadedRevision;
     untrack(() => {
       openEmptyOrdinals.clear();
       toolGroupShownCalls.clear();

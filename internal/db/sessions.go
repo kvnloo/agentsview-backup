@@ -2375,7 +2375,7 @@ var childUsageBatchSize = maxSQLVars
 
 const childUsageCols = `id, parent_session_id, relationship_type, agent,
 	user_message_count, total_output_tokens, peak_context_tokens,
-	has_total_output_tokens, has_peak_context_tokens`
+	has_total_output_tokens, has_peak_context_tokens, data_version`
 
 // GetChildSessions returns sessions whose parent_session_id
 // matches the given parentID, ordered by started_at ascending.
@@ -2433,6 +2433,7 @@ func (db *DB) GetChildSessionsForUsage(
 				&child.PeakContextTokens,
 				&child.HasTotalOutputTokens,
 				&child.HasPeakContextTokens,
+				&child.DataVersion,
 			); err != nil {
 				return fmt.Errorf("scanning child session for usage: %w", err)
 			}
@@ -4036,16 +4037,23 @@ func updateSessionIncrementalTx(ctx context.Context,
 }
 
 // messageRangeTotals is what the rows at or after one ordinal contribute
-// to a session's message-derived aggregates. The expressions mirror
+// to a session's message-derived aggregates. The plain expressions mirror
 // ingest.ApplySessionMessageDerivedFieldsContext and
-// ingest.MessageTokenTotalsContext; keep them in step.
+// ingest.MessageTokenTotalsContext; Claude output is grouped per response
+// so a response split across the range still counts once.
+type claudeResponseKey struct {
+	messageID string
+	requestID string
+}
+
 type messageRangeTotals struct {
-	count        int
-	userCount    int
-	outputTokens int64
-	hasOutput    bool
-	peakContext  int64
-	hasContext   bool
+	count             int
+	userCount         int
+	plainOutputTokens int64
+	claudeOutput      map[claudeResponseKey]int64
+	hasOutput         bool
+	peakContext       int64
+	hasContext        bool
 }
 
 func messageRangeTotalsTx(ctx context.Context,
@@ -4057,7 +4065,7 @@ func messageRangeTotalsTx(ctx context.Context,
 			COALESCE(SUM(role = 'user' AND is_system = 0
 				AND source_subtype <> 'tool_result'), 0),
 			COALESCE(SUM(CASE WHEN has_output_tokens != 0
-				THEN output_tokens ELSE 0 END), 0),
+				AND claude_message_id = '' THEN output_tokens ELSE 0 END), 0),
 			COALESCE(MAX(has_output_tokens != 0), 0),
 			COALESCE(MAX(CASE WHEN has_context_tokens != 0
 				THEN context_tokens END), 0),
@@ -4065,7 +4073,7 @@ func messageRangeTotalsTx(ctx context.Context,
 		FROM messages
 		WHERE session_id = ? AND ordinal >= ?`,
 		sessionID, fromOrdinal,
-	).Scan(&t.count, &t.userCount, &t.outputTokens,
+	).Scan(&t.count, &t.userCount, &t.plainOutputTokens,
 		&t.hasOutput, &t.peakContext, &t.hasContext)
 	if err != nil {
 		return messageRangeTotals{}, fmt.Errorf(
@@ -4073,14 +4081,142 @@ func messageRangeTotalsTx(ctx context.Context,
 			sessionID, fromOrdinal, err,
 		)
 	}
+	if t.hasOutput {
+		t.claudeOutput, err = messageRangeClaudeOutputTx(ctx, tx, sessionID, fromOrdinal)
+		if err != nil {
+			return messageRangeTotals{}, err
+		}
+	}
 	return t, nil
+}
+
+// messageRangeClaudeOutputTx returns the largest output count for each
+// Claude response wholly or partly inside the replaced range.
+func messageRangeClaudeOutputTx(ctx context.Context,
+	tx *sql.Tx, sessionID string, fromOrdinal int,
+) (map[claudeResponseKey]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT claude_message_id, claude_request_id, MAX(output_tokens)
+		FROM messages
+		WHERE session_id = ? AND ordinal >= ? AND has_output_tokens != 0
+			AND claude_message_id <> ''
+		GROUP BY claude_message_id, claude_request_id`,
+		sessionID, fromOrdinal,
+	)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"totaling Claude responses of %s from ordinal %d: %w",
+			sessionID, fromOrdinal, err,
+		)
+	}
+	defer rows.Close()
+	out := make(map[claudeResponseKey]int64)
+	for rows.Next() {
+		var key claudeResponseKey
+		var output int64
+		if err := rows.Scan(&key.messageID, &key.requestID, &output); err != nil {
+			return nil, fmt.Errorf(
+				"scanning Claude response totals of %s: %w", sessionID, err,
+			)
+		}
+		out[key] = output
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf(
+			"iterating Claude response totals of %s: %w", sessionID, err,
+		)
+	}
+	return out, nil
+}
+
+// claudeOutputBeforeOrdinalTx returns the largest output count for the
+// affected Claude responses among the rows before the replaced range.
+func claudeOutputBeforeOrdinalTx(ctx context.Context,
+	tx *sql.Tx, sessionID string, beforeOrdinal int,
+	keys map[claudeResponseKey]int64,
+) (map[claudeResponseKey]int64, error) {
+	out := make(map[claudeResponseKey]int64)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	unique := make(map[string]struct{}, len(keys))
+	for key := range keys {
+		unique[key.messageID] = struct{}{}
+	}
+	ids := make([]string, 0, len(unique))
+	for id := range unique {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for start := 0; start < len(ids); start += maxSQLVars / 2 {
+		end := min(start+maxSQLVars/2, len(ids))
+		ph, args := InPlaceholders(ids[start:end])
+		query := `SELECT claude_message_id, claude_request_id, MAX(output_tokens)
+			FROM messages
+			WHERE session_id = ? AND ordinal < ? AND has_output_tokens != 0
+				AND claude_message_id IN ` + ph + `
+			GROUP BY claude_message_id, claude_request_id`
+		args = append([]any{sessionID, beforeOrdinal}, args...)
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"reading Claude response totals before %d of %s: %w",
+				beforeOrdinal, sessionID, err,
+			)
+		}
+		for rows.Next() {
+			var key claudeResponseKey
+			var output int64
+			if err := rows.Scan(&key.messageID, &key.requestID, &output); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf(
+					"scanning Claude response totals before %d of %s: %w",
+					beforeOrdinal, sessionID, err,
+				)
+			}
+			if _, ok := keys[key]; ok {
+				out[key] = output
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf(
+				"iterating Claude response totals before %d of %s: %w",
+				beforeOrdinal, sessionID, err,
+			)
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// messageRangeOutputDelta adjusts a session total by the replaced range,
+// counting a Claude response once across the replacement boundary.
+func messageRangeOutputDelta(
+	removed, added messageRangeTotals, before map[claudeResponseKey]int64,
+) int64 {
+	delta := added.plainOutputTokens - removed.plainOutputTokens
+	keys := make(map[claudeResponseKey]struct{}, len(removed.claudeOutput)+len(added.claudeOutput))
+	for key := range removed.claudeOutput {
+		keys[key] = struct{}{}
+	}
+	for key := range added.claudeOutput {
+		keys[key] = struct{}{}
+	}
+	for key := range keys {
+		b := before[key]
+		delta += max(b, added.claudeOutput[key]) - max(b, removed.claudeOutput[key])
+	}
+	return delta
 }
 
 // replaceSessionIncrementalTx advances the file cursor after a ranged
 // replacement and adjusts the session aggregates by the difference
 // between the removed and inserted rows, so the write reads only the
-// replaced range. Counts and output tokens are sums and adjust exactly.
-// The peak and presence flags are maxima: they adjust exactly unless the
+// replaced range. Counts adjust as sums. Output tokens count a Claude
+// response once across the replacement boundary, so the previous total's
+// per-response maximum is compared with the inserted rows' maximum. The
+// peak and presence flags are maxima: they adjust exactly unless the
 // removed rows held a maximum the inserted rows no longer reach, and only
 // then are they recomputed from every stored row.
 func replaceSessionIncrementalTx(ctx context.Context,
@@ -4092,6 +4228,22 @@ func replaceSessionIncrementalTx(ctx context.Context,
 		return err
 	}
 	recomputeOutput := removed.hasOutput && !added.hasOutput
+	var before map[claudeResponseKey]int64
+	if len(removed.claudeOutput)+len(added.claudeOutput) > 0 {
+		affected := make(map[claudeResponseKey]int64, len(removed.claudeOutput)+len(added.claudeOutput))
+		for key := range removed.claudeOutput {
+			affected[key] = 0
+		}
+		for key := range added.claudeOutput {
+			affected[key] = 0
+		}
+		before, err = claudeOutputBeforeOrdinalTx(
+			ctx, tx, id, *update.ReplaceFromOrdinal, affected)
+		if err != nil {
+			return err
+		}
+	}
+	outputDelta := messageRangeOutputDelta(removed, added, before)
 	recomputePeak := removed.hasContext &&
 		(!added.hasContext || added.peakContext < removed.peakContext)
 	var lastEntryUUID any
@@ -4103,7 +4255,7 @@ func replaceSessionIncrementalTx(ctx context.Context,
 			ended_at = COALESCE(?, ended_at),
 			message_count = message_count - ? + ?,
 			user_message_count = user_message_count - ? + ?,
-			total_output_tokens = total_output_tokens - ? + ?,
+			total_output_tokens = total_output_tokens + ?,
 			has_total_output_tokens = CASE WHEN ? THEN (
 				SELECT COALESCE(MAX(has_output_tokens != 0), 0)
 				FROM messages WHERE session_id = ?
@@ -4127,7 +4279,7 @@ func replaceSessionIncrementalTx(ctx context.Context,
 		update.EndedAt,
 		removed.count, added.count,
 		removed.userCount, added.userCount,
-		removed.outputTokens, added.outputTokens,
+		outputDelta,
 		recomputeOutput, id, added.hasOutput,
 		recomputePeak, id, added.peakContext,
 		recomputePeak, id, added.hasContext,

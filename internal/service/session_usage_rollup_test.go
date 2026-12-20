@@ -543,6 +543,7 @@ func (s *batchRollupStore) GetChildSessionsForUsage(
 				PeakContextTokens:    child.PeakContextTokens,
 				HasTotalOutputTokens: child.HasTotalOutputTokens,
 				HasPeakContextTokens: child.HasPeakContextTokens,
+				DataVersion:          child.DataVersion,
 			})
 		}
 	}

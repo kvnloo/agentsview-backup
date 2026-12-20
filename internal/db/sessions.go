@@ -7420,10 +7420,15 @@ func (db *DB) RestoreSession(ctx context.Context, id string) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Cap the version instead of overwriting it. Any version below
+	// CurrentDataVersion marks the row stale for a reparse, but a session
+	// parsed before a counting change (such as Claude split responses at
+	// ClaudeSplitResponseDataVersion) must keep its older version so usage
+	// readers still correct the totals it stored.
 	res, err := tx.ExecContext(ctx,
 		`UPDATE sessions
 		 SET deleted_at = NULL,
-		     data_version = ?,
+		     data_version = MIN(data_version, ?),
 		     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 		 WHERE id = ? AND deleted_at IS NOT NULL`,
 		max(CurrentDataVersion()-1, 0), id,

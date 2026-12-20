@@ -71,3 +71,69 @@ func TestSessionOutputTotalForUsage(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreSessionSplitResponseOutputTotal checks that restoring a Claude
+// session keeps a pre-236 session at its older version, where readers still
+// remove the duplicate snapshot, while a normalized session gets the stale
+// marker and keeps the total it already stored.
+func TestRestoreSessionSplitResponseOutputTotal(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dataVersion int
+		stored      int
+		wantVersion int
+	}{
+		{
+			name:        "pre-dedup session keeps its version",
+			dataVersion: ClaudeSplitResponseDataVersion - 1,
+			stored:      925,
+			wantVersion: ClaudeSplitResponseDataVersion - 1,
+		},
+		{
+			name:        "normalized session gets the stale marker",
+			dataVersion: dataVersion,
+			stored:      465,
+			wantVersion: dataVersion - 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			ctx := t.Context()
+			insertSession(t, d, "claude:split", "proj", func(s *Session) {
+				s.Agent = "claude-code"
+				s.TotalOutputTokens = tc.stored
+				s.HasTotalOutputTokens = true
+			})
+			require.NoError(t, d.SetSessionDataVersion(ctx, "claude:split", tc.dataVersion))
+			insertMessages(t, d,
+				Message{
+					SessionID: "claude:split", Ordinal: 0, Role: "assistant",
+					Model:           "claude-opus-4-6",
+					HasOutputTokens: true, OutputTokens: 460,
+					ClaudeMessageID: "msg-split", ClaudeRequestID: "req-1",
+					TokenUsage: jsontext.Value(`{"output_tokens":460}`),
+				},
+				Message{
+					SessionID: "claude:split", Ordinal: 1, Role: "assistant",
+					Model:           "claude-opus-4-6",
+					HasOutputTokens: true, OutputTokens: 465,
+					ClaudeMessageID: "msg-split", ClaudeRequestID: "req-1",
+					TokenUsage: jsontext.Value(`{"output_tokens":465}`),
+				},
+			)
+			require.NoError(t, d.SoftDeleteSession(ctx, "claude:split"))
+			n, err := d.RestoreSession(ctx, "claude:split")
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, n)
+
+			restoredVersion := d.GetSessionDataVersion(ctx, "claude:split")
+			assert.Equal(t, tc.wantVersion, restoredVersion)
+			assert.Less(t, restoredVersion, CurrentDataVersion())
+
+			got, err := d.GetSessionUsage(ctx, "claude:split", false)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, 465, got.TotalOutputTokens)
+		})
+	}
+}

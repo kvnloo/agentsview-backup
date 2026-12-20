@@ -837,9 +837,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (251: replay Reasonix event logs and import message times.)
 // (252: distinguish copied Command Code and Pi fork messages.)
 // (253: distinguish local Claude commands from unanswered prompts.)
+// (254: count a Claude response split by a tool result once in session token
+// totals. Reparse Claude, Cowork, Qoder, and Icodemate in place; source and
+// session identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 253
+	dataVersion                         = 254
 )
 
 const archiveOnlyVersionBase = 1 << 20

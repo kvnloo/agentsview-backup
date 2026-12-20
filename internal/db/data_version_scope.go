@@ -157,6 +157,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	251: {parser.AgentReasonix},
 	252: {parser.AgentCommandCode, parser.AgentPi},
 	253: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate},
+	254: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate}, // Count a tool-result-split Claude response once in session token totals.
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions

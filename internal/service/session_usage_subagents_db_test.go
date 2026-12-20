@@ -500,9 +500,10 @@ func TestSessionUsageWithSubagentsDeductsStreamingSnapshotsOnce(t *testing.T) {
 	parentID := "claude:streaming-parent"
 	childID := "agent-streaming-child"
 	parent := parentID
-	// The stored total includes the partial 5-token snapshot, the complete
-	// 500-token snapshot, and the 200 output-only tokens.
-	seedSubagentSession(t, d, parentID, nil, "", 705)
+	// The parser stores the response once, keeping the complete 500-token
+	// snapshot over the partial 5-token one, plus the 200 output-only
+	// tokens.
+	seedSubagentSession(t, d, parentID, nil, "", 700)
 	seedSubagentSession(t, d, childID, &parent, "subagent", 100)
 
 	partial := usageMessage(

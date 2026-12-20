@@ -2212,6 +2212,53 @@ func (db *DB) LastClaudeAssistantOrdinal(
 	return int(ordinal.Int64), true
 }
 
+// ClaudeResponseUsageKey identifies one Claude response: the provider
+// message id plus the request id when the transcript records one.
+// Assistant records that share the key repeat the same response's
+// cumulative usage.
+type ClaudeResponseUsageKey struct {
+	MessageID string
+	RequestID string
+}
+
+// ClaudeResponseOutputMaxima returns the largest stored output token
+// count for each Claude response in a session. A tool result can split
+// one response across two assistant messages, and the usage queries keep
+// only the largest row per response; the sync engine uses this map to
+// keep appended messages of an already-counted response from adding its
+// usage to the session total a second time.
+func (db *DB) ClaudeResponseOutputMaxima(
+	ctx context.Context, sessionID string,
+) (map[ClaudeResponseUsageKey]int, error) {
+	rows, err := db.getReader().QueryContext(ctx,
+		`SELECT claude_message_id, claude_request_id,
+		        COALESCE(MAX(output_tokens), 0)
+		   FROM messages
+		  WHERE session_id = ?
+		    AND claude_message_id != ''
+		    AND has_output_tokens != 0
+		  GROUP BY claude_message_id, claude_request_id`,
+		sessionID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("claude response output maxima: %w", err)
+	}
+	defer rows.Close()
+	maxima := make(map[ClaudeResponseUsageKey]int)
+	for rows.Next() {
+		var key ClaudeResponseUsageKey
+		var out int
+		if err := rows.Scan(&key.MessageID, &key.RequestID, &out); err != nil {
+			return nil, fmt.Errorf("scanning claude response output maxima: %w", err)
+		}
+		maxima[key] = out
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating claude response output maxima: %w", err)
+	}
+	return maxima, nil
+}
+
 // savedPin captures the message identity needed to re-attach a pin
 // after a full message replacement. source_uuid is preferred because
 // it survives ordinal shifts. Role and content, together with the

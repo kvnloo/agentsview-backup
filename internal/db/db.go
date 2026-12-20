@@ -824,9 +824,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // V1 and pre-52 rows without stored IDs cannot be scoped from the archive.)
 // (239: recover late WorkBuddy tool results.)
 // (240: recover plain-text Codex agent launch and wait results.)
+// (241: count a Claude response split by a tool result once in session token
+// totals. Reparse Claude, Cowork, Qoder, and Icodemate in place; source and
+// session identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 240
+	dataVersion                         = 241
 )
 
 const archiveOnlyVersionBase = 1 << 20

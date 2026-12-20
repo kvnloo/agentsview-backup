@@ -44,7 +44,11 @@ func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialo
 		return false, err
 	}
 	defer rows.Close()
-	var ids []string
+	type selectedRawSession struct {
+		id      string
+		version int
+	}
+	var selected []selectedRawSession
 	for rows.Next() {
 		var id string
 		var version int
@@ -54,7 +58,7 @@ func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialo
 		if version > db.CurrentDataVersion() {
 			return false, &db.DataVersionTooNewError{DatabaseVersion: version, BinaryVersion: db.CurrentDataVersion()}
 		}
-		ids = append(ids, id)
+		selected = append(selected, selectedRawSession{id: id, version: version})
 	}
 	err = rows.Err()
 	rows.Close()
@@ -62,7 +66,8 @@ func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialo
 		return false, err
 	}
 	changed := false
-	for _, id := range ids {
+	for _, sel := range selected {
+		id := sel.id
 		payload, err := loadRawPayload(ctx, tx, id)
 		if err != nil {
 			return false, err
@@ -76,15 +81,34 @@ func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialo
 			return false, err
 		}
 		links := db.EncodePRLinks(parser.CombinePRLinks(payload.Session.PRLinks, promptLinks, toolLinks))
+		version := db.CurrentMirrorDataVersion()
+		normalizeTotal := sel.version < db.ClaudeSplitResponseDataVersion &&
+			version >= db.ClaudeSplitResponseDataVersion &&
+			normalizeRetainedClaudeOutputTotal(&payload.Session, payload.Messages)
 		var linksChanged bool
-		err = tx.QueryRowContext(ctx, `WITH prior AS (
+		if normalizeTotal {
+			err = tx.QueryRowContext(ctx, `WITH prior AS (
+ SELECT pr_links FROM sessions WHERE id=$1 FOR UPDATE
+), updated AS (
+ UPDATE sessions SET pr_links=$2,data_version=GREATEST(data_version,$3),
+ total_output_tokens=$4,has_total_output_tokens=$5
+ FROM prior WHERE id=$1 AND (sessions.pr_links IS DISTINCT FROM $2 OR data_version<$3)
+ RETURNING prior.pr_links IS DISTINCT FROM $2 AS links_changed
+)
+SELECT COALESCE((SELECT links_changed FROM updated),false)`,
+				id, links, version,
+				payload.Session.TotalOutputTokens, payload.Session.HasTotalOutputTokens,
+			).Scan(&linksChanged)
+		} else {
+			err = tx.QueryRowContext(ctx, `WITH prior AS (
  SELECT pr_links FROM sessions WHERE id=$1 FOR UPDATE
 ), updated AS (
  UPDATE sessions SET pr_links=$2,data_version=GREATEST(data_version,$3)
  FROM prior WHERE id=$1 AND (sessions.pr_links IS DISTINCT FROM $2 OR data_version<$3)
  RETURNING prior.pr_links IS DISTINCT FROM $2 AS links_changed
 )
-SELECT COALESCE((SELECT links_changed FROM updated),false)`, id, links, db.CurrentMirrorDataVersion()).Scan(&linksChanged)
+SELECT COALESCE((SELECT links_changed FROM updated),false)`, id, links, version).Scan(&linksChanged)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -306,6 +330,64 @@ SELECT (SELECT count(*) FROM upserted)+(SELECT count(*) FROM pruned),
 	return retained+materialized > 0, nil
 }
 
+// isClaudeSplitResponseAgent reports whether agent's sessions count each
+// Claude response once from db.ClaudeSplitResponseDataVersion on.
+func isClaudeSplitResponseAgent(agent string) bool {
+	switch parser.AgentType(agent) {
+	case parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate:
+		return true
+	default:
+		return false
+	}
+}
+
+// retainedClaudeOutputTotal returns the output total the retained messages
+// support, counting each Claude response once. Messages without a Claude
+// message id, and rows stored without usage details, still contribute their
+// own output tokens.
+func retainedClaudeOutputTotal(messages []db.Message) (total int, hasOutput bool) {
+	type responseKey struct{ messageID, requestID string }
+	maxByResponse := make(map[responseKey]int)
+	for i := range messages {
+		m := &messages[i]
+		if !m.HasOutputTokens {
+			continue
+		}
+		hasOutput = true
+		if m.ClaudeMessageID == "" {
+			total += m.OutputTokens
+			continue
+		}
+		key := responseKey{m.ClaudeMessageID, m.ClaudeRequestID}
+		if prev, ok := maxByResponse[key]; !ok || m.OutputTokens > prev {
+			maxByResponse[key] = m.OutputTokens
+		}
+	}
+	for _, out := range maxByResponse {
+		total += out
+	}
+	return total, hasOutput
+}
+
+// normalizeRetainedClaudeOutputTotal replaces a retained Claude session's
+// output total with the one its messages support before a metadata refresh
+// or materialization advances its data_version. A session captured before
+// db.ClaudeSplitResponseDataVersion can carry a total that counts a split
+// response twice; readers stop subtracting the duplicate once the stored
+// version reaches that point.
+func normalizeRetainedClaudeOutputTotal(session *db.Session, messages []db.Message) bool {
+	if !isClaudeSplitResponseAgent(session.Agent) {
+		return false
+	}
+	total, hasOutput := retainedClaudeOutputTotal(messages)
+	if !hasOutput {
+		return false
+	}
+	session.TotalOutputTokens = total
+	session.HasTotalOutputTokens = true
+	return true
+}
+
 func (s *RawProjectionStore) writePayload(ctx context.Context, tx *sql.Tx, id, group, revision string, p ingest.PreparedSession) error {
 	// Capture parser provenance while p.Session.ID still holds the original
 	// identifier (such as agent-*), before replacing it with the hosted row ID.
@@ -317,6 +399,7 @@ func (s *RawProjectionStore) writePayload(ctx context.Context, tx *sql.Tx, id, g
 	p.Session.Machine = "hosted"
 	p.Session.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	p.Session.TranscriptRevision = &revision
+	normalizeRetainedClaudeOutputTotal(&p.Session, p.Messages)
 	p.Session.DataVersion = db.CurrentMirrorDataVersion()
 	p.Session.IsAutomated = refreshRawSessionAutomation(
 		p.Session, p.Messages, s.options.Content.ArchiveContent.UsageOnly(),

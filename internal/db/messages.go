@@ -2229,6 +2229,20 @@ type ClaudeResponseUsageKey struct {
 // from adding its usage to the session total a second time. Only the
 // requested message ids are aggregated so an append over a long session
 // does not read its whole response history.
+// claudeResponseOutputMaximaSelect and claudeResponseOutputMaximaGroup frame
+// the query that reads the requested Claude responses directly through
+// idx_messages_claude_output. Every row with stored output counts, including
+// rows stored without usage details or a model.
+const claudeResponseOutputMaximaSelect = `SELECT claude_message_id, claude_request_id,
+        COALESCE(MAX(output_tokens), 0)
+   FROM messages
+  WHERE session_id = ?
+    AND claude_message_id IN (`
+
+const claudeResponseOutputMaximaGroup = `)
+    AND has_output_tokens != 0
+  GROUP BY claude_message_id, claude_request_id`
+
 func (db *DB) ClaudeResponseOutputMaxima(
 	ctx context.Context, sessionID string, keys []ClaudeResponseUsageKey,
 ) (map[ClaudeResponseUsageKey]int, error) {
@@ -2259,13 +2273,9 @@ func (db *DB) ClaudeResponseOutputMaxima(
 		args = append(args, id)
 	}
 	rows, err := db.getReader().QueryContext(ctx,
-		`SELECT claude_message_id, claude_request_id,
-		        COALESCE(MAX(output_tokens), 0)
-		   FROM messages
-		  WHERE session_id = ?
-		    AND claude_message_id IN (`+strings.Repeat("?,", len(messageIDs)-1)+`?)
-		    AND has_output_tokens != 0
-		  GROUP BY claude_message_id, claude_request_id`,
+		claudeResponseOutputMaximaSelect+
+			strings.Repeat("?,", len(messageIDs)-1)+"?"+
+			claudeResponseOutputMaximaGroup,
 		args...,
 	)
 	if err != nil {

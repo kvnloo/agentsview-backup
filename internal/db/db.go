@@ -811,9 +811,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // Re-parse Pi-family sources whose transcripts hold a usage entry in place;
 // source and session identities are unchanged.)
 // (231: separate Copilot CLI subagent transcripts and usage.)
+// (235: count a Claude response split by a tool result once in session token
+// totals. Reparse Claude, Cowork, Qoder, and Icodemate in place; source and
+// session identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 234
+	dataVersion                         = 235
 )
 
 const archiveOnlyVersionBase = 1 << 20

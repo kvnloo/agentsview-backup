@@ -67,19 +67,25 @@ func TestClaudeResponseOutputMaximaReadsRequestedResponses(t *testing.T) {
 	assert.Empty(t, got)
 }
 
-// TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit lowers the
-// reader's SQLite bind-variable limit just above one response batch and asks
-// for more distinct responses than a single IN (...) can bind, crossing the
-// batch boundary. Every response keeps the largest count across its stored rows.
+// TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit shrinks the batch
+// size and the reader's SQLite bind-variable limit so a small fixture crosses
+// the batch boundary. Every response keeps the largest count across its stored
+// rows, while a single lookup for all of them would bind too many variables.
 func TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
-	const varLimit = maxSQLVars + 16
+	const (
+		batchSize = 4
+		varLimit  = batchSize + 4 // one batch plus the session id, not two
+		total     = 3 * batchSize
+	)
+	prevChunk := claudeResponseOutputMaximaChunk
+	claudeResponseOutputMaximaChunk = batchSize
+	t.Cleanup(func() { claudeResponseOutputMaximaChunk = prevChunk })
 	forceReaderVarLimit(t, d, varLimit)
 	insertSession(t, d, "claude:batch", "proj", func(s *Session) {
 		s.Agent = "claude-code"
 	})
-	total := varLimit + 4
 	keys := make([]ClaudeResponseUsageKey, 0, total)
 	messages := make([]Message, 0, 2*total)
 	for i := range total {
@@ -98,5 +104,14 @@ func TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit(t *testing.T) {
 	for i, key := range keys {
 		assert.Equal(t, i+100, got[key], "response %d", i)
 	}
-	assert.Equal(t, claudeResponseOutputMaximaChunk+100, got[keys[claudeResponseOutputMaximaChunk]])
+	// The first response of the second and third batches keep their maxima.
+	assert.Equal(t, batchSize+100, got[keys[batchSize]])
+	assert.Equal(t, 2*batchSize+100, got[keys[2*batchSize]])
+
+	// With the batch size covering every response, one IN (...) binds all of
+	// them plus the session id and hits the reader's variable limit.
+	claudeResponseOutputMaximaChunk = total
+	_, err = d.ClaudeResponseOutputMaxima(ctx, "claude:batch", keys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too many SQL variables")
 }

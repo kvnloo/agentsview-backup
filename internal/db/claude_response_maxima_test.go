@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -64,4 +65,38 @@ func TestClaudeResponseOutputMaximaReadsRequestedResponses(t *testing.T) {
 	got, err = d.ClaudeResponseOutputMaxima(ctx, "claude:maxima", nil)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit lowers the
+// reader's SQLite bind-variable limit just above one response batch and asks
+// for more distinct responses than a single IN (...) can bind, crossing the
+// batch boundary. Every response keeps the largest count across its stored rows.
+func TestClaudeResponseOutputMaximaBatchesResponsesOverVarLimit(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+	const varLimit = maxSQLVars + 16
+	forceReaderVarLimit(t, d, varLimit)
+	insertSession(t, d, "claude:batch", "proj", func(s *Session) {
+		s.Agent = "claude-code"
+	})
+	total := varLimit + 4
+	keys := make([]ClaudeResponseUsageKey, 0, total)
+	messages := make([]Message, 0, 2*total)
+	for i := range total {
+		msgID := fmt.Sprintf("msg-%04d", i)
+		keys = append(keys, ClaudeResponseUsageKey{MessageID: msgID, RequestID: "req-1"})
+		messages = append(messages,
+			claudeSnapshotMessage("claude:batch", 2*i, i+1, msgID, "req-1"),
+			claudeSnapshotMessage("claude:batch", 2*i+1, i+100, msgID, "req-1"),
+		)
+	}
+	insertMessages(t, d, messages...)
+
+	got, err := d.ClaudeResponseOutputMaxima(ctx, "claude:batch", keys)
+	require.NoError(t, err)
+	require.Len(t, got, total)
+	for i, key := range keys {
+		assert.Equal(t, i+100, got[key], "response %d", i)
+	}
+	assert.Equal(t, claudeResponseOutputMaximaChunk+100, got[keys[claudeResponseOutputMaximaChunk]])
 }

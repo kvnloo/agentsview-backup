@@ -2244,6 +2244,10 @@ const claudeResponseOutputMaximaGroup = `)
     AND has_output_tokens != 0
   GROUP BY claude_message_id, claude_request_id`
 
+// claudeResponseOutputMaximaChunk bounds one response lookup to a single
+// bind-variable batch, leaving room for the session id filter.
+const claudeResponseOutputMaximaChunk = maxSQLVars - 1
+
 func (db *DB) ClaudeResponseOutputMaxima(
 	ctx context.Context, sessionID string, keys []ClaudeResponseUsageKey,
 ) (map[ClaudeResponseUsageKey]int, error) {
@@ -2268,33 +2272,42 @@ func (db *DB) ClaudeResponseOutputMaxima(
 	if len(messageIDs) == 0 {
 		return maxima, nil
 	}
-	args := make([]any, 0, len(messageIDs)+1)
-	args = append(args, sessionID)
-	for _, id := range messageIDs {
-		args = append(args, id)
-	}
-	rows, err := db.getReader().QueryContext(ctx,
-		claudeResponseOutputMaximaSelect+
-			strings.Repeat("?,", len(messageIDs)-1)+"?"+
-			claudeResponseOutputMaximaGroup,
-		args...,
+	err := QueryChunkedSize(
+		messageIDs, claudeResponseOutputMaximaChunk,
+		func(chunk []string) error {
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, sessionID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			rows, err := db.getReader().QueryContext(ctx,
+				claudeResponseOutputMaximaSelect+
+					strings.Repeat("?,", len(chunk)-1)+"?"+
+					claudeResponseOutputMaximaGroup,
+				args...,
+			)
+			if err != nil {
+				return fmt.Errorf("claude response output maxima: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var key ClaudeResponseUsageKey
+				var out int
+				if err := rows.Scan(&key.MessageID, &key.RequestID, &out); err != nil {
+					return fmt.Errorf("scanning claude response output maxima: %w", err)
+				}
+				if _, ok := requested[key]; ok && out > maxima[key] {
+					maxima[key] = out
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("iterating claude response output maxima: %w", err)
+			}
+			return nil
+		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("claude response output maxima: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key ClaudeResponseUsageKey
-		var out int
-		if err := rows.Scan(&key.MessageID, &key.RequestID, &out); err != nil {
-			return nil, fmt.Errorf("scanning claude response output maxima: %w", err)
-		}
-		if _, ok := requested[key]; ok {
-			maxima[key] = out
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating claude response output maxima: %w", err)
+		return nil, err
 	}
 	return maxima, nil
 }

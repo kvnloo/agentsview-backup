@@ -806,7 +806,11 @@ func (e *Engine) tryIncrementalJSONL(
 		}
 	}
 	if len(claudeOut) > 0 {
-		stored, err := e.db.ClaudeResponseOutputMaxima(ctx, inc.ID)
+		appended := make([]db.ClaudeResponseUsageKey, 0, len(claudeOut))
+		for key := range claudeOut {
+			appended = append(appended, key)
+		}
+		stored, err := e.db.ClaudeResponseOutputMaxima(ctx, inc.ID, appended)
 		if err != nil {
 			lease.Release()
 			return processResult{err: err}, true

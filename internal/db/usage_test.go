@@ -4916,6 +4916,9 @@ func TestGetSessionUsage_PricesClaudeKeyVariants(t *testing.T) {
 					s.HasTotalOutputTokens = true
 				}
 			})
+			if tc.requestID != "" {
+				require.NoError(t, d.SetSessionDataVersion(ctx, "claude:s6", ClaudeSplitResponseDataVersion))
+			}
 			insertMessages(t, d,
 				Message{
 					SessionID: "claude:s6", Ordinal: 0, Role: "assistant",

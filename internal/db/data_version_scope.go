@@ -158,6 +158,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	252: {parser.AgentCommandCode, parser.AgentPi},
 	253: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate},
 	254: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate}, // Count a tool-result-split Claude response once in session token totals.
+	255: {},                                                                                 // No parser output changes; keeps the stale reparse marker above the split-response dedupe version.
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions

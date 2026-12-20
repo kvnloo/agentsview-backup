@@ -12325,7 +12325,10 @@ func (e *Engine) markStaleFailedMemberWrite(ctx context.Context, pw pendingWrite
 // markPreservedTruncatedClaudeForFullReparse marks a preserved Claude session
 // stale so the next sync performs a full replacing parse instead of
 // incrementally appending from the old file_size offset after an in-place
-// rewrite grows past the original file length.
+// rewrite grows past the original file length. The stale version is one below
+// the current parser version, so it stays at or above
+// ClaudeSplitResponseDataVersion and the preserved total keeps counting a
+// split response once.
 func (e *Engine) markPreservedTruncatedClaudeForFullReparse(
 	ctx context.Context, sessionID string,
 ) error {

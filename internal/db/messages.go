@@ -2244,8 +2244,9 @@ const claudeResponseOutputMaximaGroup = `)
   GROUP BY claude_message_id, claude_request_id`
 
 // claudeResponseOutputMaximaChunk bounds one response lookup to a single
-// bind-variable batch, leaving room for the session id filter.
-const claudeResponseOutputMaximaChunk = maxSQLVars - 1
+// bind-variable batch, leaving room for the session id filter. Overridable in
+// tests to exercise the batch boundary with a small fixture.
+var claudeResponseOutputMaximaChunk = maxSQLVars - 1
 
 func (db *DB) ClaudeResponseOutputMaxima(
 	ctx context.Context, sessionID string, keys []ClaudeResponseUsageKey,

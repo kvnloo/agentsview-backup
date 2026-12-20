@@ -3302,7 +3302,9 @@ func (db *DB) getTopSessionsByCostLegacy(
 // usage views. Sessions parsed before ClaudeSplitResponseDataVersion still
 // carry duplicate snapshots of a split response in their stored total, so
 // that duplicate amount is removed on read. Later sessions already store the
-// response once.
+// response once, and so does a session marked stale for a full reparse: that
+// marker keeps dataVersion-1, which is still at or above
+// ClaudeSplitResponseDataVersion.
 func SessionOutputTotalForUsage(
 	storedOutputTokens, deduplicatedOutputTokens, dataVersion int,
 ) int {

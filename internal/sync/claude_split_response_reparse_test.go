@@ -1,0 +1,142 @@
+package sync_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/sync"
+)
+
+// claudeSplitResponseLines builds one Claude response whose usage is
+// repeated across assistant records separated by a tool result: the same
+// shape as TestClaudeSplitResponseUsageCountsOnce, which sums to 465.
+func claudeSplitResponseLines(t *testing.T, sessionID string) []string {
+	t.Helper()
+	type record struct {
+		kind, messageID string
+		output          int
+	}
+	records := []record{
+		{kind: "prompt"},
+		{kind: "thinking", messageID: "msg_split", output: 460},
+		{kind: "tool_a", messageID: "msg_split", output: 460},
+		{kind: "result"},
+		{kind: "tool_b", messageID: "msg_split", output: 460},
+		{kind: "text", messageID: "msg_final", output: 5},
+	}
+	var lines []string
+	parent := ""
+	for i, r := range records {
+		uuid := "c3000000-0000-4000-8000-00010100000" + string(rune('0'+i))
+		line := map[string]any{
+			"sessionId": sessionID, "cwd": "/synthetic/project",
+			"isSidechain": false, "uuid": uuid,
+			"timestamp": "2026-01-10T11:00:0" + string(rune('0'+i)) + "Z",
+		}
+		if parent != "" {
+			line["parentUuid"] = parent
+		}
+		parent = uuid
+		switch r.kind {
+		case "prompt":
+			line["type"] = "user"
+			line["message"] = map[string]any{"role": "user", "content": "Synthetic prompt"}
+		case "result":
+			line["type"] = "user"
+			line["message"] = map[string]any{"role": "user", "content": []any{map[string]any{
+				"type": "tool_result", "tool_use_id": "toolu_a", "content": "Synthetic",
+			}}}
+		default:
+			var block map[string]any
+			switch r.kind {
+			case "thinking":
+				block = map[string]any{"type": "thinking", "thinking": "Synthetic", "signature": "sig"}
+			case "tool_a", "tool_b":
+				id := "toolu_" + strings.TrimPrefix(r.kind, "tool_")
+				block = map[string]any{
+					"type": "tool_use", "id": id, "name": "Synthetic",
+					"input": map[string]any{"text": id},
+				}
+			default:
+				block = map[string]any{"type": "text", "text": "Synthetic"}
+			}
+			line["type"] = "assistant"
+			line["message"] = map[string]any{
+				"role": "assistant", "id": r.messageID, "model": "claude-sonnet-4-6",
+				"content": []any{block},
+				"usage": map[string]any{
+					"input_tokens": 2, "output_tokens": r.output,
+					"cache_creation_input_tokens": 100,
+					"cache_read_input_tokens":     1000,
+				},
+			}
+		}
+		encoded, err := json.Marshal(line)
+		require.NoError(t, err)
+		lines = append(lines, string(encoded))
+	}
+	return lines
+}
+
+// TestClaudeSplitResponsePreservedRewriteKeepsUsageTotal covers the reparse
+// marker: a torn rewrite keeps the stored split-response session and marks it
+// for a full reparse, and that marker must not bring back duplicate-snapshot
+// subtraction in session usage.
+func TestClaudeSplitResponsePreservedRewriteKeepsUsageTotal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const sessionID = "b2000000-0000-4000-8000-000000000102"
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "synthetic-project")
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	path := filepath.Join(projectDir, sessionID+".jsonl")
+	lines := claudeSplitResponseLines(t, sessionID)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
+		Machine:   "local",
+	})
+	t.Cleanup(engine.Close)
+	stats := engine.SyncAll(ctx, nil)
+	require.Zero(t, stats.Failed)
+
+	usage, err := database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 465, usage.TotalOutputTokens)
+	sess, err := database.GetSession(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	assert.Equal(t, db.CurrentDataVersion(), sess.DataVersion)
+
+	// Rewrite the transcript in place with a torn third line, the watcher
+	// case that keeps the stored session and marks it for a full reparse.
+	torn := strings.Join(lines[:2], "\n") + "\n" + lines[2][:32]
+	require.NoError(t, os.WriteFile(path, []byte(torn), 0o600))
+	require.NoError(t, engine.SyncPathsContext(ctx, []string{path}))
+
+	sess, err = database.GetSession(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	assert.Equal(t, db.ClaudeSplitResponseDataVersion, sess.DataVersion,
+		"preserved session carries the reparse marker")
+	assert.Less(t, sess.DataVersion, db.CurrentDataVersion())
+	assert.Equal(t, 465, sess.TotalOutputTokens)
+
+	usage, err = database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 465, usage.TotalOutputTokens,
+		"reparse marker keeps the corrected split-response total")
+}

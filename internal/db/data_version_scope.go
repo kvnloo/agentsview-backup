@@ -132,6 +132,7 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	233: {parser.AgentAntigravityCLI, parser.AgentClaude, parser.AgentCodex},                                                                                                       // Capture T3 Code prompt screenshots.
 	234: {},                                                                                                                                                                        // Older builds cannot maintain prompt-image text.
 	235: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate},                                                                                        // Count a tool-result-split Claude response once in session token totals.
+	236: {},                                                                                                                                                                        // No parser output changes; keeps the stale reparse marker above the split-response dedupe version.
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions

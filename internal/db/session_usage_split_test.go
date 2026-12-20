@@ -62,6 +62,7 @@ func TestSessionOutputTotalForUsage(t *testing.T) {
 		want         int
 	}{
 		{name: "normalized keeps stored total", stored: 465, deduplicated: 460, dataVersion: ClaudeSplitResponseDataVersion, want: 465},
+		{name: "reparse marker keeps stored total", stored: 465, deduplicated: 460, dataVersion: dataVersion - 1, want: 465},
 		{name: "legacy removes duplicate snapshot", stored: 925, deduplicated: 460, dataVersion: ClaudeSplitResponseDataVersion - 1, want: 465},
 		{name: "legacy clamps to zero", stored: 5, deduplicated: 460, dataVersion: 0, want: 0},
 	} {

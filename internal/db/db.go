@@ -827,12 +827,20 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (241: count a Claude response split by a tool result once in session token
 // totals. Reparse Claude, Cowork, Qoder, and Icodemate in place; source and
 // session identities are unchanged.)
+// (242: no parser output changes. Keeps the version stamped on a session kept
+// for a full reparse at 241, where its stored total still counts split Claude
+// responses once.)
 const (
 	codexUsageClassificationDataVersion = 204
 	// ClaudeSplitResponseDataVersion is the parser version that counts a
 	// Claude response split by a tool result once in session output totals.
+	// Stored totals below it may still include the repeated snapshots.
 	ClaudeSplitResponseDataVersion = 241
-	dataVersion                    = ClaudeSplitResponseDataVersion
+	// dataVersion stays one above ClaudeSplitResponseDataVersion: a session
+	// marked for a full reparse keeps dataVersion-1, and that marker must not
+	// fall back below ClaudeSplitResponseDataVersion, or readers would strip
+	// the repeated snapshots from totals that already count each response once.
+	dataVersion = ClaudeSplitResponseDataVersion + 1
 )
 
 const archiveOnlyVersionBase = 1 << 20

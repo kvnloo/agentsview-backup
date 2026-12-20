@@ -825,7 +825,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // session identities are unchanged.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 238
+	// ClaudeSplitResponseDataVersion is the parser version that counts a
+	// Claude response split by a tool result once in session output totals.
+	ClaudeSplitResponseDataVersion = 238
+	dataVersion                    = ClaudeSplitResponseDataVersion
 )
 
 const archiveOnlyVersionBase = 1 << 20

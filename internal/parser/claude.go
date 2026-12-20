@@ -24,6 +24,7 @@ import (
 
 	"github.com/tidwall/gjson"
 	"go.kenn.io/agentsview/internal/stringutil"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 // xmlCmdArgsRe and the args branch of xmlCmdStripRe accept any text,
@@ -1894,13 +1895,14 @@ func claudeResponseOutputTokens(messages []ParsedMessage) int {
 		if !m.HasOutputTokens {
 			continue
 		}
+		out := int(usagefacts.ClampPlausibleTokens(int64(m.OutputTokens)))
 		if m.ClaudeMessageID == "" {
-			total += m.OutputTokens
+			total += out
 			continue
 		}
 		key := responseKey{m.ClaudeMessageID, m.ClaudeRequestID}
-		if prev, ok := maxByResponse[key]; !ok || m.OutputTokens > prev {
-			maxByResponse[key] = m.OutputTokens
+		if prev, ok := maxByResponse[key]; !ok || out > prev {
+			maxByResponse[key] = out
 		}
 	}
 	for _, out := range maxByResponse {

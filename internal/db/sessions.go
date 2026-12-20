@@ -4129,6 +4129,17 @@ func messageRangeClaudeOutputTx(ctx context.Context,
 	return out, nil
 }
 
+// claudeOutputBeforeOrdinalSelect and claudeOutputBeforeOrdinalGroup frame
+// the lookup of stored output counts for the affected Claude responses before
+// the replaced range, seeking them through idx_messages_claude_output.
+const claudeOutputBeforeOrdinalSelect = `SELECT claude_message_id, claude_request_id, MAX(output_tokens)
+			FROM messages
+			WHERE session_id = ? AND ordinal < ? AND has_output_tokens != 0
+				AND claude_message_id IN `
+
+const claudeOutputBeforeOrdinalGroup = `
+			GROUP BY claude_message_id, claude_request_id`
+
 // claudeOutputBeforeOrdinalTx returns the largest output count for the
 // affected Claude responses among the rows before the replaced range.
 func claudeOutputBeforeOrdinalTx(ctx context.Context,
@@ -4150,42 +4161,42 @@ func claudeOutputBeforeOrdinalTx(ctx context.Context,
 	sort.Strings(ids)
 	for start := 0; start < len(ids); start += maxSQLVars / 2 {
 		end := min(start+maxSQLVars/2, len(ids))
-		ph, args := InPlaceholders(ids[start:end])
-		query := `SELECT claude_message_id, claude_request_id, MAX(output_tokens)
-			FROM messages
-			WHERE session_id = ? AND ordinal < ? AND has_output_tokens != 0
-				AND claude_message_id IN ` + ph + `
-			GROUP BY claude_message_id, claude_request_id`
-		args = append([]any{sessionID, beforeOrdinal}, args...)
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"reading Claude response totals before %d of %s: %w",
-				beforeOrdinal, sessionID, err,
-			)
-		}
-		for rows.Next() {
-			var key claudeResponseKey
-			var output int64
-			if err := rows.Scan(&key.messageID, &key.requestID, &output); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf(
-					"scanning Claude response totals before %d of %s: %w",
+		err := func() error {
+			ph, args := InPlaceholders(ids[start:end])
+			query := claudeOutputBeforeOrdinalSelect + ph + claudeOutputBeforeOrdinalGroup
+			args = append([]any{sessionID, beforeOrdinal}, args...)
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf(
+					"reading Claude response totals before %d of %s: %w",
 					beforeOrdinal, sessionID, err,
 				)
 			}
-			if _, ok := keys[key]; ok {
-				out[key] = output
+			defer rows.Close()
+			for rows.Next() {
+				var key claudeResponseKey
+				var output int64
+				if err := rows.Scan(&key.messageID, &key.requestID, &output); err != nil {
+					return fmt.Errorf(
+						"scanning Claude response totals before %d of %s: %w",
+						beforeOrdinal, sessionID, err,
+					)
+				}
+				if _, ok := keys[key]; ok {
+					out[key] = output
+				}
 			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf(
+					"iterating Claude response totals before %d of %s: %w",
+					beforeOrdinal, sessionID, err,
+				)
+			}
+			return nil
+		}()
+		if err != nil {
+			return nil, err
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf(
-				"iterating Claude response totals before %d of %s: %w",
-				beforeOrdinal, sessionID, err,
-			)
-		}
-		rows.Close()
 	}
 	return out, nil
 }

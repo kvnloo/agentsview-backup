@@ -176,7 +176,7 @@ func sessionUsageWithDescendants(
 	}
 	combined, err := combineSubagentUsageFromRows(
 		ctx, rootID, root, rootStoredOutputTokens, descendants, rowSet.Rows,
-		rowSet.RawOutputTokensBySession,
+		rowSet.CountedOutputTokensBySession,
 		rowSet.DiscardedContributingSessions,
 		rowSet.CanonicalTokenCoverageBySession, tokenExpectations,
 		includeBreakdown, requireComplete)
@@ -323,7 +323,7 @@ func combineSubagentUsageFromRows(
 	rootStoredOutputTokens int,
 	descendants []db.UsageDescendant,
 	rows []activity.UsageRow,
-	rawOutputTokensBySession map[string]int,
+	countedOutputTokensBySession map[string]int,
 	discardedContributingSessions map[string]struct{},
 	canonicalTokenCoverageBySession map[string]activity.SessionTokenCoverage,
 	tokenExpectations map[string]sessionTokenExpectation,
@@ -348,7 +348,7 @@ func combineSubagentUsageFromRows(
 	var outputCostCovered bool
 	out.TotalOutputTokens, outputCostCovered, err = combinedOutputTokens(
 		ctx, rootID, rootStoredOutputTokens, descendants, combined.outputBySession,
-		rawOutputTokensBySession)
+		countedOutputTokensBySession)
 	if err != nil {
 		return nil, err
 	}
@@ -549,16 +549,17 @@ func accumulateCombinedUsageRows(
 //
 // A session's stored total_output_tokens includes output-bearing messages
 // even when they lack the raw usage payload required for cost rows. Preserve
-// that rowless residual while counting usage-row output only from the globally
-// deduplicated survivors. Survivors remain a fallback for legacy sessions
-// whose stored total is incomplete.
+// that rowless residual as what the stored total holds beyond the output the
+// session's own usage rows already account for, counting usage-row output
+// only from the globally deduplicated survivors. Survivors remain a fallback
+// for legacy sessions whose stored total is incomplete.
 func combinedOutputTokens(
 	ctx context.Context,
 	rootID string,
 	rootStoredOutputTokens int,
 	descendants []db.UsageDescendant,
 	outputBySession map[string]int,
-	rawOutputTokensBySession map[string]int,
+	countedOutputTokensBySession map[string]int,
 ) (total int, costCovered bool, err error) {
 	costCovered = true
 	for _, output := range outputBySession {
@@ -568,7 +569,7 @@ func combinedOutputTokens(
 		total += output
 	}
 	addSession := func(id string, stored int) {
-		residual := stored - rawOutputTokensBySession[id]
+		residual := stored - countedOutputTokensBySession[id]
 		if residual > 0 {
 			total += residual
 			costCovered = false

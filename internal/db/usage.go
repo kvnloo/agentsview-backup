@@ -3619,14 +3619,15 @@ func (db *DB) getSessionUsageLegacy(
 	if err != nil {
 		return nil, err
 	}
-	deduplicatedOutputTokens := 0
 	seen := make(map[activity.UsageDedupToken]struct{})
 	for i, r := range usageRows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// Duplicate snapshots of one Claude response are already left out
+		// of the stored session total, so no token count is subtracted for
+		// the dropped rows here.
 		if !snapshotMask[i] {
-			deduplicatedOutputTokens += snapshotRows[i].OutputTokens
 			continue
 		}
 		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {
@@ -3713,7 +3714,7 @@ func (db *DB) getSessionUsageLegacy(
 		SessionID:         sess.ID,
 		Agent:             sess.Agent,
 		Project:           sess.Project,
-		TotalOutputTokens: max(sess.TotalOutputTokens-deduplicatedOutputTokens, 0),
+		TotalOutputTokens: max(sess.TotalOutputTokens, 0),
 		PeakContextTokens: sess.PeakContextTokens,
 		HasTokenData:      sess.HasTotalOutputTokens || sess.HasPeakContextTokens,
 		Models:            models,

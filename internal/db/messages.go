@@ -2222,36 +2222,65 @@ type ClaudeResponseUsageKey struct {
 }
 
 // ClaudeResponseOutputMaxima returns the largest stored output token
-// count for each Claude response in a session. A tool result can split
-// one response across two assistant messages, and the usage queries keep
-// only the largest row per response; the sync engine uses this map to
-// keep appended messages of an already-counted response from adding its
-// usage to the session total a second time.
+// count for each of the requested Claude responses in a session. A tool
+// result can split one response across two assistant messages, and the
+// usage queries keep only the largest row per response; the sync engine
+// uses this map to keep appended messages of an already-counted response
+// from adding its usage to the session total a second time. Only the
+// requested message ids are aggregated so an append over a long session
+// does not read its whole response history.
 func (db *DB) ClaudeResponseOutputMaxima(
-	ctx context.Context, sessionID string,
+	ctx context.Context, sessionID string, keys []ClaudeResponseUsageKey,
 ) (map[ClaudeResponseUsageKey]int, error) {
+	maxima := make(map[ClaudeResponseUsageKey]int)
+	if len(keys) == 0 {
+		return maxima, nil
+	}
+	requested := make(map[ClaudeResponseUsageKey]struct{}, len(keys))
+	messageIDs := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		requested[key] = struct{}{}
+		if key.MessageID == "" {
+			continue
+		}
+		if _, ok := seen[key.MessageID]; ok {
+			continue
+		}
+		seen[key.MessageID] = struct{}{}
+		messageIDs = append(messageIDs, key.MessageID)
+	}
+	if len(messageIDs) == 0 {
+		return maxima, nil
+	}
+	args := make([]any, 0, len(messageIDs)+1)
+	args = append(args, sessionID)
+	for _, id := range messageIDs {
+		args = append(args, id)
+	}
 	rows, err := db.getReader().QueryContext(ctx,
 		`SELECT claude_message_id, claude_request_id,
 		        COALESCE(MAX(output_tokens), 0)
 		   FROM messages
 		  WHERE session_id = ?
-		    AND claude_message_id != ''
+		    AND claude_message_id IN (`+strings.Repeat("?,", len(messageIDs)-1)+`?)
 		    AND has_output_tokens != 0
 		  GROUP BY claude_message_id, claude_request_id`,
-		sessionID,
+		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("claude response output maxima: %w", err)
 	}
 	defer rows.Close()
-	maxima := make(map[ClaudeResponseUsageKey]int)
 	for rows.Next() {
 		var key ClaudeResponseUsageKey
 		var out int
 		if err := rows.Scan(&key.MessageID, &key.RequestID, &out); err != nil {
 			return nil, fmt.Errorf("scanning claude response output maxima: %w", err)
 		}
-		maxima[key] = out
+		if _, ok := requested[key]; ok {
+			maxima[key] = out
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating claude response output maxima: %w", err)

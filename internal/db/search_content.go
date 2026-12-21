@@ -1167,7 +1167,7 @@ func (db *DB) searchContentRegex(
 		defer release()
 	}
 
-	literals := regexBodyLiterals(re, requiredLiterals(OperationPattern(f)))
+	literals := OperationLiterals(f, regexBodyLiterals(re, requiredLiterals(OperationPattern(f))))
 	out, err := searchWithSubstringCandidates(ctx, db, f, regexLiteralTexts(literals),
 		func(tx *sql.Tx, candidates substringCandidateFilters) ([]ContentMatch, error) {
 			return db.regexSearchRows(ctx, tx, f, re, literals, candidates)
@@ -1653,6 +1653,14 @@ func requiredLiterals(pattern string) []RegexText {
 		}
 	}
 	visit(re)
+	return literals
+}
+
+// OperationLiterals avoids filtering encoded input before operation text is decoded.
+func OperationLiterals(f ContentSearchFilter, literals []RegexText) []RegexText {
+	if f.Operation != "" {
+		return nil
+	}
 	return literals
 }
 

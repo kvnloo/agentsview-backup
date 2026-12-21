@@ -1168,9 +1168,6 @@ func (db *DB) searchContentRegex(
 	}
 
 	literals := regexBodyLiterals(re, requiredLiterals(OperationPattern(f)))
-	if f.Operation != "" {
-		literals = OperationLiterals(literals)
-	}
 	out, err := searchWithSubstringCandidates(ctx, db, f, regexLiteralTexts(literals),
 		func(tx *sql.Tx, candidates substringCandidateFilters) ([]ContentMatch, error) {
 			return db.regexSearchRows(ctx, tx, f, re, literals, candidates)
@@ -1239,7 +1236,11 @@ func (p *regexPage) read(rows *sql.Rows) error {
 			return fmt.Errorf("scan candidate: %w", err)
 		}
 		if f.Operation != "" {
-			body, m.FilePath, m.Outcome = OperationBody(body, m.ToolName)
+			var ok bool
+			body, m.FilePath, m.Outcome, ok = OperationBody(body, m.ToolName)
+			if !ok {
+				continue
+			}
 		}
 		loc := re.FindStringIndex(body)
 		if loc == nil {
@@ -1310,11 +1311,7 @@ func regexCandidateRows(
 			if literal.Fold {
 				column = "lower(" + col + ")"
 			}
-			condition := "instr(" + column + ", ?) > 0"
-			if f.Operation != "" {
-				condition = "(" + condition + ` OR instr(tc.input_json, '\u0') > 0)`
-			}
-			conditions = append(conditions, condition)
+			conditions = append(conditions, "instr("+column+", ?) > 0")
 		}
 		addLiterals()
 		return strings.Join(conditions, " AND ")

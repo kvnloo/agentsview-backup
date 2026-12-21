@@ -3578,8 +3578,10 @@ func (db *DB) SetSessionDataVersionsContext(
 	return db.setSessionDataVersions(ctx, ids, version, true)
 }
 
-// SetExistingSessionDataVersions atomically stamps every listed session that
-// already exists, ignoring IDs that have not been inserted yet.
+// SetExistingSessionDataVersions atomically caps the data version of every
+// listed session that already exists, ignoring IDs that have not been inserted
+// yet. A session stored below version keeps its version: its stored totals were
+// read under that version until a parse succeeds and promotes it.
 func (db *DB) SetExistingSessionDataVersions(
 	ctx context.Context, ids []string, version int,
 ) error {
@@ -3603,15 +3605,20 @@ func (db *DB) setSessionDataVersions(
 		return fmt.Errorf("beginning data version update: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, id := range ids {
-		result, err := tx.ExecContext(
-			ctx,
-			`UPDATE sessions SET
+	// Staging caps the version at the existing one: a session stored before
+	// the staged version must not be read as parsed by it if the write fails.
+	updateSQL := `UPDATE sessions SET
 				data_version = ?,
 				local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-			 WHERE id = ?`,
-			version, id,
-		)
+			 WHERE id = ?`
+	if !requireAll {
+		updateSQL = `UPDATE sessions SET
+				data_version = MIN(data_version, ?),
+				local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			 WHERE id = ?`
+	}
+	for _, id := range ids {
+		result, err := tx.ExecContext(ctx, updateSQL, version, id)
 		if err != nil {
 			return fmt.Errorf(
 				"setting data_version for %s: %w", id, err,

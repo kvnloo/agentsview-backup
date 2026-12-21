@@ -823,9 +823,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (238: scope Pi message IDs by entry timestamp and reparse Pi in place.
 // V1 and pre-52 rows without stored IDs cannot be scoped from the archive.)
 // (239: recover late WorkBuddy tool results.)
+// (240: record per-message model provenance.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 239
+	dataVersion                         = 240
 )
 
 const archiveOnlyVersionBase = 1 << 20
@@ -3224,6 +3225,10 @@ func schemaColumnMigrations() []schemaColumnMigration {
 		{
 			"messages", "model",
 			"ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+		},
+		{
+			"messages", "model_source",
+			"ALTER TABLE messages ADD COLUMN model_source TEXT NOT NULL DEFAULT ''",
 		},
 		{
 			"messages", "reasoning_effort",

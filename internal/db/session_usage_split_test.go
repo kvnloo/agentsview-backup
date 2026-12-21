@@ -10,7 +10,7 @@ import (
 
 // TestGetSessionUsageSplitResponseTotal checks the stored session total
 // alongside the same two cumulative snapshots. New parses store the response
-// once; pre-238 sessions still need the duplicate snapshot removed on read.
+// once; pre-241 sessions still need the duplicate snapshot removed on read.
 func TestGetSessionUsageSplitResponseTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -73,7 +73,7 @@ func TestSessionOutputTotalForUsage(t *testing.T) {
 }
 
 // TestRestoreSessionSplitResponseOutputTotal checks that restoring a Claude
-// session keeps a pre-238 session at its older version, where readers still
+// session keeps a pre-241 session at its older version, where readers still
 // remove the duplicate snapshot, while a normalized session gets the stale
 // marker and keeps the total it already stored.
 func TestRestoreSessionSplitResponseOutputTotal(t *testing.T) {

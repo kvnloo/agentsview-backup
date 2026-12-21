@@ -30,6 +30,11 @@ func claudeSplitOutcome() rawderive.ParsedManifest {
 				StartedAt:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				TotalOutputTokens:    925,
 				HasTotalOutputTokens: true,
+				// History preservation applies only to Claude .jsonl transcripts.
+				File: parser.FileInfo{
+					Path: "/home/user/.claude/projects/synthetic/split.jsonl",
+					Size: 4096,
+				},
 			},
 			Messages: []parser.ParsedMessage{
 				{Ordinal: 0, Role: parser.RoleUser, Content: "hi"},
@@ -75,12 +80,15 @@ func TestRawProjectionNormalizesRetainedClaudeOutputTotal(t *testing.T) {
 		before.SessionID,
 	)
 	require.NoError(t, err)
+	// A truncated Claude archive parse keeps the stored payload.
 	outcome.Outcome.Results[0].Result.Messages = nil
+	outcome.Outcome.Results[0].Result.Session.IsTruncated = true
 	m, _ = f.accept(t, "device-a", "replay", receipt.Receipt, parser.AgentClaude)
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, m), m, outcome))
 
 	after, err := f.sink.Resolve(t.Context(), "claude:split")
 	require.NoError(t, err)
+	assert.Equal(t, before.SessionID, after.SessionID)
 	total, version = readTotal(after.SessionID)
 	assert.Equal(t, int64(465), total)
 	assert.Equal(t, db.CurrentMirrorDataVersion(), version)

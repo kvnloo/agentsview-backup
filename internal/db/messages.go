@@ -2415,7 +2415,7 @@ func (db *DB) replaceSessionMessages(ctx context.Context,
 		!transcriptMessagesEqual(stored, msgs)
 
 	if sess != nil {
-		if _, err := db.upsertSessionTx(ctx, tx, *sess, true); err != nil {
+		if _, err := db.upsertSessionTx(ctx, tx, *sess, true, false); err != nil {
 			return err
 		}
 	}

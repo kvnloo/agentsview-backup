@@ -1,7 +1,9 @@
 package sync_test
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,4 +141,79 @@ func TestClaudeSplitResponsePreservedRewriteKeepsUsageTotal(t *testing.T) {
 	require.NotNil(t, usage)
 	assert.Equal(t, 465, usage.TotalOutputTokens,
 		"reparse marker keeps the corrected split-response total")
+}
+
+// TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal covers a failed
+// reparse of a session stored before the split-response version: the
+// corrected total and the new data_version commit together, so a failed
+// finalize leaves the old total and old version paired instead of letting
+// readers subtract duplicate snapshots from a corrected total.
+func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const sessionID = "b2000000-0000-4000-8000-000000000103"
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "synthetic-project")
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	path := filepath.Join(projectDir, sessionID+".jsonl")
+	lines := claudeSplitResponseLines(t, sessionID)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
+		Machine:   "local",
+	})
+	t.Cleanup(engine.Close)
+	stats := engine.SyncAll(ctx, nil)
+	require.Zero(t, stats.Failed)
+
+	raw, err := sql.Open("sqlite3", database.Path())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, raw.Close()) })
+	_, err = raw.ExecContext(ctx, `
+		UPDATE sessions
+		   SET total_output_tokens = 925, has_total_output_tokens = 1,
+		       data_version = ?
+		 WHERE id = ?`, db.ClaudeSplitResponseDataVersion-1, sessionID)
+	require.NoError(t, err)
+	usage, err := database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	require.Equal(t, 465, usage.TotalOutputTokens,
+		"precondition: readers remove the duplicate snapshot")
+
+	_, err = raw.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TRIGGER fail_claude_split_version_write
+		BEFORE UPDATE OF data_version ON sessions
+		WHEN OLD.id = '%s'
+		BEGIN
+			SELECT RAISE(FAIL, 'injected Claude data version write failure');
+		END`, sessionID))
+	require.NoError(t, err)
+
+	failed := engine.SyncAllForceParse(ctx, nil)
+	assert.Positive(t, failed.Failed, "the injected failure must fail the rewrite")
+	assert.Equal(t, db.ClaudeSplitResponseDataVersion-1,
+		database.GetSessionDataVersion(ctx, sessionID),
+		"the failed rewrite keeps the old parser version")
+	usage, err = database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 465, usage.TotalOutputTokens,
+		"the old total and old version stay paired, so readers still show 465")
+
+	_, err = raw.ExecContext(ctx, `DROP TRIGGER fail_claude_split_version_write`)
+	require.NoError(t, err)
+	retried := engine.SyncAllForceParse(ctx, nil)
+	require.Zero(t, retried.Failed, strings.Join(retried.Warnings, "; "))
+	assert.Equal(t, db.CurrentDataVersion(),
+		database.GetSessionDataVersion(ctx, sessionID),
+		"a successful rewrite promotes the session")
+	usage, err = database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 465, usage.TotalOutputTokens)
 }

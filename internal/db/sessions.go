@@ -2122,23 +2122,25 @@ func (db *DB) UpsertSession(ctx context.Context, s Session) error {
 }
 
 // UpsertSessionPendingContent inserts or updates the session row without
-// clearing source-missing state. Full content writers call
-// ClearSessionSourceMissing only after every required dependent write lands.
-// The returned bool reports whether the row was source-missing before the
-// upsert, so callers can replace rather than append its retained content.
+// clearing source-missing state or advancing its stored output totals. Full
+// content writers call FinalizeSessionUsageAndDataVersion to publish those
+// totals with the parser data_version, and ClearSessionSourceMissing only
+// after every required dependent write lands. The returned bool reports
+// whether the row was source-missing before the upsert, so callers can
+// replace rather than append its retained content.
 func (db *DB) UpsertSessionPendingContent(ctx context.Context, s Session) (bool, error) {
-	result, err := db.upsertSessionWithOptions(ctx, s, false, true)
+	result, err := db.upsertSessionWithOptions(ctx, s, false, true, true)
 	return result.sourceMissing, err
 }
 
 func (db *DB) upsertSession(ctx context.Context,
 	s Session, reviveSourceMissing bool,
 ) (sessionUpsertResult, error) {
-	return db.upsertSessionWithOptions(ctx, s, reviveSourceMissing, false)
+	return db.upsertSessionWithOptions(ctx, s, reviveSourceMissing, false, false)
 }
 
 func (db *DB) upsertSessionWithOptions(ctx context.Context,
-	s Session, reviveSourceMissing, preserveSnapshotBranch bool,
+	s Session, reviveSourceMissing, preserveSnapshotBranch, preserveUsageTotals bool,
 ) (sessionUpsertResult, error) {
 	s = db.sessionForStorage(s)
 	db.mu.Lock()
@@ -2157,7 +2159,7 @@ func (db *DB) upsertSessionWithOptions(ctx context.Context,
 			return sessionUpsertResult{}, err
 		}
 	}
-	result, err := db.upsertSessionTx(ctx, tx, s, reviveSourceMissing)
+	result, err := db.upsertSessionTx(ctx, tx, s, reviveSourceMissing, preserveUsageTotals)
 	if err != nil {
 		return result, err
 	}
@@ -2167,7 +2169,7 @@ func (db *DB) upsertSessionWithOptions(ctx context.Context,
 	return result, nil
 }
 
-func (db *DB) upsertSessionTx(ctx context.Context, tx *sql.Tx, s Session, reviveSourceMissing bool) (sessionUpsertResult, error) {
+func (db *DB) upsertSessionTx(ctx context.Context, tx *sql.Tx, s Session, reviveSourceMissing, preserveUsageTotals bool) (sessionUpsertResult, error) {
 	if err := db.checkArchiveSessionProvenanceTx(ctx, tx, SessionBatchWrite{Session: s}); err != nil {
 		return sessionUpsertResult{}, err
 	}
@@ -2180,6 +2182,7 @@ func (db *DB) upsertSessionTx(ctx context.Context, tx *sql.Tx, s Session, revive
 		},
 		s,
 		reviveSourceMissing,
+		preserveUsageTotals,
 	)
 	if err != nil {
 		return result, err
@@ -2211,7 +2214,7 @@ func upsertSessionExec(
 	exec func(context.Context, string, ...any) (sql.Result, error),
 	queryRow func(context.Context, string, ...any) rowScanner,
 	s Session,
-	reviveSourceMissing bool,
+	reviveSourceMissing, preserveUsageTotals bool,
 ) (sessionUpsertResult, error) {
 	if _, err := ValidateAndSanitizeContext(ctx, &s, nil, nil); err != nil {
 		return sessionUpsertResult{}, err
@@ -2285,6 +2288,24 @@ func upsertSessionExec(
 		}
 	}
 	result.sourceMissing = sourceMissingAt.Valid
+
+	if preserveUsageTotals {
+		// Pending-content writes publish their output totals together with
+		// data_version in FinalizeSessionUsageAndDataVersion. Keep the stored
+		// values here so an interrupted write cannot pair a new total with an
+		// old parser version. A new row starts at zero until that commit.
+		storedTotal, storedHasTotal := 0, false
+		err := queryRow(ctx,
+			`SELECT total_output_tokens, has_total_output_tokens
+			 FROM sessions WHERE id = ?`, s.ID,
+		).Scan(&storedTotal, &storedHasTotal)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return sessionUpsertResult{},
+				fmt.Errorf("reading stored output total for %s: %w", s.ID, err)
+		}
+		s.TotalOutputTokens = storedTotal
+		s.HasTotalOutputTokens = storedHasTotal
+	}
 
 	// data_version is intentionally NOT advanced here. The
 	// caller must call SetSessionDataVersion only after the

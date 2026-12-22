@@ -1069,6 +1069,7 @@ func (db *DB) upsertSessionBatchTx(ctx context.Context, tx *sql.Tx, write Sessio
 		},
 		write.Session,
 		true,
+		false,
 	)
 	if err != nil {
 		return sessionUpsertResult{}, err

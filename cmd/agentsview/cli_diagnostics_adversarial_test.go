@@ -132,6 +132,11 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, commandRecoveryHint(sessionSync), "--host")
 
+	sourceSync, _, err := root.Find([]string{"source", "sync"})
+	require.NoError(t, err)
+	assert.NotContains(t, commandRecoveryHint(sourceSync), "--host")
+	require.NoError(t, sourceSync.Flags().Set("host", "laptop"))
+
 	for _, tc := range []struct {
 		name   string
 		path   []string

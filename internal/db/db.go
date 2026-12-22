@@ -827,7 +827,8 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (241: reparse Pi-family tool results in place to retain explicit outcomes.)
 // (242: recover Kimi string prompts and mid-turn corrections.)
 // (243: recover OpenHands tool errors and rejection reasons.)
-// (244: separate cached tokens from inclusive prompt counts.)
+// (244: separate cached tokens from inclusive prompt counts;
+//       price Qwen requests individually within a turn.)
 const (
 	codexUsageClassificationDataVersion = 204
 	dataVersion                         = 244

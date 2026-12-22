@@ -349,7 +349,7 @@ func accumulateToolMix(
 }
 
 // accumulateModelMix fills each session's model facts for one chunk of IDs.
-// Token contribution is messages.output_tokens summed per session and model.
+// Qwen stores billable output on requests instead of the combined reply.
 //
 // Eligibility mirrors usageMessageEligibility (internal/db/usage.go):
 // rows without parsed token_usage and rows tagged as "<synthetic>" are
@@ -366,8 +366,13 @@ func accumulateModelMix(
 			AND token_usage != ''
 			AND model != ''
 			AND model != '<synthetic>'
+		GROUP BY session_id, model
+		UNION ALL
+		SELECT session_id, model, SUM(output_tokens)
+		FROM usage_events
+		WHERE session_id IN ` + ph + ` AND source = 'qwen' AND model NOT IN ('', '<synthetic>')
 		GROUP BY session_id, model`
-	rows, err := reader.QueryContext(ctx, q, args...)
+	rows, err := reader.QueryContext(ctx, q, append(args, args...)...)
 	if err != nil {
 		return fmt.Errorf("querying model mix: %w", err)
 	}
@@ -1135,15 +1140,23 @@ func accumulateCacheTotals(
 	// The cross-session fold in computeCacheEconomics already sorts
 	// session IDs; the per-message order completes the determinism
 	// chain so golden tests stay byte-stable.
-	q := `SELECT session_id, model, provider_id, token_usage,
-			COALESCE(timestamp, '')
-		FROM messages
-		WHERE session_id IN ` + ph + `
-			AND token_usage != ''
-			AND model != ''
-			AND model != '<synthetic>'
-		ORDER BY session_id, ordinal`
-	sqlRows, err := reader.QueryContext(ctx, q, args...)
+	q := `SELECT session_id, model, provider_id, token_usage, COALESCE(timestamp, '')
+		FROM (
+			SELECT session_id, model, provider_id, token_usage, timestamp, ordinal, 0 AS event_id
+			FROM messages
+			WHERE session_id IN ` + ph + ` AND token_usage != ''
+				AND model != '' AND model != '<synthetic>'
+			UNION ALL
+			SELECT session_id, model, provider_id,
+			json_object('input_tokens', input_tokens, 'output_tokens', output_tokens,
+				'cache_read_input_tokens', cache_read_input_tokens),
+				occurred_at, message_ordinal, id
+			FROM usage_events
+			WHERE session_id IN ` + ph + ` AND source = 'qwen'
+				AND model != '' AND model != '<synthetic>'
+		)
+		ORDER BY session_id, ordinal, event_id`
+	sqlRows, err := reader.QueryContext(ctx, q, append(args, args...)...)
 	if err != nil {
 		return fmt.Errorf("querying cache tokens: %w", err)
 	}

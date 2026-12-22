@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-21
+last_edited: 2026-12-22
 ---
 
 # Session Format Source Inventory
@@ -4607,9 +4607,17 @@ schemas keep their existing ordering behavior.
   and
   [tokenUsageService.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/services/tokenUsageService.ts).
 - **Usage and cost:** `usageMetadata` supplies prompt, candidate/output,
-  cached-content, thoughts, and total tokens. Streaming records may repeat
-  cumulative values, so Agentsview aggregates carefully. Price is
-  catalog-derived.
+  cached-content, thoughts, and total tokens. Price is catalog-derived.
+- **Request boundaries (2026-12-22 at the pinned commit):**
+  [geminiChat.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/core/geminiChat.ts#L3944-L3984)
+  records one assistant turn after each model stream ends, with the last
+  usage the stream reported. Each assistant record with token counts and with
+  text, thought, or a tool call is therefore one request. Agentsview stores it
+  as one usage record with that request's model and timestamp, even when a
+  visible reply combines several requests. The reply keeps the summed output
+  and largest prompt for display. Data version 244 reparses available Qwen
+  Code sources in place; sessions whose source is gone keep their combined
+  usage.
 - **Usage-only records (checked 2026-11-11 at the pinned commit):**
   [geminiChat.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/core/geminiChat.ts#L3906-L3931)
   throws before recording a reply with no text, thought, or function call,

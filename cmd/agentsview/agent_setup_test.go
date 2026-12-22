@@ -805,6 +805,9 @@ func TestAgentSetupInstallsSessionStartHook(t *testing.T) {
 						}
 						command += " " + strings.Join(args, " ")
 					}
+					if tc.agent == "codex" && command != "user-hook" {
+						require.Equal(t, "AgentsView memory", hook["statusMessage"])
+					}
 					commands = append(commands, command)
 				}
 			}

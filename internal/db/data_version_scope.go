@@ -132,7 +132,15 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	233: {parser.AgentAntigravityCLI, parser.AgentClaude, parser.AgentCodex},                                                                                                       // Capture T3 Code prompt screenshots.
 	234: {},                                                                                                                                                                        // Older builds cannot maintain prompt-image text.
 	235: {parser.AgentAntigravity, parser.AgentAntigravityCLI},                                                                                                                     // Adopt versioned response_model for versionless display names.
-	236: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	236: {parser.AgentCopilot},                                                                                                                                                     // Cover replies that follow their usage receipts.
+
+	237: {parser.AgentCopilot, parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent, parser.AgentHermes, parser.AgentAugureDesktop, parser.AgentZencoder},
+	238: {parser.AgentPi},
+	239: {parser.AgentWorkBuddy},
+	240: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	241: {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent},
+	242: {parser.AgentKimi, parser.AgentKimiWork},
+	243: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions
@@ -148,7 +156,7 @@ var dataVersionSessionScopes = map[int]string{
 	228: "(" + transcriptContains("apply_patch") + " OR " + transcriptContains("FileChange") + " OR " + transcriptContains("patch_apply_end") + ")",
 	// Pi writes entries with JSON.stringify, so the type key has no spaces.
 	230: transcriptContains(`"type":"usage"`),
-	236: transcriptContains("history_base"),
+	243: transcriptContains("history_base"),
 }
 
 // dataVersionUsageOnlyScopes limits projection upgrades to usage-only archives.

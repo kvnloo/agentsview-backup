@@ -123,7 +123,8 @@ and tool-result status events:
 
 - **Failure signals.** Counts calls that look failed, either from explicit
   `errored`, `cancelled`, `error`, or `denied` status events or from content
-  heuristics such as shell errors and `FAILED` write/edit results.
+  heuristics such as shell errors, `FAILED` write/edit results, and Codex
+  `apply_patch` results that report a failed patch.
 - **Retries.** Counts repeated identical tool calls when the same tool name and
   identical input run 3 or more times in a row. Calls without a stored input,
   such as every call in a `transcripts` archive, never count as retries.

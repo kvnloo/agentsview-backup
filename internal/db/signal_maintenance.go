@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"go.kenn.io/agentsview/internal/friction"
 	"go.kenn.io/agentsview/internal/secrets"
 	"go.kenn.io/agentsview/internal/signals"
 )
@@ -389,6 +390,14 @@ func (q signalTxQuery) toolCallsByPositionChunk(
 		           ORDER BY tre.event_index DESC, tre.id DESC
 		           LIMIT 1
 		       ), ''),
+		       COALESCE((
+		           SELECT tre.source FROM tool_result_events tre
+		           WHERE tre.session_id = tc.session_id
+		             AND tre.tool_call_message_ordinal = m.ordinal
+		             AND tre.call_index = COALESCE(tc.call_index, 0)
+		           ORDER BY tre.event_index DESC, tre.id DESC
+		           LIMIT 1
+		       ), ''),
 		       `+eventCountSQL+`,
 		       CASE WHEN `+eventCountSQL+`=1 THEN COALESCE((SELECT tre.content FROM tool_result_events tre WHERE tre.session_id=tc.session_id AND tre.tool_call_message_ordinal=m.ordinal AND tre.call_index=COALESCE(tc.call_index,0) LIMIT 1), '') ELSE '' END
 		FROM wanted
@@ -410,15 +419,16 @@ func (q signalTxQuery) toolCallsByPositionChunk(
 	for rows.Next() {
 		var f ToolCallSignalFact
 		count := 0
-		var soleContent string
+		var eventSource, soleContent string
 		if err := rows.Scan(
 			&f.MessageOrdinal, &f.CallIndex, &f.ToolName, &f.Category,
-			&f.InputJSON, &f.ResultContent, &f.ResultContentLength, &f.ToolUseID, &f.EventStatus, &count, &soleContent,
+			&f.InputJSON, &f.ResultContent, &f.ResultContentLength, &f.ToolUseID, &f.EventStatus, &eventSource, &count, &soleContent,
 		); err != nil {
 			return nil, fmt.Errorf(
 				"scanning tool call fact %s: %w", q.sessionID, err,
 			)
 		}
+		f.EventStatus = friction.CodexPatchStatus(f.ToolName, eventSource, f.EventStatus, f.ResultContent)
 		facts = append(facts, f)
 		counts = append(counts, count)
 		evidence := make([]signals.ResultContentEvidence, 0)

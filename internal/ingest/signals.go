@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/friction"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/secrets"
 	"go.kenn.io/agentsview/internal/signals"
@@ -129,6 +130,11 @@ func PatchToolCallRowsWithContentFailures(
 				rows[index].ContentFailure = verdict.Failure
 				rows[index].ContentFailureKnown = true
 				rows[index].ContentOutcome = signals.ToolOutcome(verdict.Outcome)
+				// Staged rows carry placeholder content, so only the verdict
+				// knows that a completed Codex patch result reports a failure.
+				if rows[index].EventStatus == "completed" && rows[index].ContentOutcome == signals.ToolOutcomeErrored {
+					rows[index].EventStatus = "errored"
+				}
 			}
 			index++
 		}
@@ -268,7 +274,8 @@ func ExtractToolCallRows(messages []db.Message) []signals.ToolCallRow {
 			db.RestoreToolCallResultContent(&call)
 			status := ""
 			if count := len(call.ResultEvents); count > 0 {
-				status = call.ResultEvents[count-1].Status
+				last := call.ResultEvents[count-1]
+				status = friction.CodexPatchStatus(call.ToolName, last.Source, last.Status, last.Content)
 			}
 			rows = append(rows, signals.ToolCallRow{
 				ToolName: call.ToolName, Category: call.Category, SourceSubtype: message.SourceSubtype,

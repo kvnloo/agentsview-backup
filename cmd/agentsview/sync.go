@@ -249,14 +249,14 @@ func doSync(ctx context.Context, cfg SyncConfig) bool {
 			if _, err := runLocalSync(ctx, appCfg, database, cfg.Full); err != nil {
 				fatal("local sync: %v", err)
 			}
-		} else {
-			result, err := runLocalAndArtifactFolderSync(
-				ctx, appCfg, database, cfg,
-			)
-			if err != nil {
-				fatal("local sync before artifact exchange: %v", err)
-			}
+			return false
+		}
+		result, err := runLocalAndArtifactFolderSync(ctx, appCfg, database, cfg)
+		if _, skipped := err.(sync.ListingError); err == nil || skipped {
 			printArtifactSyncSummary(os.Stdout, result)
+		}
+		if err != nil {
+			fatal("local sync: %v", err)
 		}
 		return false
 	}
@@ -944,9 +944,7 @@ func runLocalSyncResult(
 				log.Printf("asset storage: %v", capErr)
 			}
 		}
-		if stats.S3ListingError() == nil {
-			printDirectSyncResult(ctx, database, stats, started)
-		}
+		printDirectSyncResult(ctx, database, stats, started)
 	}
 	return didResync, stats, err
 }

@@ -2278,6 +2278,40 @@ fixtures retain this field; missing identities remain source-local.
   that stale cost when receipts supply the per-call usage or the session has
   linked subagents.
 
+- **Resumed charges:** `data.totalNanoAiu` on `session.shutdown` is cumulative
+  and covers work up to that event's position in the file. Without store rows or
+  receipts, and when the latest charged shutdown has model rows, a parent reply
+  with output or an uncharged shutdown's token rows after it turn the single
+  `copilot-reported` cost into one `exact` cost per covered token row, with
+  source `copilot-settled`. Each charged shutdown's rows get the increase over
+  the previous charge. Earlier totals are capped at later ones, so the rows add
+  up to the latest total. Each increase is split by each row's input, output,
+  cache-read, and cache-write tokens. When every weight is zero, the split is
+  even.
+  Later replies and later uncharged shutdowns keep catalog estimates. If the
+  latest charged shutdown has no usable model rows, its total stays as the
+  single `copilot-reported` cost, which suppresses catalog estimates for the
+  whole session, later usage included. A later subagent reply alone leaves the
+  parent's `copilot-reported` cost in place. With store rows or receipts, later
+  replies never settle or drop the charge; the next charged shutdown includes
+  them.
+  Verified 2026-12-22 against the generated types in the published
+  [Copilot SDK 1.0.34 package](https://registry.npmjs.org/@github/copilot-sdk/-/copilot-sdk-1.0.34.tgz)
+  (SHA1 `9ed6badff2f79aeea7c0a8f6c439c1a281070c73`): `ShutdownData`
+  describes its `totalNanoAiu` as "Session-wide accumulated nano-AI units
+  cost", and `ShutdownModelMetric` has an optional, experimental
+  `totalNanoAiu`, "Accumulated nano-AI units cost for this model".
+
+- **Session output totals:** With store rows or receipts, the session total
+  counts the usage rows plus uncovered replies. Without them or subagents, it is
+  the larger of the reply counts (`data.outputTokens`) added up and the shutdown
+  output plus later replies not covered by a shutdown. A shutdown with usable
+  model rows covers all earlier parent and subagent replies. With subagents,
+  those rows belong to the parent, which counts them plus its uncovered replies,
+  and each subagent session counts only its own uncovered replies. Data version
+  244 reparses available Copilot CLI sources in place for these totals and
+  resumed charges.
+
 - **Receipt schema:** Reverified 2026-10-31 against the published
   [Copilot CLI 1.0.105 Linux x64 package](https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.105.tgz)
   (SHA1 `43322d0817b8564afcfe00f3929c00b033bca116`). The embedded schema

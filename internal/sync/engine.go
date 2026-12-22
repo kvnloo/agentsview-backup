@@ -12880,36 +12880,22 @@ func (e *Engine) writeBatchWithOutcomeContext(
 			outcome.failedSessions++
 			continue
 		}
-		if err := e.db.ReplaceSessionUsageTotal(ctx,
-			s.ID, prepared.SessionTotal,
-		); err != nil {
-			if ctx.Err() != nil {
-				return outcome
-			}
-			log.Printf(
-				"write session total for %s: %v",
-				s.ID, err,
-			)
-			e.markStaleFailedMemberWrite(ctx, pw)
-			outcome.failedSessions++
-			continue
-		}
-		if ctx.Err() != nil {
-			return outcome
-		}
-
 		// Advance data_version only after the message and usage writes
 		// succeeded. The pending upsert deliberately does not touch this
 		// column, and source-missing state is cleared only after this
 		// succeeds, so an old current version cannot hide a failed rewrite.
-		if err := e.db.SetSessionDataVersion(ctx,
-			s.ID, dataVersionForWrite(pw),
+		// Commit the total and version together: a corrected total under a
+		// pre-fix version would subtract duplicate snapshots again.
+		if err := e.db.FinalizeSessionUsageAndDataVersion(ctx,
+			s.ID, s.TotalOutputTokens, s.HasTotalOutputTokens,
+			prepared.SessionTotal, dataVersionForWrite(pw),
 		); err != nil {
 			if ctx.Err() != nil {
 				return outcome
 			}
 			log.Printf(
-				"set data_version for %s: %v", s.ID, err,
+				"write session total and data version for %s: %v",
+				s.ID, err,
 			)
 			e.markStaleFailedMemberWrite(ctx, pw)
 			outcome.failedSessions++
@@ -14339,23 +14325,16 @@ func (e *Engine) writeSessionFullWithResolver(
 		)
 		return err
 	}
-	if err := e.db.ReplaceSessionUsageTotal(ctx,
-		s.ID, prepared.SessionTotal,
-	); err != nil {
-		log.Printf(
-			"replace session total for %s: %v",
-			s.ID, err,
-		)
-		return err
-	}
-
 	// See writeBatch for why data_version is bumped here
-	// rather than inside UpsertSession.
-	if err := e.db.SetSessionDataVersion(ctx,
-		s.ID, dataVersionForWrite(pw),
+	// rather than inside UpsertSession, and why it moves with the
+	// session total in one transaction.
+	if err := e.db.FinalizeSessionUsageAndDataVersion(ctx,
+		s.ID, s.TotalOutputTokens, s.HasTotalOutputTokens,
+		prepared.SessionTotal, dataVersionForWrite(pw),
 	); err != nil {
 		log.Printf(
-			"set data_version for %s: %v", s.ID, err,
+			"replace session total and data version for %s: %v",
+			s.ID, err,
 		)
 		return err
 	}

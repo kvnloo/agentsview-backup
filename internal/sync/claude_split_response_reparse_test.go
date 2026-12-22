@@ -188,10 +188,10 @@ func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
 	_, err = raw.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TRIGGER fail_claude_split_version_write
 		BEFORE UPDATE OF data_version ON sessions
-		WHEN OLD.id = '%s'
+		WHEN OLD.id = '%s' AND NEW.data_version = %d
 		BEGIN
 			SELECT RAISE(FAIL, 'injected Claude data version write failure');
-		END`, sessionID))
+		END`, sessionID, db.CurrentDataVersion()))
 	require.NoError(t, err)
 
 	failed := engine.SyncAllForceParse(ctx, nil)
@@ -216,4 +216,80 @@ func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	assert.Equal(t, 465, usage.TotalOutputTokens)
+}
+
+// TestClaudeSplitResponseFailedFinalizeRetriesOnOrdinarySync starts from an
+// up-to-date session: a changed Claude file whose finalize fails leaves the
+// new file metadata behind, so the pending write keeps the session one
+// version below current and an ordinary sync retries the rewrite instead of
+// skipping it with the previous output total.
+func TestClaudeSplitResponseFailedFinalizeRetriesOnOrdinarySync(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const sessionID = "b2000000-0000-4000-8000-000000000104"
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "synthetic-project")
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	path := filepath.Join(projectDir, sessionID+".jsonl")
+	lines := claudeSplitResponseLines(t, sessionID)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
+		Machine:   "local",
+	})
+	t.Cleanup(engine.Close)
+	stats := engine.SyncAll(ctx, nil)
+	require.Zero(t, stats.Failed)
+	require.Equal(t, db.CurrentDataVersion(),
+		database.GetSessionDataVersion(ctx, sessionID))
+
+	var last map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &last))
+	message := last["message"].(map[string]any)
+	message["usage"].(map[string]any)["output_tokens"] = 8
+	message["content"] = []any{map[string]any{"type": "text", "text": "Synthetic updated"}}
+	changed, err := json.Marshal(last)
+	require.NoError(t, err)
+	lines[len(lines)-1] = string(changed)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
+	raw, err := sql.Open("sqlite3", database.Path())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, raw.Close()) })
+	_, err = raw.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TRIGGER fail_claude_split_finalize
+		BEFORE UPDATE OF data_version ON sessions
+		WHEN OLD.id = '%s' AND NEW.data_version = %d
+		BEGIN
+			SELECT RAISE(FAIL, 'injected Claude finalize failure');
+		END`, sessionID, db.CurrentDataVersion()))
+	require.NoError(t, err)
+
+	failed := engine.SyncAll(ctx, nil)
+	assert.Positive(t, failed.Failed, "the finalize failure must fail the rewrite")
+	assert.Equal(t, db.CurrentDataVersion()-1,
+		database.GetSessionDataVersion(ctx, sessionID),
+		"the pending write leaves the session one version below current for retry")
+	usage, err := database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 465, usage.TotalOutputTokens,
+		"the previous total stays visible with the retry marker")
+
+	_, err = raw.ExecContext(ctx, `DROP TRIGGER fail_claude_split_finalize`)
+	require.NoError(t, err)
+	retried := engine.SyncAll(ctx, nil)
+	require.Zero(t, retried.Failed, strings.Join(retried.Warnings, "; "))
+	assert.Equal(t, db.CurrentDataVersion(),
+		database.GetSessionDataVersion(ctx, sessionID),
+		"an ordinary sync retries the failed rewrite")
+	usage, err = database.GetSessionUsage(ctx, sessionID, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 468, usage.TotalOutputTokens,
+		"the retried rewrite publishes the changed output total")
 }

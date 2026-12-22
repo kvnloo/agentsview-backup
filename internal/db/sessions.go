@@ -2347,6 +2347,21 @@ func upsertSessionExec(
 		return sessionUpsertResult{},
 			fmt.Errorf("upserting session %s: %w", s.ID, err)
 	}
+	if preserveUsageTotals {
+		// Hold the session one version below current until the caller commits
+		// the parsed totals with data_version. The pending row already carries
+		// the new file metadata, so without this an ordinary sync would skip
+		// the changed file and keep the previous totals after a failed write.
+		// Older versions stay as they are (MIN), so a pre-fix session keeps
+		// marking itself stale.
+		if _, err := exec(ctx,
+			`UPDATE sessions SET data_version = MIN(data_version, ?) WHERE id = ?`,
+			max(CurrentDataVersion()-1, 0), s.ID,
+		); err != nil {
+			return sessionUpsertResult{},
+				fmt.Errorf("marking pending usage session %s for retry: %w", s.ID, err)
+		}
+	}
 	parentChanged := !nullableStringEqual(previousParent, s.ParentSessionID)
 	if result.inserted || parentChanged || previousRelationship != s.RelationshipType {
 		if _, err := applySessionExternalParentsFor(ctx, exec, queryRow, []string{s.ID}); err != nil {

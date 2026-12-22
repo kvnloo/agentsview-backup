@@ -107,7 +107,7 @@ identity.
 requests record `usage.speed: "fast"`. For entries whose `litellm_provider` is
 `anthropic`, Agentsview multiplies every rate, including cache and band rates,
 by `provider_specific_entry.fast` and imports the result as a `<model>@priority`
-row. Data version 242 sets the billing identity from archived usage, without
+row. Data version 243 sets the billing identity from archived usage, without
 reparsing source files.
 
 Claude and Codex session artifacts provide normalized input, output,
@@ -4969,6 +4969,10 @@ schemas keep their existing ordering behavior.
   2026-11-11).
 
 ## Kimi CLI (`kimi`)
+
+- **Legacy prompts:**
+  [TurnBegin and SteerInput](https://github.com/MoonshotAI/kimi-cli/blob/9ab1286b8fe4e6bcd116949a27ce5e0ac3389c82/src/kimi_cli/wire/types.py)
+  both carry `user_input` as a string or a list of content parts.
 
 - **Format:** Session directories containing `wire.jsonl`, with both current and
   legacy wire layouts.

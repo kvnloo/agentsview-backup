@@ -1,7 +1,7 @@
 {
-  "version": 242,
+  "version": 243,
   "bump": true,
-  "digest": "baa1437de3c995a4d6afdd3f8154c0f1166277cc5d9c98659a9c9c02768b3df5",
+  "digest": "b4029a84012fffe6522cd470f53da3134cec8bfc65961d48af97077dcfece167",
   "providers": {
     "aider": {
       "myrepo/.aider.chat.history.md": "a78a35821ddca790da949aadc0217d71c285fad5d3e90496e2f3613f61b1cc6d"
@@ -40,7 +40,6 @@
       "project/channel_rewind.jsonl": "4706e5d79405464611fc79c58b0bff63b35209c3d470c051b65a33ec29daaf94",
       "project/cost_state.jsonl": "b5fbd38bbbf8e8d2941f62a8cca5ddf266198b6e8fe4ec810ffcd71e2ccc34d6",
       "project/edcdb046-2ad0-4c69-8c2b-3b26490991ec.jsonl": "4c5488321ff077216715b959fb03cebe5e13054962a1e6f289270dbaad9f78c7",
-      "project/fast.jsonl": "d6de92c236423d97c184ffc98dafc48331d00d1bd9741238c6297c6c7c44fac8",
       "project/harness_messages.jsonl": "fe45fd19f50b0be69c56217051102ba416037c7d59085c84306139931d4c94fa",
       "project/launched_fork.jsonl": "38b2c404175acd693c345c465174b4d1e896975b8118302f18fed2a380e6d332",
       "project/launched_run.jsonl": "0d31d028f6397f556f73d284584f184c93b4b6f65f6a8660666d592b842265f9",
@@ -58,7 +57,8 @@
       "project/usage_probe.jsonl": "579cfd986159667a5a6cec957bf0fd8339598b47cfbff08a6ee1542986c4b78e",
       "project/valid_session.jsonl": "f7581fcf792ec242ff67af5ff61d5116c2468dba92928115aaa16d8e9db5f88d",
       "project/valid_session/subagents/agent-meta.jsonl": "526325962755ccacf0b547b6f26ea2fc6af17042e76974fbe38ea8058fc66117",
-      "project/websearch.jsonl": "29efd6aa3c48dce0bb90d0657549db7df1b71921db3f783fd1fb668043ed2f33"
+      "project/websearch.jsonl": "29efd6aa3c48dce0bb90d0657549db7df1b71921db3f783fd1fb668043ed2f33",
+      "project/fast.jsonl": "d6de92c236423d97c184ffc98dafc48331d00d1bd9741238c6297c6c7c44fac8"
     },
     "cline": {
       "data/sessions/sample_session/sample_session.json": "f58023d55b90f0e392c03d6a2d191d2b0809c5fb01610b68db49525a15cabf22"
@@ -182,6 +182,7 @@
       "tasks/session/task_metadata.json": "d3b69fe76080e29dd4185b87d32d74dc7a78fc3678abe3a1a24b95de11d59f02"
     },
     "kimi": {
+      "abc123/steer/wire.jsonl": "8fb0a98532d2b8488d1c4d1e54957d68e03b451c0ed7cd4706a12b8a9d074949",
       "abc123/uuid-1/wire.jsonl": "8f9ffa408cd55b18d49c305cc015668d83740512da5a30e41f46a398c6823a5b"
     },
     "kimi-work": {

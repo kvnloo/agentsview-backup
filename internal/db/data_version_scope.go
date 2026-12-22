@@ -139,7 +139,8 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	239: {parser.AgentWorkBuddy},
 	240: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 	241: {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent},
-	242: {}, // Restore Claude fast pricing from stored usage at open.
+	242: {parser.AgentKimi, parser.AgentKimiWork},
+	243: {}, // Restore Claude fast pricing from stored usage at open.
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions

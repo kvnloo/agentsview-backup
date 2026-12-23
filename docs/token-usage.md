@@ -1154,7 +1154,7 @@ everything up to that date.
       "outputTokens": 142805,
       "cacheCreationTokens": 301223,
       "cacheReadTokens": 2984511,
-      "totalCost": 9.6052,
+      "totalCost": {"microdollars": 9605200},
       "modelsUsed": ["claude-opus-4-6", "gpt-5.1"],
       "modelBreakdowns": [
         {
@@ -1163,7 +1163,7 @@ everything up to that date.
           "outputTokens": 124901,
           "cacheCreationTokens": 287441,
           "cacheReadTokens": 2812004,
-          "cost": 8.4123
+          "cost": {"microdollars": 8412300}
         }
       ],
       "projectBreakdowns": [],
@@ -1175,7 +1175,7 @@ everything up to that date.
           "outputTokens": 142805,
           "cacheCreationTokens": 301223,
           "cacheReadTokens": 2984511,
-          "cost": 9.6052
+          "cost": {"microdollars": 9605200}
         }
       ]
     }
@@ -1185,7 +1185,7 @@ everything up to that date.
     "outputTokens": 528375,
     "cacheCreationTokens": 1172133,
     "cacheReadTokens": 10908442,
-    "totalCost": 36.4700
+    "totalCost": {"microdollars": 36470000}
   },
   "machine_labels": {
     "build-host": "Build Host"

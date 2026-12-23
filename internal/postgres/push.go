@@ -1188,7 +1188,7 @@ func (s *Sync) syncProjectIdentityObservations(
 		if err != nil {
 			return err
 		}
-		dropUnstorablePGDeletes(&delta)
+		preparePGIdentityDeletes(&delta)
 		observations = delta.Observations
 		snapshots = delta.Snapshots
 	}

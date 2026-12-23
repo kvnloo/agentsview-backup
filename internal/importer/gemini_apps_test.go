@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -550,4 +551,13 @@ func TestGeminiTakeoutDoesNotChangeResponseLatency(t *testing.T) {
 		assert.Equal(t, messages[0].Timestamp, messages[1].Timestamp)
 	}
 	check()
+}
+
+func TestImportPathRefusesGeminiAppsReplace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "activity.html")
+	require.NoError(t, os.WriteFile(path, []byte(sanitizedGeminiAppsImportHTML), 0o644))
+
+	stats, err := ImportPath(t.Context(), testDB(t), "gemini-apps", path, t.TempDir(), "test-machine", time.UTC, nil, "gemini-apps:one")
+	require.ErrorContains(t, err, "--replace is not supported for gemini-apps imports")
+	assert.Zero(t, stats.Imported)
 }

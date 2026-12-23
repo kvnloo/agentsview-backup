@@ -848,11 +848,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (260: count Cline session costs instead of adding message estimates.)
 // (261: separate cached tokens from inclusive prompt counts;
 //
-//	price Qwen requests individually within a turn and count separately reported thinking tokens as output;
+//	price Qwen requests individually within a turn;
 //	price resumed Copilot replies and count shutdown output.)
+// (262: count separately reported Qwen thinking tokens as output.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 261
+	dataVersion                         = 262
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -154,7 +154,7 @@ When your backend stores the Friction Log, the server also exposes
 `get_friction_digest` returns the latest digest by default, or you can pass
 `date` (YYYY-MM-DD) and `format` (`markdown` or `summary`).
 `list_friction_patterns` accepts `kind`, `since`, and `limit` (default 20, max
-100). Each returned pattern includes its linked [Kata](/docs/kata/) issue as
+100). When more patterns remain, pass the returned `next_cursor` as `cursor` with the same filters to get the next page. Each returned pattern includes its linked [Kata](/docs/kata/) issue as
 `issue`, or explains why automatic filing has not linked it in `filing`.
 `list_friction_error_groups` returns current error groups with call and session
 counts and the most recent failed call's location. Set `session_id` to count
@@ -854,3 +854,9 @@ boolean field whose name contains `truncated` is true, then `empty` when a
 search returns no results, and `ok` for everything else. Empty search
 percentages include `list_sessions` and exclude continuation pages. If a result
 is both truncated and empty, it counts toward both percentages.
+
+`search_content` takes `operation: "write"` or `operation: "read"` to search only
+calls that wrote or read files. Each match includes the call's `tool_name`, plus
+`file_path` and `outcome` when recorded. See
+[Search file operations](commands.md#search-file-operations) for what each
+value covers.

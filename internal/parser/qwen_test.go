@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func parseQwenTestSession(
@@ -192,45 +193,55 @@ func TestParseQwenSession_TrailingToolCallOnlyAssistants(t *testing.T) {
 	assert.Equal(t, "c2", a.ToolCalls[1].ToolUseID)
 }
 
-// TestParseQwenSession_ToolUseRoundTrip verifies that an assistant
-// turn made up of `[thought, functionCall]` parts followed by a
-// tool-result user entry (parts: `[functionResponse]`) and a final
-// text-bearing assistant entry is coalesced into a single assistant
-// message carrying both the ToolCalls and the matching ToolResults.
-// The synthetic tool-result user entry is folded into the assistant
-// turn rather than counted as a user message.
+func TestQwenExtractToolResults_Error(t *testing.T) {
+	t.Parallel()
+
+	parts := gjson.Parse(`[{"functionResponse":{"id":"c1","response":{"error":"permission denied"}}}]`)
+	results := qwenExtractToolResults(parts)
+	require.Len(t, results, 1)
+	assert.Equal(t, "permission denied", DecodeContent(results[0].ContentRaw))
+	assert.Equal(t, len("permission denied"), results[0].ContentLength)
+}
+
 func TestParseQwenSession_ToolUseRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	content := `{"uuid":"u1","sessionId":"sess-tools","timestamp":"2026-05-15T10:00:00.000Z","type":"user","cwd":"/work","message":{"role":"user","parts":[{"text":"Read a.go"}]}}
-{"uuid":"u2","sessionId":"sess-tools","timestamp":"2026-05-15T10:00:01.000Z","type":"assistant","model":"qwen","message":{"role":"model","parts":[{"text":"Calling read_file.","thought":true},{"functionCall":{"id":"c1","name":"read_file","args":{"path":"a.go"}}}]},"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":5,"cachedContentTokenCount":10}}
-{"uuid":"u3","sessionId":"sess-tools","timestamp":"2026-05-15T10:00:02.000Z","type":"user","cwd":"/work","message":{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"read_file","response":{"output":"package main\n"}}}]}}
-{"uuid":"u4","sessionId":"sess-tools","timestamp":"2026-05-15T10:00:03.000Z","type":"assistant","model":"qwen","message":{"role":"model","parts":[{"text":"That's the file."}]},"usageMetadata":{"promptTokenCount":150,"candidatesTokenCount":7,"cachedContentTokenCount":20}}`
-
-	path := createTestFile(t, "tools.jsonl", content)
-
-	sess, msgs, err := parseQwenTestSession(t, path, "", "local")
+	fixture, err := os.ReadFile("testdata/data-version-corpus/qwen/project/chats/session-tools.jsonl")
 	require.NoError(t, err)
-	require.Len(t, msgs, 2,
-		"tool-result user entry should fold into the assistant turn")
-	assert.Equal(t, 1, sess.UserMessageCount,
-		"only the typed user prompt counts as a user message")
+	for _, recordType := range []string{"tool_result", "user"} {
+		t.Run(recordType, func(t *testing.T) {
+			t.Parallel()
 
-	a := msgs[1]
-	assert.Equal(t, RoleAssistant, a.Role)
-	assert.Equal(t, "That's the file.", a.Content)
-	require.True(t, a.HasToolUse)
-	require.Len(t, a.ToolCalls, 1)
-	assert.Equal(t, "read_file", a.ToolCalls[0].ToolName)
-	assert.Equal(t, "c1", a.ToolCalls[0].ToolUseID)
-	require.Len(t, a.ToolResults, 1)
-	tr := a.ToolResults[0]
-	assert.Equal(t, "c1", tr.ToolUseID)
-	// The paired tool result must decode to the underlying output text,
-	// not be left empty by mismatched object-shape handling.
-	assert.Equal(t, "package main\n", DecodeContent(tr.ContentRaw))
-	assert.Equal(t, len("package main\n"), tr.ContentLength)
-	assert.Equal(t, 150, a.ContextTokens)
+			content := strings.Replace(string(fixture), `"type":"tool_result"`, `"type":"`+recordType+`"`, 1)
+			path := createTestFile(t, "tools.jsonl", content)
+			sess, msgs, err := parseQwenTestSession(t, path, "project", "local")
+			require.NoError(t, err)
+			require.NotNil(t, sess)
+			assert.Equal(t, "qwen:sess-tools", sess.ID)
+			assert.Equal(t, path, sess.File.Path)
+			require.Len(t, msgs, 2,
+				"tool result should fold into the assistant turn")
+			assert.Equal(t, 1, sess.UserMessageCount,
+				"only the typed user prompt counts as a user message")
+
+			a := msgs[1]
+			assert.Equal(t, RoleAssistant, a.Role)
+			assert.Equal(t, "That's the file.", a.Content)
+			require.True(t, a.HasToolUse)
+			require.Len(t, a.ToolCalls, 1)
+			assert.Equal(t, "read_file", a.ToolCalls[0].ToolName)
+			assert.Equal(t, "c1", a.ToolCalls[0].ToolUseID)
+			require.Len(t, a.ToolResults, 1)
+			tr := a.ToolResults[0]
+			assert.Equal(t, "c1", tr.ToolUseID)
+			// The paired tool result must decode to the underlying output text,
+			// not be left empty by mismatched object-shape handling.
+			assert.Equal(t, "package main\n", DecodeContent(tr.ContentRaw))
+			assert.Equal(t, len("package main\n"), tr.ContentLength)
+			assert.Equal(t, 150, a.ContextTokens)
+			assert.Empty(t, a.TokenUsage)
+		})
+	}
 }
 
 // TestParseQwenSession_TextWithFunctionCallCoalesces verifies that an

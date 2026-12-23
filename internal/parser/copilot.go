@@ -11,12 +11,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tidwall/gjson"
 
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/money"
+	"go.kenn.io/agentsview/internal/pricing"
 	"go.kenn.io/agentsview/internal/timeutil"
 )
 
@@ -545,13 +547,35 @@ func (b *copilotSessionBuilder) hasUncoveredReply() bool {
 	})
 }
 
+var copilotRates = sync.OnceValue(export.FallbackRateMap)
+
+func copilotChargeWeights(rows []ParsedUsageEvent) []money.Money {
+	weights := make([]money.Money, len(rows))
+	priced := false
+	for i, row := range rows {
+		rates, ok := pricing.Resolve(copilotRates(), row.Model)
+		if !ok {
+			continue
+		}
+		// Shutdown rows aggregate requests, so request-size tiers don't apply.
+		cost, err := rates.CostForTokensScoped(false, row.InputTokens, row.OutputTokens, row.ReasoningTokens,
+			row.CacheCreationInputTokens, 0, row.CacheReadInputTokens)
+		if err == nil {
+			weights[i] = cost
+			priced = true
+		}
+	}
+	if !priced {
+		for i, row := range rows {
+			weights[i].Microdollars = int64(row.InputTokens + row.OutputTokens + row.CacheReadInputTokens + row.CacheCreationInputTokens)
+		}
+	}
+	return weights
+}
+
 // A resumed session needs row costs so later replies can still be priced.
 // Work backward because a later cumulative bill can correct an earlier one.
 func (b *copilotSessionBuilder) settleCoveredRows() {
-	weights := make([]money.Money, b.charges[len(b.charges)-1].end)
-	for i, row := range b.usageEvents[:len(weights)] {
-		weights[i].Microdollars = int64(row.InputTokens + row.OutputTokens + row.CacheReadInputTokens + row.CacheCreationInputTokens)
-	}
 	for i, charge := range slices.Backward(b.charges) {
 		var previous copilotCharge
 		if i > 0 {
@@ -559,7 +583,7 @@ func (b *copilotSessionBuilder) settleCoveredRows() {
 			previous.total.Microdollars = min(previous.total.Microdollars, charge.total.Microdollars)
 			b.charges[i-1].total = previous.total
 		}
-		costs := export.AllocateCostByWeight(money.MustSub(charge.total, previous.total), weights[previous.end:charge.end])
+		costs := export.AllocateCostByWeight(money.MustSub(charge.total, previous.total), copilotChargeWeights(b.usageEvents[previous.end:charge.end]))
 		for j := range costs {
 			row := &b.usageEvents[previous.end+j]
 			row.Cost = &costs[j]

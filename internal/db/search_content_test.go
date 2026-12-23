@@ -1724,3 +1724,13 @@ func TestContentScanDeadlineReleasesActiveReader(t *testing.T) {
 		releases = append(releases, release)
 	}
 }
+
+func TestSearchContentSubstringUnicodeCase(t *testing.T) {
+	d := testDB(t)
+	seedUnitSession(t, d, "demo", nil, []Message{{Role: "user", Content: "Привет Ärger HELLO"}})
+	for _, pattern := range []string{"привет", "ärger", "hello"} {
+		page, err := d.SearchContent(t.Context(), ContentSearchFilter{Pattern: pattern})
+		require.NoError(t, err)
+		assert.Len(t, page.Matches, 1, pattern)
+	}
+}

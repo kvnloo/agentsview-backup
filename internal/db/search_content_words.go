@@ -2046,8 +2046,9 @@ func (db *DB) searchContentWords(
 			if matches, total, err = exactContentRows(ctx, tx, f, candidates, len(q.terms)); err != nil {
 				return nil, err
 			}
-			filter.where += ` AND COALESCE(m.dialogue_text, m.content) NOT LIKE ? ESCAPE '\'`
-			filter.args = append(filter.args, "%"+escapeLike(f.Pattern)+"%")
+			b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+			filter.where += " AND NOT (" + termsContainsPredicate(b, "COALESCE(m.dialogue_text, m.content)", f.Pattern) + ")"
+			filter.args = append(filter.args, b.args...)
 		}
 		if len(matches) > f.Limit {
 			return matches, nil

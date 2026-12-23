@@ -144,10 +144,11 @@ func TestClaudeSplitResponsePreservedRewriteKeepsUsageTotal(t *testing.T) {
 }
 
 // TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal covers a failed
-// reparse of a session stored before the split-response version: the
-// corrected total and the new data_version commit together, so a failed
-// finalize leaves the old total and old version paired instead of letting
-// readers subtract duplicate snapshots from a corrected total.
+// reparse of a session stored before the split-response version, with the
+// response token count changed in the file: messages, events, the corrected
+// total and the new data_version commit together, so a failed write leaves
+// the old messages, total and version paired instead of letting readers
+// subtract the new duplicate snapshot from the old total (925-600=325).
 func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -185,6 +186,22 @@ func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
 	require.Equal(t, 465, usage.TotalOutputTokens,
 		"precondition: readers remove the duplicate snapshot")
 
+	// The file's response now reports 600 instead of 460, so a rewrite that
+	// leaves the new snapshots beside the old total shows 925-600=325.
+	for i, line := range lines {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &record))
+		message, ok := record["message"].(map[string]any)
+		if !ok || message["id"] != "msg_split" {
+			continue
+		}
+		message["usage"].(map[string]any)["output_tokens"] = 600
+		changed, err := json.Marshal(record)
+		require.NoError(t, err)
+		lines[i] = string(changed)
+	}
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
 	_, err = raw.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TRIGGER fail_claude_split_version_write
 		BEFORE UPDATE OF data_version ON sessions
@@ -215,7 +232,8 @@ func TestClaudeSplitResponseFailedFinalizeKeepsUsageTotal(t *testing.T) {
 	usage, err = database.GetSessionUsage(ctx, sessionID, false)
 	require.NoError(t, err)
 	require.NotNil(t, usage)
-	assert.Equal(t, 465, usage.TotalOutputTokens)
+	assert.Equal(t, 605, usage.TotalOutputTokens,
+		"the successful rewrite publishes the new 600-token response once")
 }
 
 // TestClaudeSplitResponseFailedFinalizeRetriesOnOrdinarySync starts from an

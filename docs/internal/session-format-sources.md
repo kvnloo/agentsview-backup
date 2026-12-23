@@ -2335,8 +2335,8 @@ fixtures retain this field; missing identities remain source-local.
   source `copilot-settled`. Each charged shutdown's rows get the increase over
   the previous charge. Earlier totals are capped at later ones, so the rows add
   up to the latest total. Each row's estimated cost in the embedded catalog
-  determines its share of the increase. Only when no model has a price does
-  AgentsView weight rows by input, output, cache-read, and cache-write token
+  determines its share of the increase. If any row can't be priced,
+  AgentsView weights all rows by input, output, cache-read, and cache-write token
   counts. If all weights are zero, it splits the increase evenly.
   Later replies and later uncharged shutdowns keep catalog estimates. If the
   latest charged shutdown has no usable model rows, its total stays as the

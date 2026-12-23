@@ -291,11 +291,7 @@ func (s *Server) humaSyncBrowser(ctx context.Context, in *browserSyncInput, resu
 			err = compatibilityErr
 		}
 		if stats.Imported+stats.Updated > 0 {
-			if s.broadcaster != nil {
-				s.broadcaster.Emit("sessions")
-			}
-			s.notifySessionMutation()
-			s.notifyRecallCorpusMutation()
+			s.notifyImport(stats)
 		}
 		if err != nil {
 			payload := map[string]string{"error": err.Error()}
@@ -398,10 +394,7 @@ func (s *Server) importClaudeAIFromFileWithCallbacks(
 		stats, importErr = importer.ImportClaudeAIWithOptions(s.importContext(ctx), s.db, reader, cb, opts)
 		return importErr
 	})
-	// Refresh after every import attempt; even a failed import can commit title-only changes counted as skipped.
-	if s.broadcaster != nil {
-		s.broadcaster.Emit("sessions")
-	}
+	s.notifyImport(stats)
 	if err != nil {
 		if errors.Is(err, db.ErrWriterClosed) {
 			return importer.ImportStats{}, writerClosedError(s.archiveStale())
@@ -550,10 +543,7 @@ func (s *Server) importChatGPTFromFile(
 			filepath.Join(s.cfg.DataDir, "assets"), cb, opts)
 		return importErr
 	})
-	// Refresh after every import attempt; even a failed import can commit title-only changes counted as skipped.
-	if s.broadcaster != nil {
-		s.broadcaster.Emit("sessions")
-	}
+	s.notifyImport(stats)
 	if err != nil {
 		if errors.Is(err, db.ErrWriterClosed) {
 			return importer.ImportStats{}, writerClosedError(s.archiveStale())
@@ -572,7 +562,7 @@ func jsonStreamResponse(value any) *huma.StreamResponse {
 }
 
 func (s *Server) notifyImport(stats importer.ImportStats) {
-	// Title-only updates count as skipped.
+	// Even a failed import can commit title-only changes counted as skipped.
 	if s.broadcaster != nil {
 		s.broadcaster.Emit("sessions")
 	}
@@ -640,6 +630,7 @@ func (s *Server) humaImportPath(ctx context.Context, in *struct{ Body importPath
 			var err error
 			stats, err = importer.ImportPath(ctx, store, in.Body.Type, in.Body.Path, filepath.Join(s.cfg.DataDir, "assets"), s.cfg.InstallationID, zone, &importer.ImportCallbacks{
 				OnProgress: func(p importer.ImportStats) { stream.SendJSON("progress", p) },
+				OnIndexing: func() { stream.SendJSON("indexing", struct{}{}) },
 			}, in.Body.Replace...)
 			return err
 		})

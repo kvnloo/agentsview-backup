@@ -2359,7 +2359,7 @@ fixtures retain this field; missing identities remain source-local.
   model rows covers all earlier parent and subagent replies. With subagents,
   those rows belong to the parent, which counts them plus its uncovered replies,
   and each subagent session counts only its own uncovered replies. Data version
-  260 reparses available Copilot CLI sources in place for these totals and
+  261 reparses available Copilot CLI sources in place for these totals and
   resumed charges.
 
 - **Receipt schema:** Reverified 2026-10-31 against the published
@@ -3785,7 +3785,12 @@ schemas keep their existing ordering behavior.
   `totalCost` in the `metadata.usage` / `metadata.aggregateUsage` object.
   Individual assistant messages also carry per-turn `metrics` (input, output,
   cache read/write tokens). Agentsview consumes the reported cost, including
-  explicit zero, and tracks the peak context window across turns.
+  explicit zero, and tracks the peak context window across turns. When messages
+  carry metrics, the reported cost replaces their catalog estimates through the
+  `copilot-reported` cost source, which Copilot CLI also uses for whole-session
+  totals. Model filters, and date ranges that end before the session does, show
+  the estimates; a range holding only the session's end shows the whole total.
+  Data version 260 reparses stored Cline sessions to apply this.
 - **Input includes cache:**
   [ai-sdk.ts](https://github.com/cline/cline/blob/595f1dbf2ea819e987afeadb4ed4dd9a0ae9a55e/sdk/packages/llms/src/providers/ai-sdk.ts#L1113)
   subtracts cache reads and writes from `inputTokens` before pricing the
@@ -4821,7 +4826,7 @@ schemas keep their existing ordering behavior.
   text, thought, or a tool call is therefore one request. Agentsview stores it
   as one usage record with that request's model and timestamp, even when a
   visible reply combines several requests. The reply keeps the summed output
-  and largest prompt for display. Data version 260 reparses available Qwen
+  and largest prompt for display. Data version 261 reparses available Qwen
   Code sources in place; sessions whose source is gone keep their combined
   usage.
 - **Usage-only records (checked 2026-11-11 at the pinned commit):**

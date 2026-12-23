@@ -836,7 +836,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (250: correct WorkBuddy prompt cache reads and writes.)
 // (251: replay Reasonix event logs and import message times.)
 // (252: distinguish copied Command Code and Pi fork messages.)
-// (253: recover native inline images in Pi format and OpenClaw tool results.)
+// (253: recover native inline images in Pi-format, OpenClaw, and QClaw tool results.)
 const (
 	codexUsageClassificationDataVersion = 204
 	dataVersion                         = 253

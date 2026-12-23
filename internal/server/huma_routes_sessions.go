@@ -1075,7 +1075,7 @@ func (s *Server) hostPathsDetached(ctx context.Context) (bool, error) {
 	return detached, nil
 }
 
-// resumeSession returns the live session after rejecting copied archives.
+// resumeSession returns the live session for a resume request.
 func (s *Server) resumeSession(ctx context.Context, id string) (*db.Session, error) {
 	session, err := s.db.GetSessionFull(ctx, id)
 	if err != nil {
@@ -1084,7 +1084,7 @@ func (s *Server) resumeSession(ctx context.Context, id string) (*db.Session, err
 	if session == nil || session.DeletedAt != nil {
 		return nil, apiError(http.StatusNotFound, "session not found")
 	}
-	return session, s.requireAttachedHostPaths(ctx)
+	return session, nil
 }
 
 func (s *Server) humaOpenSession(
@@ -1859,7 +1859,11 @@ func (s *Server) resumeSessionWithParents(
 	if err != nil {
 		return nil, err
 	}
-	if len(visited) > 0 && session.Agent != "claude" {
+	if len(visited) == 0 {
+		if err := s.requireAttachedHostPaths(ctx); err != nil {
+			return nil, err
+		}
+	} else if session.Agent != "claude" {
 		return nil, apiError(http.StatusBadRequest, invalidParent)
 	}
 	req := in.Body

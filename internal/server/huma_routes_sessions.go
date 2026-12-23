@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -1851,6 +1852,8 @@ func (s *Server) humaResumeSession(
 	return s.resumeSessionWithParents(ctx, in, make(map[string]bool))
 }
 
+var claudeSubagentID = regexp.MustCompile(`(^|~)(claude:)?agent-[^~]*(~[0-9a-f]{64})?$`)
+
 func (s *Server) resumeSessionWithParents(
 	ctx context.Context, in *resumeSessionInput, visited map[string]bool,
 ) (*jsonOutput[resumeResponse], error) {
@@ -2005,7 +2008,7 @@ func (s *Server) resumeSessionWithParents(
 	}
 	prefix := session.Agent + ":"
 	rawID = strings.TrimPrefix(rawID, prefix)
-	if session.Agent == "claude" && strings.HasPrefix(rawID, "agent-") {
+	if session.Agent == "claude" && claudeSubagentID.MatchString(in.ID) {
 		parent := session.ParserParentSessionID
 		if parent == nil || *parent == "" {
 			parent = session.ParentSessionID

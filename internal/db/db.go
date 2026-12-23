@@ -846,14 +846,15 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (258: reparse Claude background forks in place to restore their shared opening.)
 // (259: count Kimi input and cache tokens from StatusUpdate.)
 // (260: count Cline session costs instead of adding message estimates.)
-// (261: separate cached tokens from inclusive prompt counts;
+// (261: retain shell exit codes, typed skills, and prompt attachments.)
+// (262: separate cached tokens from inclusive prompt counts;
 //
 //	price Qwen requests individually within a turn;
 //	price resumed Copilot replies and count shutdown output.)
-// (262: count separately reported Qwen thinking tokens as output.)
+// (263: count separately reported Qwen thinking tokens as output.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 262
+	dataVersion                         = 263
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -183,7 +183,7 @@ func TestScopedDataVersionProviders(t *testing.T) {
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent}, ScopedDataVersionProviders(229, 230))
 	assert.Equal(t, []parser.AgentType{parser.AgentPi}, ScopedDataVersionProviders(237, 238))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate, parser.AgentCopilot, parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf}, ScopedDataVersionProviders(254, 255))
-	assert.ElementsMatch(t, []parser.AgentType{parser.AgentCline, parser.AgentGoose, parser.AgentForge, parser.AgentRooCode, parser.AgentZCode, parser.AgentKiloLegacy, parser.AgentQwen, parser.AgentCopilot}, ScopedDataVersionProviders(259, 260))
+	assert.ElementsMatch(t, []parser.AgentType{parser.AgentCline, parser.AgentGoose, parser.AgentForge, parser.AgentRooCode, parser.AgentZCode, parser.AgentKiloLegacy, parser.AgentQwen, parser.AgentCopilot}, ScopedDataVersionProviders(260, 261))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentClaude, parser.AgentFx}, ScopedDataVersionProviders(220, 222))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentAntigravityCLI, parser.AgentClaude, parser.AgentCodex}, ScopedDataVersionProviders(232, 233))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentKimi, parser.AgentKimiWork}, ScopedDataVersionProviders(241, 242))
@@ -194,6 +194,8 @@ func TestScopedDataVersionProviders(t *testing.T) {
 		parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentGemini, parser.AgentGptme, parser.AgentKiro, parser.AgentOpenHands,
 	}, ScopedDataVersionProviders(243, 244))
 	assert.Equal(t, []parser.AgentType{parser.AgentWorkBuddy}, ScopedDataVersionProviders(249, 250))
+	assert.Equal(t, []parser.AgentType{parser.AgentCline}, ScopedDataVersionProviders(259, 260))
+	assert.ElementsMatch(t, []parser.AgentType{parser.AgentClaude, parser.AgentKimi, parser.AgentKimiWork, parser.AgentCline}, ScopedDataVersionProviders(257, 260))
 	t.Cleanup(InstallDataVersionScopesForTest(map[int][]parser.AgentType{
 		131: {parser.AgentHermes},
 		132: {parser.AgentAugureDesktop},

@@ -1799,6 +1799,7 @@ func (s *Server) humaUploadSession(
 	for i, pr := range results {
 		writes[i] = sessionBatchWriteFromParsed(pr.Session, pr.Messages)
 		writes[i].RejectMessageCountDecrease = !in.AllowShorter
+		writes[i].ReplaceOnlyUnder = filepath.Join(s.cfg.DataDir, "uploads")
 	}
 	var commitErr error
 	var uploadCommit committedUpload
@@ -1820,6 +1821,12 @@ func (s *Server) humaUploadSession(
 		}
 		if handled := handleHumaReadOnly(err); handled != nil {
 			return nil, handled
+		}
+		if other, ok := errors.AsType[*db.SessionFromOtherSourceError](err); ok {
+			return nil, apiError(http.StatusConflict, fmt.Sprintf(
+				"session upload rejected: session %s is in the archive already and did not come from an upload",
+				other.SessionID,
+			))
 		}
 		if shorter, ok := errors.AsType[*db.SessionWouldShortenError](err); ok {
 			return nil, apiError(http.StatusConflict, fmt.Sprintf(

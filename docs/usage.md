@@ -1494,6 +1494,10 @@ AgentsView stores each uploaded JSONL file as sent in `~/.agentsview/uploads/`,
 including any content your archive settings exclude. Resync doesn't read these
 files. Database rows follow the selected archive content policy.
 
+An upload can replace an earlier upload of the same session. When the archive
+already has the session from another source, such as this machine's own agent
+folder, the upload returns `409 Conflict` and changes nothing.
+
 Replacing an existing session with fewer messages returns `409 Conflict` without
 changing the stored transcript. To allow an intentional shorter rewrite, add
 `allow_shorter=true` to the upload query.

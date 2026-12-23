@@ -43,6 +43,8 @@ type QueryDialect struct {
 	falseLiteral       string
 	dateStartExpr      func(func(string) string) string
 	dateEndExpr        func(func(string) string) string
+	rawActivityExpr    func(func(string) string) string
+	instantExpr        func(string) string
 	dateParam          func(string) string
 	activityParam      func(string) string
 	cursorActivityExpr string
@@ -190,6 +192,35 @@ func outerSessionID(q func(string) string) string {
 	return id
 }
 
+func sqliteInstant(expr string) string {
+	// Trim the UTC suffix and trailing zeros so equivalent instants tie.
+	return "rtrim(" + expr + ", 'Z0.')"
+}
+
+func sqliteLastActivity(q func(string) string) string {
+	return "COALESCE(NULLIF(" + q("ended_at") +
+		", ''), (SELECT m.timestamp FROM messages m" +
+		" WHERE m.session_id = " + outerSessionID(q) +
+		" AND m.timestamp != '' ORDER BY " + sqliteInstant("m.timestamp") +
+		" DESC, m.timestamp DESC LIMIT 1), NULLIF(" + q("started_at") +
+		", ''), " + q("created_at") + ")"
+}
+
+func (d QueryDialect) lastActivity() string {
+	q := func(col string) string { return col }
+	if d.rawActivityExpr != nil {
+		return d.rawActivityExpr(q)
+	}
+	return d.dateEndExpr(q)
+}
+
+func (d QueryDialect) instant(expr string) string {
+	if d.instantExpr != nil {
+		return d.instantExpr(expr)
+	}
+	return expr
+}
+
 // SQLiteQueryDialect returns the SQLite SQL fragments used by the local store.
 func SQLiteQueryDialect() QueryDialect {
 	return QueryDialect{
@@ -202,19 +233,27 @@ func SQLiteQueryDialect() QueryDialect {
 			return "julianday(COALESCE(NULLIF(" + q("started_at") +
 				", ''), " + q("created_at") + "))"
 		},
+		rawActivityExpr: sqliteLastActivity,
+		instantExpr:     sqliteInstant,
 		dateEndExpr: func(q func(string) string) string {
-			return "julianday(COALESCE(NULLIF(" + q("ended_at") +
-				", ''), (SELECT m.timestamp FROM messages m" +
-				" WHERE m.session_id = " + outerSessionID(q) +
-				" AND m.timestamp != '' ORDER BY julianday(m.timestamp)" +
-				" DESC, m.timestamp DESC LIMIT 1), NULLIF(" + q("started_at") +
-				", ''), " + q("created_at") + "))"
+			return "julianday(" + sqliteLastActivity(q) + ")"
 		},
-		dateParam:              func(ph string) string { return "julianday(" + ph + ")" },
-		activityParam:          func(ph string) string { return ph },
-		cursorActivityExpr:     activityCoalesceSQLite,
-		cursorParam:            func(ph string) string { return ph },
-		castCursor:             func(ph string, _ valueKind) string { return ph },
+		dateEndGTE: func(q func(string) string, b *QueryBuilder, ts string) string {
+			if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+				ts = t.UTC().Format(time.RFC3339Nano)
+			}
+			return sqliteInstant(sqliteLastActivity(q)) + " >= " + sqliteInstant(b.Add(ts))
+		},
+		dateParam:          func(ph string) string { return "julianday(" + ph + ")" },
+		activityParam:      func(ph string) string { return ph },
+		cursorActivityExpr: activityCoalesceSQLite,
+		cursorParam:        func(ph string) string { return ph },
+		castCursor: func(ph string, kind valueKind) string {
+			if kind == kindTimestamp {
+				return sqliteInstant(ph)
+			}
+			return ph
+		},
 		emptyStringIsNull:      true,
 		terminationExpr:        activityExprSQLite,
 		terminationKind:        timestampUnixSeconds,
@@ -482,7 +521,17 @@ func (b *QueryBuilder) RegexLiteralFilter(col string, texts []RegexText) string 
 	var filter strings.Builder
 	for _, text := range texts {
 		filter.WriteString(" AND ")
+		if text.Decoded {
+			filter.WriteString("(")
+		}
 		filter.WriteString(b.ContainsPredicate(col, text.Text))
+		if text.Decoded {
+			for _, alt := range LiteralEscapedText {
+				filter.WriteString(" OR ")
+				filter.WriteString(b.ContainsPredicate(col, alt))
+			}
+			filter.WriteString(")")
+		}
 	}
 	return filter.String()
 }
@@ -1005,7 +1054,7 @@ func sessionFilterPredicates(
 		preds = append(preds,
 			q("user_message_count")+" >= "+b.Add(f.MinUserMessages))
 	}
-	if pred := terminationPredicate(f.Termination, b, q); pred != "" {
+	if pred := terminationPredicate(f, b, q); pred != "" {
 		preds = append(preds, pred)
 	}
 
@@ -1119,10 +1168,14 @@ func annotationTreePredicate(
 	if len(preds) == 0 {
 		return ""
 	}
+	return matchingAncestorPredicate(f, b, idExpr, strings.Join(preds, " AND "))
+}
+
+func matchingAncestorPredicate(f SessionFilter, b *QueryBuilder, idExpr, match string) string {
 	return idExpr + " IN (WITH RECURSIVE annotated(id) AS (" +
 		"SELECT annotated_session.id FROM sessions annotated_session" +
 		" WHERE " + SessionTreeMemberPredicate(f, b.dialect, "annotated_session") +
-		" AND " + strings.Join(preds, " AND ") +
+		" AND " + match +
 		" " + b.dialect.RecursiveUnionSQL() + " " +
 		"SELECT annotated_parent.id FROM sessions annotated_parent" +
 		" JOIN sessions annotated_child ON " +
@@ -1431,11 +1484,15 @@ func BranchPairPredicate(
 // can exceed (deselect-all in the usage branch dropdown excludes every
 // known (project, branch) pair).
 func orTree(parts []string) string {
+	return predicateTree(parts, " OR ")
+}
+
+func predicateTree(parts []string, op string) string {
 	if len(parts) == 1 {
 		return parts[0]
 	}
 	mid := len(parts) / 2
-	return "(" + orTree(parts[:mid]) + " OR " + orTree(parts[mid:]) + ")"
+	return "(" + predicateTree(parts[:mid], op) + op + predicateTree(parts[mid:], op) + ")"
 }
 
 func nonEmpty(values []string) []string {
@@ -1448,10 +1505,14 @@ func nonEmpty(values []string) []string {
 	return out
 }
 
-func terminationPredicate(
-	status string, b *QueryBuilder, q func(string) string,
-) string {
-	return renderTerminationPredicate(status, b.dialect.terminationExpr, q("termination_status"), b.terminationParam)
+func terminationPredicate(f SessionFilter, b *QueryBuilder, q func(string) string) string {
+	activeSince := func(cutoff time.Time) string {
+		activity := b.dialect.terminationExpr + " > "
+		own := activity + b.terminationParam(cutoff)
+		tree := matchingAncestorPredicate(f, b, q("id"), activity+b.terminationParam(cutoff))
+		return "(" + own + " OR " + tree + ")"
+	}
+	return renderTerminationPredicate(f.Termination, q("termination_status"), activeSince)
 }
 
 // TerminationUsesTime reports whether a termination filter compares
@@ -1466,7 +1527,7 @@ func TerminationUsesTime(status string) bool {
 	return false
 }
 
-func renderTerminationPredicate(status, activityExpr, statusExpr string, param func(time.Time) string) string {
+func renderTerminationPredicate(status, statusExpr string, activeSince func(time.Time) string) string {
 	if status == "" || status == "all" {
 		return ""
 	}
@@ -1481,12 +1542,12 @@ func renderTerminationPredicate(status, activityExpr, statusExpr string, param f
 	for _, p := range parts {
 		switch strings.TrimSpace(p) {
 		case "active":
-			preds = append(preds, activityExpr+" > "+param(activeCutoff))
+			preds = append(preds, activeSince(activeCutoff))
 		case "stale":
-			pred := activityExpr + " > " + param(staleCutoff) + " AND " + activityExpr + " <= " + param(activeCutoff)
+			pred := activeSince(staleCutoff) + " AND NOT (" + activeSince(activeCutoff) + ")"
 			preds = append(preds, "("+pred+" AND "+flagged+")")
 		case "unclean":
-			pred := activityExpr + " <= " + param(staleCutoff)
+			pred := "NOT (" + activeSince(staleCutoff) + ")"
 			preds = append(preds, "("+pred+" AND "+flagged+")")
 		case "clean":
 			preds = append(preds,

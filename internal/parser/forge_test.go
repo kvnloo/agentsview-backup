@@ -165,6 +165,7 @@ func seedForgeConversation(t *testing.T, seeder *ForgeSeeder) {
 }
 
 func TestParseForgeDB_StandardConversation(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 	seedForgeConversation(t, seeder)
@@ -199,6 +200,7 @@ func TestParseForgeDB_StandardConversation(t *testing.T) {
 }
 
 func TestParseForgeSession_SingleConversation(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 	seedForgeConversation(t, seeder)
@@ -218,6 +220,7 @@ func TestParseForgeSession_SingleConversation(t *testing.T) {
 }
 
 func TestListForgeSessionMeta(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 	seedForgeConversation(t, seeder)
@@ -232,6 +235,7 @@ func TestListForgeSessionMeta(t *testing.T) {
 }
 
 func TestCollectForgeToolCalls_TaskSubagentIDPrefixed(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 
@@ -286,6 +290,7 @@ func TestCollectForgeToolCalls_TaskSubagentIDPrefixed(t *testing.T) {
 }
 
 func TestForgeDBPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	assertEq(t, "not found", forgeDBPath(dir), "")
 
@@ -795,6 +800,7 @@ func TestParseForgeTimestamp(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestForgeEndedAtFallback(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 
@@ -967,6 +973,7 @@ func TestForgeSkillToolName(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestForgeReasoningNoText(t *testing.T) {
+	t.Parallel()
 	dbPath, seeder, db := newForgeTestDB(t)
 	defer db.Close()
 

@@ -847,13 +847,17 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (259: count Kimi input and cache tokens from StatusUpdate.)
 // (260: count Cline session costs instead of adding message estimates.)
 // (261: retain shell exit codes, typed skills, and prompt attachments.)
-// (262: separate cached tokens from inclusive prompt counts;
+// (262: interpret offset-free gptme timestamps as local time.)
+// (263: hide withdrawn Gemini, Qwen, and Codex turns while retaining usage.)
+// (264: retain Pi provider errors ahead of partial replies.)
+// (265: link OpenCode task calls and include delegated sessions in usage.)
+// (266: separate cached tokens from inclusive prompt counts;
 //
 //	price Qwen requests individually within a turn;
 //	price resumed Copilot replies and count shutdown output.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 262
+	dataVersion                         = 266
 )
 
 const archiveOnlyVersionBase = 1 << 20

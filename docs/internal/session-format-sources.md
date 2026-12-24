@@ -918,6 +918,8 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Codex (`codex`)
 
+- **Rollbacks:** Codex keeps the old turns in the file and writes a `thread_rolled_back` event. AgentsView drops the last `num_turns` turns from the active conversation. It counts each `agent_message` and each user message unless any input text matches [context Codex injected](https://github.com/openai/codex/blob/eb8a1ed/codex-rs/core/src/context/contextual_user_message.rs), such as a shell command, a hook prompt, or a warning. Like [Codex rollback replay](https://github.com/openai/codex/blob/eb8a1ed/codex-rs/core/src/context_manager/history.rs), it counts message items even when the corresponding events are missing.
+
 - **Search and shell calls (checked 2026-12-22):** The [Codex response item definitions](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs) put web searches in `web_search_call.action` (`query`, `queries`, or a page URL and optional pattern), shell arguments in `local_shell_call.action.command` (an array), and tool searches in `tool_search_call.arguments`. The parser prefers `call_id` to `id` and keeps only the command from a shell action, which can also carry environment variables.
 - **Shell commands and review results (checked 2026-12-22):** Codex writes both
   as `user` messages, as reported in
@@ -2360,7 +2362,7 @@ fixtures retain this field; missing identities remain source-local.
   model rows covers all earlier parent and subagent replies. With subagents,
   those rows belong to the parent, which counts them plus its uncovered replies,
   and each subagent session counts only its own uncovered replies. Data version
-  262 reparses available Copilot CLI sources in place for these totals and
+  266 reparses available Copilot CLI sources in place for these totals and
   resumed charges.
 
 - **Receipt schema:** Reverified 2026-10-31 against the published
@@ -2474,6 +2476,7 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Gemini CLI (`gemini`)
 
+- **Rewinds:** When someone rewinds a session, [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/2c4e541/packages/core/src/services/chatRecordingService.ts) leaves the old records in the file and adds one with a `$rewindTo` field. That field holds the ID of the first record to drop, and every record after it is dropped too.
 - [File processing](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/utils/fileUtils.ts#L602-L610) emits image parts with `inlineData.mimeType`. The [Gen AI part format](https://github.com/googleapis/js-genai/blob/main/src/types.ts) also allows `fileData.mimeType`. A user turn with `functionResponse` carries tool output.
 
 - **Format:** Project chat recordings written as JSONL, with older JSON
@@ -3040,6 +3043,12 @@ fixtures retain this field; missing identities remain source-local.
   release from v0.1.1 through v0.1.16 (where the file moved to `packages/cli`)
   and the 2026-11-09 default branch do the same. Stored output adds reasoning
   back; see the shared rule in the `opencode` entry.
+- MiMo's [task tool](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/tool/task.ts)
+  manages a to-do list. Actors in subagent mode share the parent's session,
+  but [peer actors](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/actor/spawn.ts#L670-L676)
+  create a session with `parentID`. AgentsView counts these sessions and
+  [checkpoint-writer, ask-tool fork, and workflow children](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/session/session.ts#L528-L533)
+  as subagents based on their recorded parent.
 - **Agentsview:** `internal/parser/mimocode.go` delegates to
   `internal/parser/opencode.go`; compare MiMo's pinned schema with OpenCode
   whenever their shared parser changes.
@@ -3096,6 +3105,15 @@ fixtures retain this field; missing identities remain source-local.
 ## OpenCode (`opencode`)
 
 - [Message conversion](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/session/message-v2.ts) reads a user file part’s `mime` and optional `filename`. Images need no filename to identify them.
+
+The [task tool](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/tool/task.ts#L159-L187)
+sets the child's `parentID` and reports `metadata.sessionId`. A
+[fork](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/session/session.ts#L693-L705)
+copies messages without setting a parent. Use the session parent for cost
+attribution and the tool metadata for navigation. The
+[v2 subagent tool](https://github.com/anomalyco/opencode/blob/44aed4fd144611879046ae923c25541f913780ad/packages/core/src/tool/plugin/subagent.ts#L176-L222)
+reports `metadata.sessionID`.
+The child's recorded parent gets the cost, and forks keep their copied links.
 
 **Synthetic text and attached files check (2026-12-22):** OpenCode's v1 tables
 mark text the program wrote with
@@ -4354,6 +4372,13 @@ schemas keep their existing ordering behavior.
 
 ## Pi (`pi`)
 
+- **Provider errors:** When `message.stopReason` is `"error"`, prefix the
+  assistant reply and dialogue with `API Error: ` and `message.errorMessage`
+  so the outcome classifier sees the failure even after a partial reply.
+  See `AssistantMessage` in [Pi's types](https://github.com/earendil-works/pi/blob/acaa253cc8e3f159e6100b6f3874861b1f0bfc99/packages/ai/src/types.ts),
+  the same file in the pinned Oh My Pi, OMO (senpi), and Prime Agent sources,
+  and StepCode's pinned session format below.
+
 - [UserMessage](https://github.com/earendil-works/pi/blob/f1c587dde39025c75d7397bc14532d8fa5c001d9/packages/ai/src/types.ts) accepts a string or an array of text and image blocks. Images can accompany a skill expansion.
 
 - **Tool results (2026-12-19):** Pi's
@@ -4811,6 +4836,7 @@ schemas keep their existing ordering behavior.
 
 ## Qwen Code (`qwen`)
 
+- **Rewinds:** When someone rewinds a session, [Qwen Code](https://github.com/QwenLM/qwen-code/blob/db5af06d/packages/core/src/services/chatRecordingService.ts) leaves the old records in the file and adds a `system` record with the subtype `rewind`. Its `parentUuid` holds the ID of the last record to keep, and everything between that record and the rewind is dropped. A null `parentUuid` drops everything before the rewind. AgentsView shows one assistant turn as one message, so a rewind to a point inside a turn hides the whole turn.
 - [File processing](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/utils/fileUtils.ts#L1415-L1417) uses the Gemini part format for images. The recorder saves these parts and tool responses under `message.parts`.
 
 - **Format:** Gemini-derived project chat-record JSONL.
@@ -4832,7 +4858,7 @@ schemas keep their existing ordering behavior.
   text, thought, or a tool call is therefore one request. Agentsview stores it
   as one usage record with that request's model and timestamp, even when a
   visible reply combines several requests. The reply keeps the summed output
-  and largest prompt for display. Data version 262 reparses available Qwen
+  and largest prompt for display. Data version 266 reparses available Qwen
   Code sources in place; sessions whose source is gone keep their combined
   usage.
 - **Usage-only records (checked 2026-11-11 at the pinned commit):**
@@ -7111,6 +7137,9 @@ schemas keep their existing ordering behavior.
   that gptme removes before sending the model to the API. Agentsview strips
   it before pricing. Parser data version 140 reparses unchanged gptme sources
   in place without changing source or session identities.
+- **Timestamps (2026-12-22):** [message.py](https://github.com/gptme/gptme/blob/e7a5e4edf97a7d7b92d08a24c7f81fcffe3a75b5/gptme/message.py)
+  uses `datetime.now` and writes `isoformat()`. Version 262 reparses gptme
+  logs in local time unless the timestamp includes an offset.
 - **Tool output:** gptme writes tool output as `system` messages; its only
   roles are `system`, `user`, and `assistant`. Injected `system` messages can
   carry `pinned`, `hide`, or `ui_only`, each written only when true. Agentsview

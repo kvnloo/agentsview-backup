@@ -1,4 +1,4 @@
-package server
+package publish
 
 import (
 	"encoding/json/v2"

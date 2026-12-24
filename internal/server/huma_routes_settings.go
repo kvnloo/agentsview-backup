@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/agentsview/internal/friction/review"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/pathutil"
+	"go.kenn.io/agentsview/internal/publish"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -179,7 +180,7 @@ func (s *Server) humaGetSettings(
 		provider := &resp.SessionProviders[i]
 		provider.FoundDirs = foundScanDirs(ctx, env, provider.ID, provider.Dirs)
 	}
-	resp.GithubConfigured = resolveGitHubToken(ctx, githubToken) != ""
+	resp.GithubConfigured = publish.ResolveGitHubToken(ctx, githubToken, isLocalhostContext(ctx)) != ""
 	return &jsonOutput[settingsResponse]{Body: resp}, nil
 }
 

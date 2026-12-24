@@ -67,6 +67,7 @@ func TestCLIRecoveryMetadataComposition(t *testing.T) {
 }
 
 func TestCLIRecoverySelectorsFollowFlagGrammar(t *testing.T) {
+	t.Parallel()
 	trueValues := []string{"1", "t", "T", "TRUE", "true", "True"}
 	falseValues := []string{"0", "f", "F", "FALSE", "false", "False"}
 	cmd, _, err := newRootCommand().Find([]string{"session", "list"})
@@ -96,6 +97,7 @@ func TestCLIRecoverySelectorsFollowFlagGrammar(t *testing.T) {
 }
 
 func TestCLIRecoverySelectorsIgnoreStringFlagValues(t *testing.T) {
+	t.Parallel()
 	cmd, _, err := newRootCommand().Find([]string{"session", "list"})
 	require.NoError(t, err)
 	flags := []string{"--server", "--project", "--cursor"}
@@ -135,7 +137,13 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 	sourceSync, _, err := root.Find([]string{"source", "sync"})
 	require.NoError(t, err)
 	assert.NotContains(t, commandRecoveryHint(sourceSync), "--host")
-	require.NoError(t, sourceSync.Flags().Set("host", "laptop"))
+	failure := errors.New("sync failed")
+	var diagnostic *cliDiagnosticError
+	require.ErrorAs(t, contextualizeCLIError(sourceSync, failure, false), &diagnostic)
+	assert.NotContains(t, diagnostic.hint, "[[remote_hosts]]")
+	require.NoError(t, sourceSync.ParseFlags([]string{"--host", "devbox"}))
+	require.ErrorAs(t, contextualizeCLIError(sourceSync, failure, false), &diagnostic)
+	assert.Contains(t, diagnostic.hint, "[[remote_hosts]]")
 
 	for _, tc := range []struct {
 		name   string
@@ -147,7 +155,6 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 		{name: "clickhouse", path: []string{"replica", "clickhouse", "status"}, want: "AGENTSVIEW_CLICKHOUSE_URL"},
 		{name: "raw sync", path: []string{"source", "raw", "status"}, want: "AGENTSVIEW_RAW_SYNC_URL"},
 		{name: "raw cleanup", path: []string{"source", "raw", "clean-uploads"}, want: "AGENTSVIEW_PG_URL", reject: "AGENTSVIEW_RAW_SYNC_URL"},
-		{name: "source sync", path: []string{"source", "sync"}, want: "[[remote_hosts]]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd, _, err := root.Find(tc.path)
@@ -192,6 +199,7 @@ func TestCLIRecoveryGroupedCommandAdvice(t *testing.T) {
 }
 
 func TestWriteCLIDiagnosticDeduplicatesSemanticAdvice(t *testing.T) {
+	t.Parallel()
 	cmd, _, err := newRootCommand().Find([]string{"session", "search"})
 	require.NoError(t, err)
 	cause := fmt.Errorf("%w: index missing", db.ErrSemanticUnavailable)
@@ -240,6 +248,7 @@ func TestCLIRecoveryRemoteSentinelsHideURLSecrets(t *testing.T) {
 }
 
 func TestCLIRecoveryHiddenLineagesKeepProtocol(t *testing.T) {
+	t.Parallel()
 	hegel.Test(t, func(ht *hegel.T) {
 		message := hegel.Draw(ht, hegel.Text())
 		root := &cobra.Command{Use: "agentsview"}

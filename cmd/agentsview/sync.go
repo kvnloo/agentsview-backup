@@ -252,11 +252,14 @@ func doSync(ctx context.Context, cfg SyncConfig) bool {
 			return false
 		}
 		result, err := runLocalAndArtifactFolderSync(ctx, appCfg, database, cfg)
-		if _, skipped := sync.AsListingError(err); err == nil || skipped {
+		_, skipped := sync.AsListingError(err)
+		if err == nil || skipped {
 			printArtifactSyncSummary(os.Stdout, result)
 		}
-		if err != nil {
+		if skipped {
 			fatal("local sync: %v", err)
+		} else if err != nil {
+			fatal("%v", err)
 		}
 		return false
 	}
@@ -1032,7 +1035,7 @@ func coordinateLocalSync(
 		return didResync, stats, errUnifiedRebuildAborted
 	}
 	if !stats.ProcessingCompleteOrRetrying() {
-		return didResync, stats, errors.New("local sync processing incomplete")
+		return didResync, stats, stats.ProcessingError()
 	}
 	archiveStats, err := attached.Drain(ctx, progress)
 	stats.Merge(archiveStats)

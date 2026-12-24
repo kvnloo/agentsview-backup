@@ -181,6 +181,10 @@ func requestedErrorJSON(cmd *cobra.Command, args []string) bool {
 		var flag *pflag.Flag
 		if strings.HasPrefix(arg, "--") {
 			flag = cmd.Flag(name)
+			// Even when --json itself is rejected, format the error as requested.
+			if flag == nil && name == "json" {
+				flag = &pflag.Flag{Name: name, NoOptDefVal: "true"}
+			}
 		} else {
 			short := strings.TrimPrefix(arg, "-")
 			if len(short) > 0 {
@@ -336,7 +340,19 @@ func applyCLIRecovery(cmd *cobra.Command, err error, d *cliDiagnosticError) {
 		}
 		return
 	}
-	if status, message, ok := servicehttp.HTTPErrorDetails(err); ok {
+	status, message, ok := servicehttp.HTTPErrorDetails(err)
+	if ok && status == http.StatusServiceUnavailable && strings.HasPrefix(message, db.SemanticTransientReason) {
+		d.kind, d.code = "unavailable", cliUnavailableExitCode
+		d.display = message
+		d.hint = "check the embeddings server, or use --fts for keyword search (without --scope)"
+		return
+	}
+	if ok && status == http.StatusServiceUnavailable && strings.HasPrefix(message, db.SearchRebuildReason) {
+		d.kind, d.code = "unavailable", cliUnavailableExitCode
+		d.display, d.hint = db.SearchRebuildReason, "try again when it finishes"
+		return
+	}
+	if ok {
 		switch status {
 		case http.StatusUnauthorized:
 			d.kind, d.display = "authentication", "server rejected authentication"

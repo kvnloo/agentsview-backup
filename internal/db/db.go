@@ -847,10 +847,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (259: count Kimi input and cache tokens from StatusUpdate.)
 // (260: count Cline session costs instead of adding message estimates.)
 // (261: retain shell exit codes, typed skills, and prompt attachments.)
-// (262: retain QwenPaw message IDs across context clears.)
+// (262: interpret offset-free gptme timestamps as local time.)
+// (263: retain QwenPaw message IDs across context clears.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 262
+	dataVersion                         = 263
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -74,7 +74,10 @@ func (p *Pruner) Prune(ctx context.Context, cfg PruneConfig) error {
 	if err != nil {
 		return fmt.Errorf("checking source files: %w", err)
 	}
-	removable := pruneFilePaths(candidates, shared)
+	removable, err := pruneFilePaths(candidates, shared)
+	if err != nil {
+		return fmt.Errorf("listing transcript files: %w", err)
+	}
 	filesKept := writeSummary(p.Out, candidates, shared)
 	if len(cfg.Filter.IDs) > 0 {
 		fmt.Fprintln(p.Out, "\nSession IDs:")
@@ -199,7 +202,7 @@ func keptSourceFiles(sessions []db.Session, shared map[string]bool) int {
 	return count
 }
 
-func pruneFilePaths(sessions []db.Session, shared map[string]bool) []string {
+func pruneFilePaths(sessions []db.Session, shared map[string]bool) ([]string, error) {
 	var paths []string
 	seen := map[string]bool{}
 	for _, s := range sessions {
@@ -211,11 +214,13 @@ func pruneFilePaths(sessions []db.Session, shared map[string]bool) []string {
 			continue
 		}
 		seen[path] = true
+		companions, err := parser.SessionCompanionFiles(parser.AgentType(s.Agent), path)
+		if err != nil {
+			return nil, err
+		}
 		// The stored path goes last, so the session directory is empty and
 		// can be removed with it.
-		for _, file := range append(
-			parser.SessionCompanionFiles(parser.AgentType(s.Agent), path), path,
-		) {
+		for _, file := range append(companions, path) {
 			info, err := os.Stat(file)
 			if err != nil {
 				if !os.IsNotExist(err) {
@@ -228,7 +233,7 @@ func pruneFilePaths(sessions []db.Session, shared map[string]bool) []string {
 			}
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 func deleteFiles(paths []string) (int, int64) {

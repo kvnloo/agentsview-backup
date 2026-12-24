@@ -2991,8 +2991,7 @@ func (c *Config) ensureCursorSecret() error {
 			return fmt.Errorf("generating secret: %w", err)
 		}
 		secret := base64.StdEncoding.EncodeToString(b)
-		existing["cursor_secret"] = secret
-		if err := c.writeConfigMap(existing); err != nil {
+		if err := c.writeGeneratedSecret(existing, "cursor_secret", secret); err != nil {
 			return err
 		}
 		c.CursorSecret = secret
@@ -3014,6 +3013,31 @@ func (c *Config) readConfigMap() (map[string]any, error) {
 		}
 	}
 	return existing, nil
+}
+
+func (c *Config) writeGeneratedSecret(existing map[string]any, key, value string) error {
+	if _, present := existing[key]; present {
+		existing[key] = value
+		return c.writeConfigMap(existing)
+	}
+
+	data, err := readSharedFile(c.configPath())
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("reading config: %w", err)
+	}
+	var buf bytes.Buffer
+	for _, mark := range []string{"\uFEFF", "\xff\xfe", "\xfe\xff"} {
+		if rest, ok := bytes.CutPrefix(data, []byte(mark)); ok {
+			buf.WriteString(mark)
+			data = rest
+			break
+		}
+	}
+
+	// Insert before any table, keeping the original TOML and its comments intact.
+	fmt.Fprintf(&buf, "%s = %q\n", key, value)
+	buf.Write(data)
+	return writeConfigFileAtomically(c.configPath(), buf.Bytes())
 }
 
 // writeConfigMap encodes a map as TOML and writes it to the
@@ -4830,8 +4854,7 @@ func (c *Config) EnsureAuthToken() error {
 			return fmt.Errorf("generating auth token: %w", err)
 		}
 		token := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(b)
-		existing["auth_token"] = token
-		if err := c.writeConfigMap(existing); err != nil {
+		if err := c.writeGeneratedSecret(existing, "auth_token", token); err != nil {
 			return err
 		}
 		c.AuthToken = token

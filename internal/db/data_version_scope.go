@@ -176,7 +176,8 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	263: {parser.AgentGemini, parser.AgentQwen, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
 	264: {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentPrimeAgent},
 	265: {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
-	266: {parser.AgentAntigravityCLI, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentZed, parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf},
+	266: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	267: {parser.AgentAntigravityCLI, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentZed, parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf},
 }
 
 // dataVersionSessionScopes optionally narrows a scoped version to sessions
@@ -544,11 +545,11 @@ func advanceDataVersionForArchive(ctx context.Context, tx *sql.Tx, target int, u
 // invalidateAgentParseCaches deletes entries for affected agents and
 // unqualified entries, which could belong to any provider.
 func invalidateAgentParseCaches(ctx context.Context, tx *sql.Tx, table, key string, agents []parser.AgentType) error {
-	slices.Sort(agents)
-	agents = slices.Compact(agents)
 	where := []string{"instr(" + key + ", ?) = 0"}
 	args := []any{ProviderAgentSkipMarker}
-	for _, agent := range agents {
+	// Repeated agents across versions can exceed SQLite's expression depth.
+	slices.Sort(agents)
+	for _, agent := range slices.Compact(agents) {
 		qualifier := ProviderAgentSkipMarker + string(agent)
 		where = append(where, "instr("+key+" || '?', ?) > 0", "instr("+key+", ?) > 0")
 		args = append(args, qualifier+"?", qualifier+"&")

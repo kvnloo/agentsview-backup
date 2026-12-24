@@ -1156,7 +1156,9 @@ agentsview session prune --project "old-project" --max-messages 5 --before 2025-
 ```
 
 Prune deletes each matching session's source file, except the shared `state.db`
-used by apps such as Hermes and Augure Desktop, which stays in place. The
+used by apps such as Hermes and Augure Desktop, which stays in place. For Roo
+Code, Kilo (legacy), CodeBuddy, Cline CLI, Cortex, and Grok Build, it also
+deletes the separate files that hold the session's messages. The
 summary reports how many sessions were deleted, how much disk space was
 reclaimed, and how many source files stayed in place. Run with `--dry-run`
 first to preview the matches.

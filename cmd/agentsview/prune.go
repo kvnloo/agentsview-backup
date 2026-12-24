@@ -211,17 +211,22 @@ func pruneFilePaths(sessions []db.Session, shared map[string]bool) []string {
 			continue
 		}
 		seen[path] = true
-		info, err := os.Stat(path)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				log.Printf("warning: inspecting %s: %v", path, err)
+		// The stored path goes last, so the session directory is empty and
+		// can be removed with it.
+		for _, file := range append(
+			parser.SessionCompanionFiles(parser.AgentType(s.Agent), path), path,
+		) {
+			info, err := os.Stat(file)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					log.Printf("warning: inspecting %s: %v", file, err)
+				}
+				continue
 			}
-			continue
+			if info.Mode().IsRegular() {
+				paths = append(paths, file)
+			}
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		paths = append(paths, path)
 	}
 	return paths
 }

@@ -12336,7 +12336,10 @@ func (e *Engine) markStaleFailedMemberWrite(ctx context.Context, pw pendingWrite
 // markPreservedTruncatedClaudeForFullReparse marks a preserved Claude session
 // stale so the next sync performs a full replacing parse instead of
 // incrementally appending from the old file_size offset after an in-place
-// rewrite grows past the original file length.
+// rewrite grows past the original file length. The stale version is one below
+// the current parser version, so it stays at or above
+// ClaudeSplitResponseDataVersion and the preserved total keeps counting a
+// split response once.
 func (e *Engine) markPreservedTruncatedClaudeForFullReparse(
 	ctx context.Context, sessionID string,
 ) error {
@@ -12763,6 +12766,19 @@ func (e *Engine) writeBatchWithOutcomeContext(
 			return outcome
 		}
 
+		// The pending upsert below commits this parse's message counts, opening
+		// text, and peak context before a replacing write lands. Keep the stored
+		// row so a pin-loss Trash copy shows the metadata of the messages it
+		// preserves instead of the replacement's.
+		storedForTrashCopy, readStoredErr := e.db.GetArtifactExportSession(ctx, s.ID)
+		if readStoredErr != nil {
+			if ctx.Err() != nil {
+				return outcome
+			}
+			log.Printf("read stored session %s: %v", s.ID, readStoredErr)
+			storedForTrashCopy = nil
+		}
+
 		// The session row must exist before messages can be inserted (FK
 		// constraint), but a row stays source-missing until every
 		// dependent write succeeds below. For incremental updates
@@ -12795,6 +12811,88 @@ func (e *Engine) writeBatchWithOutcomeContext(
 
 		update := prepared.Signals
 		findings := prepared.Findings
+		if replaceMessages && pw.staged == nil {
+			if msgs == nil {
+				msgs = []db.Message{}
+			}
+			var checkpoint *db.ParserCheckpoint
+			var checkpointBlobs *db.ParserCheckpointBlobs
+			if !e.disableSignalRecompute {
+				var signalErr error
+				update, signalErr = e.attachFullSignalState(s, msgs, update, nil)
+				if signalErr != nil {
+					log.Printf("compute full signals %s: %v", s.ID, signalErr)
+					outcome.failedSessions++
+					continue
+				}
+				if ctx.Err() != nil {
+					return outcome
+				}
+				if isCodexFormatAgent(pw.sess.Agent) {
+					var cpErr error
+					checkpoint, checkpointBlobs, cpErr = e.buildCodexFullParseCheckpoint(
+						pw.sess.File.Path, pw,
+					)
+					if cpErr != nil {
+						log.Printf(
+							"checkpoint build %s: %v",
+							pw.sess.File.Path, cpErr,
+						)
+						checkpoint, checkpointBlobs = nil, nil
+					}
+				}
+			} else {
+				findings = nil
+			}
+			identityObservation, hasIdentityObservation := e.projectIdentityObservationForFullParse(ctx, pw, s)
+			snapshotProject := e.snapshotProjectForWrite(ctx, pw, s)
+			write := db.SessionBatchWrite{
+				Session:                      s,
+				Messages:                     msgs,
+				UsageEvents:                  prepared.UsageEvents,
+				PlanUsage:                    prepared.PlanUsage,
+				SessionTotal:                 prepared.SessionTotal,
+				ReplaceSessionTotal:          true,
+				ToolResultImages:             &e.toolResultImages,
+				Signals:                      update,
+				Findings:                     findings,
+				SkipSignalUpdates:            e.disableSignalRecompute,
+				IdentityObservation:          identityObservationOrZero(identityObservation, hasIdentityObservation),
+				IdentitySnapshotProject:      &snapshotProject,
+				DataVersion:                  dataVersionForWrite(pw),
+				ReplaceMessages:              true,
+				CompleteStoredRows:           revisesEarlierMessages(pw.sess.Agent),
+				KeepTrashedCopyOnlyOnPinLoss: true,
+				TrashedCopySource:            storedForTrashCopy,
+				AllowDiffInserts:             true,
+				Checkpoint:                   checkpoint,
+				CheckpointBlobs:              checkpointBlobs,
+			}
+			if _, err := e.db.WriteSessionBatchAtomic(
+				ctx, []db.SessionBatchWrite{write},
+			); err != nil {
+				if ctx.Err() != nil {
+					return outcome
+				}
+				log.Printf("write full session %s: %v", s.ID, err)
+				e.markStaleFailedMemberWrite(ctx, pw)
+				outcome.failedSessions++
+				continue
+			}
+			if err := e.db.ClearSessionSourceMissing(ctx, s.ID); err != nil {
+				if ctx.Err() != nil {
+					return outcome
+				}
+				log.Printf("clear source-missing state for session %s: %v", s.ID, err)
+				outcome.failedSessions++
+				continue
+			}
+			outcome.writtenSessions++
+			outcome.writtenMessages += len(msgs)
+			outcome.written[i] = true
+			outcome.resolved[i] = true
+			continue
+		}
 		var werr error
 		if replaceMessages && pw.staged != nil {
 			// The staged sink owns this parse's tool-result rows, and only the
@@ -12888,36 +12986,22 @@ func (e *Engine) writeBatchWithOutcomeContext(
 			outcome.failedSessions++
 			continue
 		}
-		if err := e.db.ReplaceSessionUsageTotal(ctx,
-			s.ID, prepared.SessionTotal,
-		); err != nil {
-			if ctx.Err() != nil {
-				return outcome
-			}
-			log.Printf(
-				"write session total for %s: %v",
-				s.ID, err,
-			)
-			e.markStaleFailedMemberWrite(ctx, pw)
-			outcome.failedSessions++
-			continue
-		}
-		if ctx.Err() != nil {
-			return outcome
-		}
-
 		// Advance data_version only after the message and usage writes
 		// succeeded. The pending upsert deliberately does not touch this
 		// column, and source-missing state is cleared only after this
 		// succeeds, so an old current version cannot hide a failed rewrite.
-		if err := e.db.SetSessionDataVersion(ctx,
-			s.ID, dataVersionForWrite(pw),
+		// Commit the total and version together: a corrected total under a
+		// pre-fix version would subtract duplicate snapshots again.
+		if err := e.db.FinalizeSessionUsageAndDataVersion(ctx,
+			s.ID, s.TotalOutputTokens, s.HasTotalOutputTokens,
+			prepared.SessionTotal, dataVersionForWrite(pw),
 		); err != nil {
 			if ctx.Err() != nil {
 				return outcome
 			}
 			log.Printf(
-				"set data_version for %s: %v", s.ID, err,
+				"write session total and data version for %s: %v",
+				s.ID, err,
 			)
 			e.markStaleFailedMemberWrite(ctx, pw)
 			outcome.failedSessions++
@@ -13891,7 +13975,8 @@ func (e *Engine) writeBatchBulkWithOutcomeContext(
 				ReplaceMessages:              replaceMessages,
 				ReplaceIfStale:               true,
 				CompleteStoredRows:           revisesEarlierMessages(pw.sess.Agent),
-				KeepTrashedCopyOnlyOnPinLoss: pw.ordinalDrift,
+				KeepTrashedCopyOnlyOnPinLoss: true,
+				AllowDiffInserts:             true,
 				Checkpoint:                   checkpoint,
 				CheckpointBlobs:              checkpointBlobs,
 				ClaudeSubagentSources:        claudeSources,
@@ -14229,7 +14314,13 @@ func (e *Engine) writeSessionFullWithResolver(
 	if err != nil {
 		return err
 	}
-	if claudeSources != nil || pw.sess.CodexFork != nil || pw.ordinalDrift {
+	version := e.db.GetSessionDataVersion(ctx, applyIDPrefixToID(e.idPrefix, pw.sess.ID))
+	// Every full refresh of an existing session goes through the batch
+	// transaction: the plain replace path commits messages, usage events
+	// and totals separately, so a cancel or failure between those commits
+	// would leave new usage beside the previous total. Refreshes already at
+	// the current parser version hit that case as well.
+	if claudeSources != nil || pw.sess.CodexFork != nil || pw.ordinalDrift || version > 0 {
 		outcome := e.writeBatchBulkWithOutcomeContext(ctx, []pendingWrite{pw}, true)
 		if outcome.err != nil {
 			return outcome.err
@@ -14347,23 +14438,16 @@ func (e *Engine) writeSessionFullWithResolver(
 		)
 		return err
 	}
-	if err := e.db.ReplaceSessionUsageTotal(ctx,
-		s.ID, prepared.SessionTotal,
-	); err != nil {
-		log.Printf(
-			"replace session total for %s: %v",
-			s.ID, err,
-		)
-		return err
-	}
-
 	// See writeBatch for why data_version is bumped here
-	// rather than inside UpsertSession.
-	if err := e.db.SetSessionDataVersion(ctx,
-		s.ID, dataVersionForWrite(pw),
+	// rather than inside UpsertSession, and why it moves with the
+	// session total in one transaction.
+	if err := e.db.FinalizeSessionUsageAndDataVersion(ctx,
+		s.ID, s.TotalOutputTokens, s.HasTotalOutputTokens,
+		prepared.SessionTotal, dataVersionForWrite(pw),
 	); err != nil {
 		log.Printf(
-			"set data_version for %s: %v", s.ID, err,
+			"replace session total and data version for %s: %v",
+			s.ID, err,
 		)
 		return err
 	}

@@ -169,6 +169,7 @@ carry no header and count as typed.
 
 ## Claude Code (`claude`)
 
+- **Typed skills:** In 11 recorded invocations, a hidden user record beginning with `Base directory for this skill:` had the command’s UUID as `parentUuid` and the same timestamp. Expansions from the Skill tool have `sourceToolUseID` instead of representing another invocation.
 - **Local commands (Claude Code 2.1.301–2.1.354):** A local slash command
   starts with `<command-name>` after a `<local-command-caveat>` record.
   A skill prompt starts with `<command-message>` instead. Data version 253
@@ -916,6 +917,8 @@ fixtures retain this field; missing identities remain source-local.
   does not read; it was not present on the macOS machine checked.
 
 ## Codex (`codex`)
+
+- **Rollbacks:** Codex keeps the old turns in the file and writes a `thread_rolled_back` event. AgentsView drops the last `num_turns` turns from the active conversation. It counts each `agent_message` and each user message unless any input text matches [context Codex injected](https://github.com/openai/codex/blob/eb8a1ed/codex-rs/core/src/context/contextual_user_message.rs), such as a shell command, a hook prompt, or a warning. Like [Codex rollback replay](https://github.com/openai/codex/blob/eb8a1ed/codex-rs/core/src/context_manager/history.rs), it counts message items even when the corresponding events are missing.
 
 - **Search and shell calls (checked 2026-12-22):** The [Codex response item definitions](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs) put web searches in `web_search_call.action` (`query`, `queries`, or a page URL and optional pattern), shell arguments in `local_shell_call.action.command` (an array), and tool searches in `tool_search_call.arguments`. The parser prefers `call_id` to `id` and keeps only the command from a shell action, which can also carry environment variables.
 - **Shell commands and review results (checked 2026-12-22):** Codex writes both
@@ -2269,6 +2272,9 @@ fixtures retain this field; missing identities remain source-local.
   and
   [parser](https://github.com/getagentseal/codeburn/blob/3472885629c41725b40c19c0780ecce148b067bf/src/providers/copilot.ts).
 
+- **Working directory:** `data.context.cwd` on `session.start`; subagent
+  sessions inherit the parent's.
+
 - **Subagents:** Reverified 2026-12-14 against local Copilot CLI 1.0.81-9
   through 1.0.125-2 recordings and the read-only session store. A
   `subagent.started` event precedes the child's messages. Its top-level
@@ -2438,6 +2444,9 @@ fixtures retain this field; missing identities remain source-local.
 
 ## Gemini CLI (`gemini`)
 
+- **Rewinds:** When someone rewinds a session, [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/2c4e541/packages/core/src/services/chatRecordingService.ts) leaves the old records in the file and adds one with a `$rewindTo` field. That field holds the ID of the first record to drop, and every record after it is dropped too.
+- [File processing](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/utils/fileUtils.ts#L602-L610) emits image parts with `inlineData.mimeType`. The [Gen AI part format](https://github.com/googleapis/js-genai/blob/main/src/types.ts) also allows `fileData.mimeType`. A user turn with `functionResponse` carries tool output.
+
 - **Format:** Project chat recordings written as JSONL, with older JSON
   recordings also accepted.
 - **Evidence:** `source`.
@@ -2446,6 +2455,14 @@ fixtures retain this field; missing identities remain source-local.
   [chatRecordingService.ts](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/services/chatRecordingService.ts)
   and
   [session management](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/docs/cli/session-management.md).
+- **Subagents:** Gemini CLI writes each subagent's recording to
+  `tmp/<project>/chats/<parent>/<id>.jsonl`; see
+  [chatRecordingService.ts](https://github.com/google-gemini/gemini-cli/blob/2c4e541/packages/core/src/services/chatRecordingService.ts).
+  Agentsview takes the subagent's session ID from the recording and its
+  parent's ID from the `<parent>` directory name.
+- **Working directory:** The path in `projects.json` whose name or SHA-256 hash
+  matches the recording's `tmp/<project>/` folder. When no mapping exists, the
+  last stored path is kept, or the field is empty if none was stored.
 - **Usage and cost:** Message usage stores input, output, cached, thoughts,
   tool, and total tokens derived from Gemini API usage metadata. Some records
   are cumulative or streamed, so Agentsview normalizes deltas. Model IDs are
@@ -3002,6 +3019,12 @@ fixtures retain this field; missing identities remain source-local.
   release from v0.1.1 through v0.1.16 (where the file moved to `packages/cli`)
   and the 2026-11-09 default branch do the same. Stored output adds reasoning
   back; see the shared rule in the `opencode` entry.
+- MiMo's [task tool](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/tool/task.ts)
+  manages a to-do list. Actors in subagent mode share the parent's session,
+  but [peer actors](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/actor/spawn.ts#L670-L676)
+  create a session with `parentID`. AgentsView counts these sessions and
+  [checkpoint-writer, ask-tool fork, and workflow children](https://github.com/XiaomiMiMo/MiMo-Code/blob/f24ce4eb7341bfba6bb608436c1d27a843508adf/packages/opencode/src/session/session.ts#L528-L533)
+  as subagents based on their recorded parent.
 - **Agentsview:** `internal/parser/mimocode.go` delegates to
   `internal/parser/opencode.go`; compare MiMo's pinned schema with OpenCode
   whenever their shared parser changes.
@@ -3056,6 +3079,17 @@ fixtures retain this field; missing identities remain source-local.
   `internal/parser/opencodereview_provider.go`.
 
 ## OpenCode (`opencode`)
+
+- [Message conversion](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/session/message-v2.ts) reads a user file part’s `mime` and optional `filename`. Images need no filename to identify them.
+
+The [task tool](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/tool/task.ts#L159-L187)
+sets the child's `parentID` and reports `metadata.sessionId`. A
+[fork](https://github.com/anomalyco/opencode/blob/67caf894e0843ee370e72839e8265e483233479b/packages/opencode/src/session/session.ts#L693-L705)
+copies messages without setting a parent. Use the session parent for cost
+attribution and the tool metadata for navigation. The
+[v2 subagent tool](https://github.com/anomalyco/opencode/blob/44aed4fd144611879046ae923c25541f913780ad/packages/core/src/tool/plugin/subagent.ts#L176-L222)
+reports `metadata.sessionID`.
+The child's recorded parent gets the cost, and forks keep their copied links.
 
 **Synthetic text and attached files check (2026-12-22):** OpenCode's v1 tables
 mark text the program wrote with
@@ -3700,6 +3734,8 @@ schemas keep their existing ordering behavior.
 
 ## Cline CLI (`cline`)
 
+- [The message types](https://github.com/cline/cline/blob/595f1dbf2ea819e987afeadb4ed4dd9a0ae9a55e/sdk/packages/shared/src/llms/messages.ts#L29-L44) distinguish image blocks from file blocks with a `path`.
+
 - **Patch file paths (2026-12-22):** `apply_patch`
   [takes the patch in `input`](https://github.com/cline/cline/blob/595f1dbf2ea819e987afeadb4ed4dd9a0ae9a55e/sdk/packages/core/src/extensions/tools/schemas.ts#L229-L237).
   Agentsview emits one tool call per file named in it.
@@ -3726,7 +3762,12 @@ schemas keep their existing ordering behavior.
   `totalCost` in the `metadata.usage` / `metadata.aggregateUsage` object.
   Individual assistant messages also carry per-turn `metrics` (input, output,
   cache read/write tokens). Agentsview consumes the reported cost, including
-  explicit zero, and tracks the peak context window across turns.
+  explicit zero, and tracks the peak context window across turns. When messages
+  carry metrics, the reported cost replaces their catalog estimates through the
+  `copilot-reported` cost source, which Copilot CLI also uses for whole-session
+  totals. Model filters, and date ranges that end before the session does, show
+  the estimates; a range holding only the session's end shows the whole total.
+  Data version 260 reparses stored Cline sessions to apply this.
 - **Usage-only records (checked 2026-11-11 at the pinned commit):**
   [agent-runtime.ts](https://github.com/cline/cline/blob/595f1dbf2ea819e987afeadb4ed4dd9a0ae9a55e/sdk/packages/agents/src/agent-runtime.ts#L745-L761)
   keeps an assistant message with empty `content` when the turn was only
@@ -4279,6 +4320,15 @@ schemas keep their existing ordering behavior.
 
 ## Pi (`pi`)
 
+- **Provider errors:** When `message.stopReason` is `"error"`, prefix the
+  assistant reply and dialogue with `API Error: ` and `message.errorMessage`
+  so the outcome classifier sees the failure even after a partial reply.
+  See `AssistantMessage` in [Pi's types](https://github.com/earendil-works/pi/blob/acaa253cc8e3f159e6100b6f3874861b1f0bfc99/packages/ai/src/types.ts),
+  the same file in the pinned Oh My Pi, OMO (senpi), and Prime Agent sources,
+  and StepCode's pinned session format below.
+
+- [UserMessage](https://github.com/earendil-works/pi/blob/f1c587dde39025c75d7397bc14532d8fa5c001d9/packages/ai/src/types.ts) accepts a string or an array of text and image blocks. Images can accompany a skill expansion.
+
 - **Tool results (2026-12-19):** Pi's
   [agent loop](https://github.com/earendil-works/pi/blob/f1c587dde39025c75d7397bc14532d8fa5c001d9/packages/agent/src/agent-loop.ts#L774-L787)
   writes `isError` on each `toolResult`. The
@@ -4734,6 +4784,9 @@ schemas keep their existing ordering behavior.
 
 ## Qwen Code (`qwen`)
 
+- **Rewinds:** When someone rewinds a session, [Qwen Code](https://github.com/QwenLM/qwen-code/blob/db5af06d/packages/core/src/services/chatRecordingService.ts) leaves the old records in the file and adds a `system` record with the subtype `rewind`. Its `parentUuid` holds the ID of the last record to keep, and everything between that record and the rewind is dropped. A null `parentUuid` drops everything before the rewind. AgentsView shows one assistant turn as one message, so a rewind to a point inside a turn hides the whole turn.
+- [File processing](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/utils/fileUtils.ts#L1415-L1417) uses the Gemini part format for images. The recorder saves these parts and tool responses under `message.parts`.
+
 - **Format:** Gemini-derived project chat-record JSONL.
 - **Evidence:** `source`.
 - **Upstream:** Clone `https://github.com/QwenLM/qwen-code.git` at
@@ -4741,6 +4794,18 @@ schemas keep their existing ordering behavior.
   [chatRecordingService.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/services/chatRecordingService.ts)
   and
   [tokenUsageService.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/services/tokenUsageService.ts).
+- **Subagents:** Qwen Code writes each background subagent's transcript to
+  `<project>/subagents/<parent>/agent-<id>.jsonl`; see
+  [agent-transcript.ts](https://github.com/QwenLM/qwen-code/blob/0a4b9d4f/packages/core/src/agents/agent-transcript.ts).
+  Its records carry the parent's session ID, so Agentsview builds a separate
+  ID from the path, `qwen:<parent>:subagent:agent-<id>`, and links it to
+  `qwen:<parent>` unless the sidecar names a `parentAgentId`. In that case,
+  the parent is `qwen:<parent>:subagent:agent-<parentAgentId>`, with characters outside `[A-Za-z0-9_-]` replaced by underscores as in Qwen’s filenames.
+  When an assistant message has no model, Agentsview uses
+  `model` from the `agent-<id>.meta.json` beside the transcript, or
+  `persistedCliFlags.model` if that is empty. Token usage from a record with
+  no text, thought, or tool call counts toward the assistant turn around it. A
+  turn made only of such records becomes a hidden usage-only row.
 - **Tool results:** [coreToolScheduler.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/core/coreToolScheduler.ts#L897-L934)
   writes failures and cancellations to `functionResponse.response.error`.
   Agentsview reads that text when `response.output` is absent.
@@ -4751,9 +4816,10 @@ schemas keep their existing ordering behavior.
 - **Usage-only records (checked 2026-11-11 at the pinned commit):**
   [geminiChat.ts](https://github.com/QwenLM/qwen-code/blob/076427650d363ce9e9a0962f389361b474c170dc/packages/core/src/core/geminiChat.ts#L3906-L3931)
   throws before recording a reply with no text, thought, or function call,
-  so no usage-only assistant record reaches the file. Thought-only replies
-  with `usageMetadata` are recorded, and Agentsview already keeps them. No
-  change was needed.
+  so that version doesn’t write usage-only replies to main chats. Older versions
+  such as v0.12.0 did. AgentsView skips those records in main chats to preserve
+  archived message positions, keeps their token counts in subagent transcripts,
+  and keeps thought-only replies in both.
 - **Session names (2026-09-30):** `/rename` and the title generator append
   `{"type":"system","subtype":"custom_title","systemPayload":{"customTitle":"<name>","titleSource":"manual"|"auto"}}`
   to the same chat JSONL, and the last record wins. Records written before
@@ -5175,6 +5241,13 @@ schemas keep their existing ordering behavior.
     and the
     [Kimi provider usage mapping](https://github.com/MoonshotAI/kimi-cli/blob/4a550effdfcb29a25a5d325bf935296cc50cd417/packages/kosong/src/kosong/chat_provider/kimi.py).
 
+- **Subagents:** Kimi CLI writes each subagent's transcript to
+  `<workspace>/<session>/subagents/<agent>/wire.jsonl`; see
+  [store.py](https://github.com/MoonshotAI/kimi-cli/blob/9ab1286/src/kimi_cli/subagents/store.py).
+  Agentsview stores it as `kimi:<workspace>:subagents:<session>:<agent>` and
+  links it to `kimi:<workspace>:<session>`. Transcripts under
+  `<session>/agents/<agent>/` are also read, but get no parent link.
+
 - **Usage and cost:** When no message carries its own usage, Agentsview sums
   [StatusUpdate.token_usage](https://github.com/MoonshotAI/kimi-cli/blob/9ab1286b8fe4e6bcd116949a27ce5e0ac3389c82/src/kimi_cli/wire/types.py)
   across the session and prices the total. [TokenUsage](https://github.com/MoonshotAI/kimi-cli/blob/9ab1286b8fe4e6bcd116949a27ce5e0ac3389c82/packages/kosong/src/kosong/chat_provider/__init__.py)
@@ -5527,7 +5600,10 @@ schemas keep their existing ordering behavior.
   take a model from other replies (`TestImportChatGPTUnknownModels`,
   2026-12-22).
 - **Agentsview:** `internal/parser/chatgpt.go`; graph ancestry is flattened for
-  display and the importer does not claim billing completeness.
+  display and the importer does not claim billing completeness. Imports are
+  untrusted input, so a parent chain that revisits a node stops at the repeat
+  and keeps the nodes reached before it
+  (`TestParseChatGPTConversation_ParentCycle`).
 - **Chrome Sync:** `internal/importer/chatgpt_sync.go`, with request shapes in
   `internal/importer/browser_requests/chatgpt.txt` and
   `frontend/chrome-extension/chatgpt_fetch.js`. The contributor reports live
@@ -7009,6 +7085,9 @@ schemas keep their existing ordering behavior.
   that gptme removes before sending the model to the API. Agentsview strips
   it before pricing. Parser data version 140 reparses unchanged gptme sources
   in place without changing source or session identities.
+- **Timestamps (2026-12-22):** [message.py](https://github.com/gptme/gptme/blob/e7a5e4edf97a7d7b92d08a24c7f81fcffe3a75b5/gptme/message.py)
+  uses `datetime.now` and writes `isoformat()`. Version 262 reparses gptme
+  logs in local time unless the timestamp includes an offset.
 - **Tool output:** gptme writes tool output as `system` messages; its only
   roles are `system`, `user`, and `assistant`. Injected `system` messages can
   carry `pinned`, `hide`, or `ui_only`, each written only when true. Agentsview
@@ -7129,6 +7208,8 @@ schemas keep their existing ordering behavior.
   `internal/parser/shelley_provider.go`.
 
 ## Mistral Vibe (`vibe`)
+
+- [The shell tool](https://github.com/mistralai/mistral-vibe/blob/4ae5c5955da8e761318916bdb1a7f46f0b50c7d0/harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/_shell_tools.py#L43-L62) records numeric `structured_content.returncode` independently of the effect status. A completed command can return 1 with empty stdout and stderr.
 
 - **Format:** Legacy sessions are a directory containing `messages.jsonl` and
   `meta.json`. Since the CLI's unified harness rollout (around September 2026)
@@ -7268,6 +7349,8 @@ schemas keep their existing ordering behavior.
   per-message tokens, cache, reasoning, credits, or USD cost. Aider may
   display runtime cost elsewhere, but Agentsview does not infer it from this
   history.
+- **Working directory:** The folder containing `.aider.chat.history.md`; the
+  parser does not read one from the Markdown.
 - **Agentsview:** `internal/parser/aider.go` and
   `internal/parser/aider_provider.go`; roles and run boundaries are
   reconstructed from Markdown.

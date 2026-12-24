@@ -2280,6 +2280,41 @@ func TestGetMessages_AscDefault(t *testing.T) {
 	}
 }
 
+func TestMessageChanges(t *testing.T) {
+	te := setup(t)
+	te.seedSession(t, "live", "project", 3)
+	dbtest.SeedMessages(t, te.db, dbtest.UserMsg("live", 0, "question"),
+		db.Message{SessionID: "live", Ordinal: 1, Role: "assistant", HasToolUse: true, ToolCalls: []db.ToolCall{{ToolName: "Read", Category: "Read", ToolUseID: "read"}}},
+		dbtest.UserMsg("live", 2, "follow-up"))
+	const path = "/api/v1/sessions/live/messages"
+	assert.NotContains(t, te.get(t, path).Body.String(), `"digests"`)
+	initial := te.get(t, path+"?include_digests=true")
+	assertStatus(t, initial, http.StatusOK)
+	page := decode[service.MessageList](t, initial)
+	require.Len(t, page.Digests, 3)
+	body, err := json.Marshal(map[string][]string{"known": page.Digests})
+	require.NoError(t, err)
+
+	require.NoError(t, te.db.Update(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE tool_calls SET result_content='done', result_content_length=4 WHERE session_id='live'`)
+		return err
+	}))
+	dbtest.SeedMessages(t, te.db, dbtest.UserMsg("live", 3, "new"))
+	changed := te.post(t, path+"/changes?direction=asc", string(body))
+	assertStatus(t, changed, http.StatusOK)
+	got := decode[service.MessageList](t, changed)
+	assert.Equal(t, []int{0, 2}, got.Unchanged)
+	require.Len(t, got.Messages, 2)
+	assert.Equal(t, 1, got.Messages[0].Ordinal)
+	require.Len(t, got.Messages[0].ToolCalls, 1)
+	assert.Equal(t, "done", got.Messages[0].ToolCalls[0].ResultContent)
+	assert.Equal(t, 3, got.Messages[1].Ordinal)
+	require.Len(t, got.Digests, 2)
+	assert.NotEqual(t, page.Digests[1], got.Digests[0])
+	stale := te.post(t, path+"/changes?expected_revision=stale", string(body))
+	assertStatus(t, stale, http.StatusConflict)
+}
+
 func TestGetMessages_OptInDialogue(t *testing.T) {
 	t.Parallel()
 	te := setup(t)
@@ -3836,6 +3871,30 @@ func TestMarkdownSessionExport(t *testing.T) {
 		require.FailNowf(t, "test failed", "expected inline disposition, got %q", cd)
 	}
 	assertBodyContains(t, w, "# Session: my-app")
+}
+
+func TestExportToolHeadersInHeredoc(t *testing.T) {
+	t.Parallel()
+	te := setup(t)
+	te.seedSession(t, "s1", "my-app", 1)
+	const command = "cat > config.ini <<'EOF'\n[List]\n[Find]\n[Web]\n[Web: https://example.org]\n[Undo]\nEOF"
+	input, err := json.Marshal(map[string]string{"command": command})
+	require.NoError(t, err)
+	require.NoError(t, te.db.InsertMessages(t.Context(), []db.Message{{
+		SessionID: "s1", Role: "assistant", HasToolUse: true, Content: "[Bash]\n$ " + command + "\n[Bash]\n$ npm test",
+		ToolCalls: []db.ToolCall{
+			{ToolUseID: "write", ToolName: "Bash", Category: "Bash", InputJSON: string(input)},
+			{ToolUseID: "test", ToolName: "Bash", Category: "Bash", InputJSON: `{"command":"npm test"}`, ResultContent: "12 passed"},
+		},
+	}}))
+	w := te.get(t, "/api/v1/sessions/s1/md")
+	assertStatus(t, w, http.StatusOK)
+	out := w.Body.String()
+	calls := strings.Split(out, "<tool_call ")
+	require.Len(t, calls, 3)
+	assert.Contains(t, calls[1], "$ "+command)
+	assert.Contains(t, calls[2], "$ npm test")
+	assert.Contains(t, calls[2], "12 passed")
 }
 
 func TestMarkdownSessionExport_NotFound(t *testing.T) {
@@ -6155,15 +6214,12 @@ func TestEvents_StreamsDataChangedAfterSync(t *testing.T) {
 }
 
 func TestEvents_StreamsSessionsAndArchive(t *testing.T) {
-	t.Cleanup(sessionwatch.SetTimingsForTest(25*time.Millisecond, 50*time.Millisecond))
+	t.Cleanup(sessionwatch.SetTimingsForTest(time.Hour, time.Hour))
 	te := setup(t)
 	builder := testjsonl.NewSessionBuilder().AddClaudeUser(tsZero, "initial")
 	path := te.writeSessionFile(t, "watch-proj", "watch-a.jsonl", builder)
 	te.writeSessionFile(t, "watch-proj", "watch-b.jsonl", builder)
-	engine := sync.NewEngine(t.Context(), te.db, sync.EngineConfig{
-		AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {te.claudeDir}}, Machine: "test",
-	})
-	engine.SyncAll(t.Context(), nil)
+	te.engine.SyncAll(t.Context(), nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/events?session=watch-a&session=watch-b&session=missing", nil)
@@ -6178,7 +6234,6 @@ func TestEvents_StreamsSessionsAndArchive(t *testing.T) {
 	assert.Contains(t, w.BodyString(), "event: session_missing\ndata: missing\n")
 	updated := builder.String() + testjsonl.NewSessionBuilder().AddClaudeAssistant(tsZeroS5, "response").String()
 	require.NoError(t, os.WriteFile(path, []byte(updated), 0o644))
-	engine.SyncPaths([]string{path})
 	te.waitForSSEEvent(t, w, "session_updated", 5*time.Second)
 	assert.Contains(t, w.BodyString(), "event: session_updated\ndata: watch-a\n")
 	te.broadcaster.Emit("messages")

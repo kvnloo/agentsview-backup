@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattn/go-sqlite3"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/secrets"
 	"go.kenn.io/agentsview/internal/stringutil"
 )
@@ -188,7 +189,7 @@ type ContentMatch struct {
 	FilePath string `json:"file_path,omitempty"`
 	Outcome  string `json:"outcome,omitempty"`
 	// MatchedWords counts the query words a ranked word search found.
-	MatchedWords int `json:"matched_words" doc:"Number of retained query words the match holds in ranked word search; unquoted stop words are dropped. Zero for other searches."`
+	MatchedWords int `json:"matched_words" doc:"Number of retained query words the match holds in ranked word search; unquoted stop words are dropped, except in default SQLite searches containing Chinese, Japanese, or Korean text. Zero for other searches."`
 	// Score is the searcher's relevance score for "semantic"/"hybrid" modes,
 	// nil for the other modes which have no comparable ranking signal.
 	Score *float64 `json:"score,omitempty"`
@@ -573,13 +574,17 @@ func toolEventFilterSQL(f ContentSearchFilter) (string, []any) {
 func (db *DB) searchContentSubstring(
 	ctx context.Context, f ContentSearchFilter,
 ) (ContentSearchPage, error) {
-	f, q, words := routeContentWords(f)
+	f, q, words := routeContentWords(f, true)
 	if f.SessionID == "" {
 		release, err := db.acquireContentScanLane(ctx)
 		if err != nil {
 			return ContentSearchPage{}, err
 		}
 		defer release()
+	}
+	// Literal word matches don't depend on the message word index.
+	if q.literal {
+		return db.searchContentWords(ctx, f, q, true)
 	}
 	if words && db.messageFTSRepairPending.Load() {
 		return ContentSearchPage{}, ErrSearchRebuilding
@@ -621,7 +626,7 @@ const substringOrder = "julianday(sort_ts) DESC, session_id ASC, ordinal ASC, sr
 func substringUnion(
 	f ContentSearchFilter, scope string, scopeArgs []any, candidates substringCandidateFilters,
 ) (string, []any) {
-	eventAnchorJoin := LexicalEventAnchorJoinSQL(f.Scope)
+	eventAnchorJoin := LexicalEventAnchorJoinSQL()
 
 	like := "%" + escapeLike(f.Pattern) + "%"
 	callSQL, callArgs := toolCallFilterSQL(f)
@@ -1338,7 +1343,7 @@ func regexCandidateRows(
 	ctx context.Context, q messageRowsQuerier, f ContentSearchFilter, groups [][]RegexText,
 	scope string, scopeArgs []any, candidates substringCandidateFilters,
 ) (*sql.Rows, error) {
-	eventAnchorJoin := LexicalEventAnchorJoinSQL(f.Scope)
+	eventAnchorJoin := LexicalEventAnchorJoinSQL()
 	callSQL, callArgs := toolCallFilterSQL(f)
 	body := "tc.input_json"
 	if f.Operation != "" {
@@ -1882,7 +1887,7 @@ func (db *DB) searchContentFTS(
 		}
 		defer release()
 	}
-	if _, q, words := routeContentWords(f); words {
+	if _, q, words := routeContentWords(f, false); words {
 		return db.searchContentWords(ctx, f, q, false)
 	}
 	ftsQuery, err := db.prepareMessageFTSQuery(ctx, f.Pattern)
@@ -1890,9 +1895,9 @@ func (db *DB) searchContentFTS(
 		return ContentSearchPage{}, err
 	}
 	scope, scopeArgs := sessionScopeSubquery(f)
-	sysPred := "1=1"
+	sysPred := NotWithdrawnSQL("m")
 	if f.ExcludeSystem {
-		sysPred = "m.is_system = 0 AND " + SystemPrefixSQL("m.content", "m.role")
+		sysPred += " AND m.is_system = 0 AND " + SystemPrefixSQL("m.content", "m.role")
 	}
 	// A row can match OR and NOT queries without every operand, so ask SQLite
 	// which operands this row matched. Snippets then follow a branch the row
@@ -2247,12 +2252,8 @@ func ValidateContentSearchScope(scope string) error {
 	}
 }
 
-// LexicalEventAnchorJoinSQL resolves sidechain flags for scoped result events.
-// Default and all scopes need no anchor lookup.
-func LexicalEventAnchorJoinSQL(scope string) string {
-	if scope != "top" && scope != "subordinate" {
-		return ""
-	}
+// LexicalEventAnchorJoinSQL resolves the message flags of result events.
+func LexicalEventAnchorJoinSQL() string {
 	return " LEFT JOIN messages m ON m.session_id = tre.session_id AND m.ordinal = tre.tool_call_message_ordinal "
 }
 
@@ -2260,13 +2261,19 @@ func LexicalEventAnchorJoinSQL(scope string) string {
 // be absent for orphan result events, which inherit only session lineage.
 func LexicalAnchorScopeSQL(f ContentSearchFilter, sessionAlias, anchorAlias string, dialect QueryDialect) string {
 	if f.Scope != "top" && f.Scope != "subordinate" {
-		return dialect.TrueLiteral()
+		return NotWithdrawnSQL(anchorAlias)
 	}
 	predicate := "(" + SubordinateSessionSQL(sessionAlias) + " OR COALESCE(" + anchorAlias + ".is_sidechain, " + dialect.FalseLiteral() + "))"
 	if f.Scope == "top" {
-		return "NOT " + predicate
+		return NotWithdrawnSQL(anchorAlias) + " AND NOT " + predicate
 	}
-	return predicate
+	return NotWithdrawnSQL(anchorAlias) + " AND " + predicate
+}
+
+// NotWithdrawnSQL drops rows the user rewound. Their tool calls and results
+// share the message anchor, so they go with them.
+func NotWithdrawnSQL(anchorAlias string) string {
+	return "COALESCE(" + anchorAlias + ".source_subtype, '') <> '" + parser.SourceSubtypeWithdrawn + "'"
 }
 
 // ScopeExcludes reports whether a unit with the given subordinate flag
@@ -3063,7 +3070,7 @@ func (db *DB) enrichSemanticHits(
 				"COALESCE(s.parent_session_id, ''), m.is_sidechain, m.is_system " +
 				"FROM hits h " +
 				"JOIN messages m ON m.session_id = h.session_id AND m.ordinal = h.ordinal " +
-				"JOIN sessions s ON s.id = m.session_id"
+				"JOIN sessions s ON s.id = m.session_id WHERE " + NotWithdrawnSQL("m")
 
 			rows, err := db.getReader().QueryContext(ctx, query, args...)
 			if err != nil {

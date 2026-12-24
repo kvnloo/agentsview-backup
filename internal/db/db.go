@@ -845,9 +845,19 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (257: record context compactions and their summaries.)
 // (258: reparse Claude background forks in place to restore their shared opening.)
 // (259: count Kimi input and cache tokens from StatusUpdate.)
+// (260: count Cline session costs instead of adding message estimates.)
+// (261: retain shell exit codes, typed skills, and prompt attachments.)
+// (262: interpret offset-free gptme timestamps as local time.)
+// (263: hide withdrawn Gemini, Qwen, and Codex turns while retaining usage.)
+// (264: retain Pi provider errors ahead of partial replies.)
+// (265: link OpenCode task calls and include delegated sessions in usage.)
+// (266: record directly invoked Codex skills.)
+// (267: retain Aider, Copilot, and Gemini working directories.)
+// (268: discard rewound turns in VS Code Copilot and Positron chats.)
+// (269: distinguish Codex shell commands from unanswered prompts.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 259
+	dataVersion                         = 269
 )
 
 const archiveOnlyVersionBase = 1 << 20

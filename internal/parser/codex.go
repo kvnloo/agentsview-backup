@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -79,10 +80,13 @@ type codexSessionBuilder struct {
 	// sink receives every normalized operation; the collecting
 	// implementation keeps the slice-based behavior, the streaming one
 	// batches into a scratch store.
-	sink                        CodexSessionSink
-	resolveParentTurns          codexParentTurnResolver
-	parentTurnIDs               map[string]struct{}
-	firstMessage                string
+	sink               CodexSessionSink
+	resolveParentTurns codexParentTurnResolver
+	parentTurnIDs      map[string]struct{}
+	firstMessage       string
+	previewOrdinal     int
+	turnStarts         []int
+
 	startedAt                   time.Time
 	endedAt                     time.Time
 	sessionID                   string
@@ -105,6 +109,8 @@ type codexSessionBuilder struct {
 	agentWaitCalls              map[string]string
 	pendingAgentEvents          map[string][]codexPendingEvent
 	unattachedTokenUsage        bool
+	skillNeedsPrompt            bool
+	promptIndex                 int // One-based index in this parse; zero if the prompt precedes the offset.
 	committedUsageTarget        *int
 	committedReasoningTarget    *int
 	committedUsageExact         bool
@@ -584,6 +590,7 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		b.handleFunctionCallOutput(ctx, payload, ts)
 		return
 	case "agent_message":
+		b.turnStarts = append(b.turnStarts, b.sink.NextOrdinal())
 		b.handleAgentMessage(payload, ts)
 		return
 	case "image_generation_call":
@@ -605,18 +612,33 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 	}
 
 	textBlocks := extractCodexTextBlocks(payload)
+	if msgRole == RoleUser && !isCodexContextualUserMessage(payload) {
+		b.turnStarts = append(b.turnStarts, b.sink.NextOrdinal())
+	}
 	content := strings.Join(textBlocks, "\n")
 	if msgRole == RoleUser && (isCodexInjectedImage(payload) || b.handleSubagentNotification(ctx, content, ts)) {
 		return
 	}
 
 	var images promptImages
+	var skills []SkillInvocation
 	if msgRole == RoleUser {
 		images = codexPromptImages(payload)
 		if isCodexTurnAbortedMessage(content) {
 			b.markFirstUserReplayPossible()
 		}
-		content = preprocessCodexUserTextBlocks(textBlocks, !b.firstUserSeen)
+		content, skills = b.preprocessCodexUserTextBlocks(ctx, textBlocks)
+		if len(skills) != 0 && content == "" && images.empty() {
+			// Codex normally sends expansions just after the visible prompt.
+			if prompt := b.skillPrompt(); prompt != nil {
+				for _, skill := range skills {
+					if !hasCodexDirectSkill(prompt, skill.SkillName) {
+						prompt.DirectSkills = append(prompt.DirectSkills, skill)
+					}
+				}
+			}
+			return
+		}
 	}
 	if strings.TrimSpace(content) == "" {
 		if images.empty() {
@@ -645,6 +667,7 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 			msg.Content = content
 			msg.ContentLength = len(msg.Content)
 			msg.DialogueText = new(msg.Content)
+			msg.SourceSubtype = SourceSubtypeLocalCommand
 		}
 		if !msg.IsSystem {
 			if b.observeUserPrompt(msg.Content) {
@@ -656,6 +679,7 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 				return
 			}
 			b.observeFirstMessage(content)
+			msg.DirectSkills = skills
 		}
 		b.committedUsageTarget = nil
 		b.committedReasoningTarget = nil
@@ -670,6 +694,9 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		msg.ProviderID = b.serviceTierProviderID
 	}
 	b.sink.AppendMessage(msg)
+	if msgRole == RoleUser && !msg.IsSystem {
+		b.promptIndex = len(b.sink.Messages())
+	}
 	if shellRecord != "" {
 		output := attachedText(msg, shellRecord)
 		output.CodexOrigin, output.CodexImported = msg.CodexOrigin, msg.CodexImported
@@ -710,6 +737,7 @@ func (b *codexSessionBuilder) handleAgentMessage(
 		msg.SourceSubtype = SourceSubtypeHarnessMessage
 	}
 	b.sink.AppendMessage(msg)
+	b.promptIndex = len(b.sink.Messages())
 }
 
 var codexControlWrappers = []string{
@@ -802,8 +830,60 @@ func (b *codexSessionBuilder) observeFirstMessage(content string) {
 	}
 	preview := codexPreviewText(content, b.importedTurn)
 	if preview != "" {
+		b.previewOrdinal = b.sink.NextOrdinal()
 		b.firstMessage = truncate(strings.ReplaceAll(preview, "\n", " "), 300)
 	}
+}
+
+// Codex checks each input fragment before any transcript filtering.
+func isCodexContextualUserMessage(payload gjson.Result) bool {
+	for _, part := range payload.Get("content").Array() {
+		if part.Get("type").Str == "input_text" && isCodexContextualFragment(strings.TrimSpace(part.Get("text").Str)) {
+			return true
+		}
+	}
+	return false
+}
+
+var codexInternalContext = regexp.MustCompile(`^<codex_internal_context source="[a-z][a-z0-9_]*">`)
+
+func isCodexContextualFragment(text string) bool {
+	if strings.HasPrefix(text, "Warning: The maximum number of unified exec processes you can keep open is") ||
+		strings.HasPrefix(text, "Warning: Your account was flagged for potentially high-risk cyber activity") ||
+		strings.HasPrefix(text, "Warning: apply_patch was requested via ") && strings.HasSuffix(text, "Use the apply_patch tool instead of exec_command.") {
+		return true
+	}
+	if strings.HasPrefix(text, "<hook_prompt") {
+		var hook struct {
+			XMLName xml.Name `xml:"hook_prompt"`
+			RunID   string   `xml:"hook_run_id,attr"`
+		}
+		return strings.HasSuffix(text, "</hook_prompt>") && xml.Unmarshal([]byte(text), &hook) == nil && strings.TrimSpace(hook.RunID) != ""
+	}
+	if rest, ok := strings.CutPrefix(text, "<external_"); ok {
+		key, body, found := strings.Cut(rest, ">")
+		return found && strings.HasSuffix(body, "</external_"+key+">")
+	}
+	if codexInternalContext.MatchString(text) && strings.HasSuffix(text, "</codex_internal_context>") ||
+		strings.HasPrefix(text, "<goal_context>") && strings.HasSuffix(text, "</goal_context>") {
+		return true
+	}
+	for _, pair := range [][2]string{
+		{"# AGENTS.md instructions", "</INSTRUCTIONS>"},
+		{"<environment_context>", "</environment_context>"},
+		{"<agent_message_board_notification>", "</agent_message_board_notification>"},
+		{"<skill>", "</skill>"},
+		{"<user_shell_command>", "</user_shell_command>"},
+		{"<turn_aborted>", "</turn_aborted>"},
+		{"<subagent_notification>", "</subagent_notification>"},
+		{"<recommended_plugins>", "</recommended_plugins>"},
+	} {
+		start, end := pair[0], pair[1]
+		if len(text) >= max(len(start), len(end)) && strings.EqualFold(text[:len(start)], start) && strings.EqualFold(text[len(text)-len(end):], end) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleReasoning keeps a reasoning item's readable text as a thinking row.
@@ -858,12 +938,30 @@ func (b *codexSessionBuilder) applyThreadSettings(payload gjson.Result) {
 func (b *codexSessionBuilder) handleEventMsg(ctx context.Context, payload gjson.Result) {
 	eventType := payload.Get("type").Str
 	switch eventType {
+	case "thread_rolled_back":
+		n, err := strconv.Atoi(payload.Get("num_turns").Raw)
+		if err != nil || n <= 0 || len(b.turnStarts) == 0 {
+			return
+		}
+		if err := b.flushPendingAgentResultsContext(ctx); err != nil {
+			return
+		}
+		cut := max(0, len(b.turnStarts)-n)
+		start := b.turnStarts[cut]
+		b.turnStarts = b.turnStarts[:cut]
+		b.sink.WithdrawFrom(start)
+		if b.previewOrdinal >= start {
+			b.firstMessage = ""
+			b.firstUserSeen = false
+			b.sawUserTurnAfterFirst = false
+			b.mayReplayFirstUserPrompt = false
+		}
 	case "task_started", "task_complete", "turn_aborted":
 		b.importedTurn = eventType == "task_started" && strings.HasPrefix(payload.Get("turn_id").Str, "external-import-turn-")
 		b.observeTaskEvent(eventType)
 	case "token_count":
 		b.handleTokenCountEvent(payload)
-	case "item_completed", "patch_apply_end":
+	case "patch_apply_end", "item_completed":
 		b.handleCompletedPatch(ctx, payload)
 	case "collab_agent_spawn_end":
 		b.handleCollabAgentSpawnEnd(payload)
@@ -1186,7 +1284,10 @@ func (b *codexSessionBuilder) handleFunctionCall(
 	if name == "" {
 		return
 	}
-	skillName := inferCodexSkillNameWithBase(ctx, name, inputJSON, b.cwd)
+	skill := inferCodexSkillNameWithBase(ctx, name, inputJSON, b.cwd)
+	if skill != "" && b.turnInvokedSkill(skill) {
+		skill = ""
+	}
 	waitAgentIDs := []string(nil)
 	outputName := name
 	if isCodexWaitAgentCall(name) && callID != "" {
@@ -1209,7 +1310,7 @@ func (b *codexSessionBuilder) handleFunctionCall(
 		Category:  category,
 		InputJSON: inputJSON,
 		Rendering: content,
-		SkillName: skillName,
+		SkillName: skill,
 	}
 	// A reused call ID starts a new call, so judge the previous one now.
 	b.judgeLaunchCall(callID)
@@ -2304,22 +2405,75 @@ func codexAgentPathLeaf(agentPath string) string {
 	return trimmed
 }
 
+// A tail parse can't update or inspect a prompt already in the archive.
+func (b *codexSessionBuilder) skillPrompt() *ParsedMessage {
+	if msgs := b.sink.Messages(); b.promptIndex != 0 && msgs != nil {
+		return &msgs[b.promptIndex-1]
+	}
+	b.skillNeedsPrompt = b.incremental && b.firstUserSeen
+	return nil
+}
+
+func hasCodexDirectSkill(prompt *ParsedMessage, name string) bool {
+	return slices.ContainsFunc(prompt.DirectSkills, func(skill SkillInvocation) bool { return skill.SkillName == name })
+}
+
+// A steering prompt can separate the expansion from its read in the same turn.
+func (b *codexSessionBuilder) turnInvokedSkill(skill string) bool {
+	msgs := b.sink.Messages()
+	for i := b.promptIndex - 1; i >= 0 && msgs != nil; i-- {
+		if b.sourceTurnID != "" && msgs[i].CodexOrigin.TurnID != b.sourceTurnID {
+			return false
+		}
+		if hasCodexDirectSkill(&msgs[i], skill) {
+			return true
+		}
+		if b.sourceTurnID == "" {
+			// Without a turn ID only the latest prompt counts. A tail with no
+			// turn_context at all may still belong to the archived turn.
+			if !b.incremental || len(b.sourceTurnContexts) != 0 {
+				return false
+			}
+			break
+		}
+	}
+	b.skillNeedsPrompt = b.typedSkillSeen && b.incremental && b.firstUserSeen
+	return false
+}
+
+var codexSkillHeader = regexp.MustCompile(`(?s)^<skill>\s*<name>([^<]+)</name>\s*<path>((?:[^<]*[/\\])?SKILL\.md)</path>.*</skill>$`)
+
+// typedSkill returns the skill a <skill> block expands, if any.
+func (b *codexSessionBuilder) typedSkill(ctx context.Context, text string) SkillInvocation {
+	match := codexSkillHeader.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil {
+		return SkillInvocation{}
+	}
+	b.typedSkillSeen = true
+	name := cmp.Or(skillNameFromPath(ctx, match[2], b.cwd), validSkillName(strings.TrimSpace(match[1])))
+	return SkillInvocation{SkillName: name}
+}
+
 // preprocessCodexUserTextBlocks removes recognized injected context from each
 // block before display and prompt classification. Plugin
 // discovery remains initial-only so later user quotations are preserved.
-func preprocessCodexUserTextBlocks(texts []string, initial bool) string {
-	if initial && len(texts) > 0 {
+func (b *codexSessionBuilder) preprocessCodexUserTextBlocks(ctx context.Context, texts []string) (string, []SkillInvocation) {
+	var skills []SkillInvocation
+	if !b.firstUserSeen && len(texts) > 0 {
 		texts[0] = stripCodexRecommendedPlugins(texts[0])
 	}
 	kept := texts[:0]
 	for _, text := range texts {
 		text = stripCodexSystemPrefix(text)
+		if skill := b.typedSkill(ctx, text); skill.SkillName != "" {
+			skills = append(skills, skill)
+		}
 		if strings.TrimSpace(text) == "" || isCodexSystemMessage(text) {
 			continue
 		}
 		kept = append(kept, text)
 	}
-	return strings.Join(kept, "\n")
+	return strings.Join(kept, "\n"), skills
 }
 
 // IsCodexExecSessionFile reports whether any session_meta
@@ -3512,6 +3666,10 @@ func (p *codexProvider) parseSessionFromWithSources(ctx context.Context,
 			if fallbackErr != nil {
 				return
 			}
+			if b.skillNeedsPrompt {
+				fallbackErr = needsFullParse(errCodexIncrementalNeedsFullParse, "skill after stored prompt")
+				return
+			}
 			if b.unattachedTokenUsage {
 				fallbackErr = needsFullParse(errCodexIncrementalNeedsFullParse, "late token count")
 				return
@@ -3701,7 +3859,7 @@ func (b *codexSessionBuilder) codexIncrementalNeedsFullParse(
 	case codexTypeEventMsg:
 		payload := gjson.Get(line, "payload")
 		switch payload.Get("type").Str {
-		case "collab_agent_spawn_end":
+		case "collab_agent_spawn_end", "thread_rolled_back":
 			return true
 		case "sub_agent_activity":
 			return payload.Get("kind").Str == "started"
@@ -3754,9 +3912,10 @@ func (b *codexSessionBuilder) codexResponseItemNeedsFullParse(payload gjson.Resu
 	}
 }
 
-// ApplyPatchSection returns only the patch section naming file, including a move destination.
+// ApplyPatchSection returns all sections naming file, including moves to it.
 func ApplyPatchSection(patch, file string) string {
 	lines := strings.Split(patch, "\n")
+	var sections []string
 	start := -1
 	matches := false
 	end := len(lines)
@@ -3769,8 +3928,7 @@ func ApplyPatchSection(patch, file string) string {
 	forEachPatchHeader(lines[:end], func(i int, section bool, name string) bool {
 		if section {
 			if start >= 0 && matches {
-				end = i
-				return false
+				sections = append(sections, strings.Join(lines[start:i], "\n"))
 			}
 			start = i
 			matches = name == file
@@ -3784,7 +3942,7 @@ func ApplyPatchSection(patch, file string) string {
 		if end == len(lines) {
 			section = strings.TrimRight(section, "\n")
 		}
-		return section
+		sections = append(sections, section)
 	}
-	return ""
+	return strings.Join(sections, "\n")
 }

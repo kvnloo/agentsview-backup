@@ -540,6 +540,12 @@ func newPruneCommandWithRunner(run func(context.Context, PruneConfig)) *cobra.Co
 					"use a valid calendar date as YYYY-MM-DD",
 				)
 			}
+			if cmd.Flags().Changed("project") && project == "" {
+				return errors.New("--project must not be empty")
+			}
+			if cmd.Flags().Changed("first-message") && firstMessage == "" {
+				return errors.New("--first-message must not be empty")
+			}
 			var mm *int
 			if maxMessages != -1 {
 				mm = &maxMessages
@@ -691,7 +697,7 @@ func newHealthCommandWithFlags(includeSharedFlags bool) *cobra.Command {
 			"With a session ID, prints detailed signal " +
 			"counts for that session.\n\n" +
 			"The list includes one-shot and automated sessions. " +
-			"Use a full ID from session list when a displayed short ID is ambiguous.",
+			"Use a full ID from the list when a shortened ID is ambiguous.",
 		GroupID:      groupCore,
 		SilenceUsage: true,
 		Args:         cobra.MaximumNArgs(1),

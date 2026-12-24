@@ -5495,15 +5495,20 @@ func TestGetAnalyticsSkillsDirectEventBeforePrompt(t *testing.T) {
 	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "direct", "window", func(s *Session) { s.StartedAt = new("2026-03-01T23:59:00Z") })
+	m := asstMsgAt("direct", 1, "skill", "2026-03-02T00:00:01Z")
+	m.ToolCalls = []ToolCall{{SessionID: "direct", ToolName: "Skill", SkillName: "at-prompt"}}
 	insertMessages(t, d, Message{
 		SessionID: "direct", Role: "user", Content: "Review", Timestamp: "2026-03-02T00:00:01Z",
 		DirectSkills: SkillInvocations{{SkillName: "before", Timestamp: "2026-03-01T23:59:59Z"}, {SkillName: "at-prompt"}},
-	})
-	for date, name := range map[string]string{"2026-03-01": "before", "2026-03-02": "at-prompt"} {
-		got, err := d.GetAnalyticsSkills(t.Context(), AnalyticsFilter{From: date, To: date, Timezone: "UTC"}, "day")
+	}, m)
+	for _, tc := range []struct {
+		date, name string
+		count      int
+	}{{"2026-03-01", "before", 1}, {"2026-03-02", "at-prompt", 2}} {
+		got, err := d.GetAnalyticsSkills(t.Context(), AnalyticsFilter{From: tc.date, To: tc.date, Timezone: "UTC"}, "day")
 		require.NoError(t, err)
-		assert.Equal(t, 1, got.TotalSkillCalls)
-		assert.Equal(t, []SkillTrendEntry{{Date: date, BySkill: map[string]int{name: 1}}}, got.Trend)
+		assert.Equal(t, tc.count, got.TotalSkillCalls)
+		assert.Equal(t, []SkillTrendEntry{{Date: tc.date, BySkill: map[string]int{tc.name: tc.count}}}, got.Trend)
 	}
 }
 
@@ -6004,4 +6009,45 @@ func TestVelocityThinkingCharacters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnalyticsSubagentToolsAndSkills(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	ctx := t.Context()
+	const ts = "2024-06-02T10:00:00Z"
+	for _, id := range []string{"subagent", "fork"} {
+		insertSession(t, d, id, "project-alpha", func(s *Session) {
+			s.StartedAt = new(ts)
+			s.RelationshipType = id
+			s.UserMessageCount = 1
+			if id == "fork" {
+				s.UserMessageCount = 2
+			}
+			s.MessageCount = s.UserMessageCount + 1
+		})
+		m := asstMsgAt(id, 1, "skill call", ts)
+		m.HasToolUse = true
+		m.ToolCalls = []ToolCall{{SessionID: id, ToolName: "Skill", Category: "Skill", SkillName: id + "-scan"}}
+		insertMessages(t, d, m)
+		updateSignals(t, d, id, SessionSignalUpdate{
+			ToolObservations: []ToolObservation{{MessageOrdinal: 1, Outcome: "empty", Repeat: "none"}},
+			QualitySignals:   QualitySignals{Version: CurrentQualitySignalVersion},
+		})
+	}
+
+	f := baseFilter()
+	f.ExcludeOneShot = true
+	tools, err := d.GetAnalyticsTools(ctx, f)
+	require.NoError(t, err)
+	assert.Equal(t, 1, tools.TotalCalls)
+	evidence, err := d.GetAnalyticsSignalSessions(ctx, f, "tool_empty_rate", 10)
+	require.NoError(t, err)
+	if assert.Len(t, evidence.Sessions, 1) {
+		assert.Equal(t, "subagent", evidence.Sessions[0].SessionID)
+	}
+	skills, err := d.GetAnalyticsSkills(ctx, f, "week")
+	require.NoError(t, err)
+	require.Len(t, skills.BySkill, 1)
+	assert.Equal(t, "subagent-scan", skills.BySkill[0].SkillName)
 }

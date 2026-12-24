@@ -513,6 +513,25 @@ describe("SessionsStore", () => {
       expect(saved.version).toBe(2);
     });
 
+    it("queries a heatmap day without saving it, until the dates change", async () => {
+      sessions.applyPanelDateFilters({ date_from: "2026-01-01", date_to: "2026-01-31" }, null);
+      sessions.listDay = "2026-01-15";
+      await sessions.load();
+
+      expect(SessionsService.getApiV1SessionsSidebarIndex).toHaveBeenLastCalledWith(
+        expect.objectContaining({ date_from: "2026-01-15", date_to: "2026-01-15" }),
+        expect.anything(),
+      );
+      const saved = JSON.parse(localStorage.getItem("session-filters") ?? "{}");
+      expect(saved.dateFrom).toBe("2026-01-01");
+      expect(sessions.hasSessionListOnlyFilters).toBe(true);
+
+      sessions.initFromParams({ date_from: "2026-01-01", date_to: "2026-01-31" });
+      expect(sessions.listDay).toBe("2026-01-15");
+      sessions.initFromParams({ date_from: "2026-02-01", date_to: "2026-02-28" });
+      expect(sessions.listDay).toBeNull();
+    });
+
     it("persists rolling bounds as windowDays intent, not dates", async () => {
       sessions.filters.project = "myproj";
       sessions.applyPanelDateFilters({ date_from: "2025-07-07", date_to: "2026-07-06" }, 365);
@@ -1119,6 +1138,7 @@ describe("SessionsStore", () => {
 
     it("serializes only the sidebar filter subset for the index request", async () => {
       sessions.filters.project = "proj";
+      sessions.filters.excludeProjects = ["proj", "other"];
       sessions.filters.machine = "host-a";
       sessions.filters.agent = "codex";
       sessions.filters.date = "2026-05-23";
@@ -1139,7 +1159,7 @@ describe("SessionsStore", () => {
       const params = vi.mocked(api.getSidebarSessionIndex).mock.calls[0]![0];
       expect(params).toMatchObject({
         project: "proj",
-        exclude_project: "unknown",
+        exclude_project: "proj,other,unknown",
         machine: "host-a",
         agent: "codex",
         date: "2026-05-23",
@@ -2067,6 +2087,7 @@ describe("SessionsStore", () => {
         dateTo: "2024-06-30",
         recentlyActive: true,
         hideUnknownProject: true,
+        excludeProjects: [],
         minMessages: 5,
         maxMessages: 100,
         minUserMessages: 3,
@@ -2109,6 +2130,7 @@ describe("SessionsStore", () => {
         dateTo: "2024-06-30",
         recentlyActive: true,
         hideUnknownProject: true,
+        excludeProjects: [],
         minMessages: 5,
         maxMessages: 100,
         minUserMessages: 3,
@@ -2532,6 +2554,24 @@ describe("SessionsStore", () => {
   });
 
   describe("hideUnknownProject filter", () => {
+    it("keeps an excluded project hidden when the link also selects it", async () => {
+      const params = { project: "alpha,beta", exclude_project: "beta" };
+      sessions.filters = parseFiltersFromParams(params);
+      await sessions.load();
+      expectSidebarIndexCalledWith(params);
+    });
+
+    it("keeps named exclusions in links and requests until removed", async () => {
+      const params = { project: "alpha,beta", exclude_project: "gamma,delta,unknown" };
+      sessions.filters = parseFiltersFromParams(params);
+      expect(filtersToParams(sessions.filters)).toEqual(params);
+      expect(sessions.hasSessionListOnlyFilters).toBe(true);
+      await sessions.load();
+      expectSidebarIndexCalledWith(params);
+      sessions.removeExcludedProject("gamma");
+      expect(filtersToParams(sessions.filters).exclude_project).toBe("delta,unknown");
+    });
+
     it("should send exclude_project=unknown when enabled", async () => {
       sessions.filters.hideUnknownProject = true;
       await sessions.load();
@@ -2586,7 +2626,7 @@ describe("SessionsStore", () => {
     it("should split hide-unknown from usage project exclusions", () => {
       expect(splitExcludeProjectParam("alpha,unknown,beta")).toEqual({
         hideUnknownProject: true,
-        usageExcludedProjects: "alpha,beta",
+        excludeProjects: ["alpha", "beta"],
       });
     });
 
@@ -2627,6 +2667,8 @@ describe("SessionsStore", () => {
       ["agent", () => (sessions.filters.agent = "claude")],
       ["recentlyActive", () => (sessions.filters.recentlyActive = true)],
       ["minUserMessages", () => (sessions.filters.minUserMessages = 3)],
+      ["minMessages", () => (sessions.filters.minMessages = 51)],
+      ["maxMessages", () => (sessions.filters.maxMessages = 5)],
     ])("should be true when %s filter is set", (_name, apply) => {
       apply();
       expect(sessions.hasActiveFilters).toBe(true);
@@ -2644,6 +2686,18 @@ describe("SessionsStore", () => {
       });
 
       expect(sessions.hasActiveFilters).toBe(false);
+    });
+
+    it("keeps the message range when only shared filters are cleared", () => {
+      sessions.filters.minMessages = 6;
+      sessions.filters.maxMessages = 15;
+      sessions.filters.agent = "claude";
+
+      sessions.clearSessionFilters({ preserveLabelsAndPR: true });
+
+      expect(sessions.filters.agent).toBe("");
+      expect(sessions.filters.minMessages).toBe(6);
+      expect(sessions.filters.maxMessages).toBe(15);
     });
 
     it("should preserve project filter after clearSessionFilters", async () => {

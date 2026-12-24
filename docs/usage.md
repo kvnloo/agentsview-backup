@@ -180,10 +180,17 @@ tokens**.
 
 #### Click-to-filter
 
-Click any cell in the heatmap to filter every chart and the session list to that
-single day. The selected cell gets a highlighted border, and an active filter
-chip appears in the toolbar. Click the same cell again or dismiss the filter
-chip to clear the filter.
+Click any cell in the heatmap to filter the dashboard and the session list to
+that single day. The heatmap, activity timeline, and hour of week heatmap keep
+showing the full date range. The selected cell gets a highlighted border, and an
+active filter chip appears in the toolbar. Click the same cell again or dismiss
+the filter chip to clear the filter.
+
+The session list shows every session active on that day, while the dashboard
+counts a session on the day it started.
+
+While a day is selected, [Export CSV](#csv-export) downloads only that day's
+data.
 
 ![Heatmap filtered to a single day](/docs/assets/generated/screenshots/heatmap-filtered.png)
 
@@ -236,6 +243,10 @@ Three histograms show how your sessions are distributed across three dimensions:
 1. **Session duration.** Time in minutes.
 1. **Session autonomy.** Ratio of tool calls to conversation turns.
 
+Click a session length bar to show only those sessions in the session list, which
+opens if it's hidden. Click the message count chip above the list to remove the
+filter.
+
 ![Session shape](/docs/assets/generated/screenshots/session-shape.png)
 
 ### Tool usage
@@ -284,7 +295,8 @@ lets you switch between day, week, and month buckets or hide individual series.
 Both views follow your active Analytics date and session filters.
 
 AgentsView counts explicit skill tool calls, inferred loads such as a Codex
-read of `SKILL.md`, and direct uses such as Copilot slash commands and Pi skill
+read of `SKILL.md`, and direct uses such as Copilot slash commands, Claude Code
+skills started by typing their name (for example, `/deploy-it`), and Pi skill
 expansions. A tool call and its matching invocation event count once. Direct
 uses have no associated model, so selecting a model excludes them. They do
 not add to tool execution counts.
@@ -493,6 +505,10 @@ multi-agent workflows easier to navigate without leaving the session list.
 
 ### Forks and subagent sessions
 
+When you rewind a Gemini CLI, Qwen Code, or Codex session to an earlier point, AgentsView hides the turns you took back. They no longer appear in the conversation or in the app's search, and the session's preview and prompt count reflect only the turns you kept. Usage and cost still include the replies you took back, because the model had already produced them. Pins and notes stay on hidden messages, but sending the same prompt again can cause a pin and its note to be lost.
+
+AgentsView keeps tool calls and results in the archive with their hidden turns. Search, including `agentsview session search`, leaves them out. HTML export, gist publishing, and Markdown export leave them out too.
+
 AgentsView automatically detects conversation forks in Claude Code sessions, for
 example when you use "retry from here" to branch a conversation. Large forks
 (more than 3 user turns) appear as separate session entries grouped with their
@@ -631,7 +647,7 @@ Available URL filters:
 | `min_user_messages`            | numeric user-message threshold                                                                                            |
 | `include_one_shot`             | `false` to hide single-turn sessions; when omitted, they are shown                                                        |
 | `include_automated`            | `true` to include automated sessions                                                                                      |
-| `exclude_project`              | comma-separated projects to hide (e.g. `unknown`)                                                                         |
+| `exclude_project`              | comma-separated projects to hide from the session list (e.g. `unknown`); the dashboard ignores it                         |
 
 Unknown or ambiguous machine selectors, including stale saved filters, return
 HTTP 400 with the known choices. The full selector stays active until you edit
@@ -1377,10 +1393,13 @@ ______________________________________________________________________
 
 To download the current session as a standalone HTML file, press `e`, or open
 the **More actions** menu in the header and choose **Download HTML export**. The
-exported file includes styled message rendering and works offline. It also
-includes a **Normal / Focused** radio toggle in the document header so the
-recipient can switch to [focused mode](#focused-transcript-mode) (only user
-prompts and final assistant responses) without re-running the export.
+exported file includes styled message rendering and works offline. Each tool
+call is a collapsed block that opens to show its input, such as a diff or
+command, and its output; Focused mode hides these blocks. The file includes each
+command's output and written file contents, with only detected secrets masked.
+The file also includes a **Normal / Focused** radio toggle in the document
+header so the recipient can switch to [focused mode](#focused-transcript-mode)
+(only user prompts and final assistant responses) without re-running the export.
 
 The same menu also includes **Copy markdown export link**, which copies a URL
 for the session's markdown export endpoint. You can use that link in scripts,
@@ -1443,8 +1462,10 @@ ______________________________________________________________________
 ## Publish to Gist
 
 To share a session on GitHub Gist, press `p` or open the **More actions** menu
-in the header. The menu offers **Publish public Gist** and **Publish secret
-Gist**; pressing `p` publishes publicly.
+in the header. The menu offers **Publish public Gist** and
+**Publish secret Gist**; pressing `p` publishes publicly. A dialog first asks
+you to confirm, because the Gist includes each command's output and written file
+contents, with only detected secrets masked.
 
 ![Publish modal](/docs/assets/generated/screenshots/publish-modal.png)
 

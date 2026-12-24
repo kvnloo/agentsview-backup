@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/csv"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,6 +47,7 @@ func (s *Server) registerSessionRoutes() {
 	s.get(group, "/session-ids/resolve", "Resolve session IDs", s.humaResolveSessionIDs)
 	s.get(group, "/sessions/{id}", "Get session", s.humaGetSession)
 	s.get(group, "/sessions/{id}/messages", "List session messages", s.humaGetMessages)
+	s.post(group, "/sessions/{id}/messages/changes", "List changed session messages", s.humaMessageChanges)
 	s.get(group, "/sessions/{id}/commits", "List session commits", s.humaSessionCommits)
 	s.get(group, "/sessions/{id}/file-references", "Find session images in Docbank", s.humaFileReferences)
 	s.get(group, "/sessions/{id}/tool-calls", "List session tool calls", s.humaToolCalls)
@@ -168,7 +172,19 @@ func parseSessionIDs(raw string) ([]string, error) {
 	return ids, nil
 }
 
-type messageListInput struct {
+type messageChangesInput struct {
+	MessageListParams
+	Body struct {
+		Known []string `json:"known"`
+	}
+}
+
+type MessageListInput struct {
+	IncludeDigests bool `query:"include_digests" doc:"Include a digest for each message"`
+	MessageListParams
+}
+
+type MessageListParams struct {
 	IncludeDialogue  bool             `query:"include_dialogue" doc:"Include classified dialogue text keyed by message ordinal"`
 	CompactBoundary  bool             `query:"compact_boundary" doc:"Only compact boundary messages"`
 	ID               string           `path:"id" required:"true" doc:"Session ID"`
@@ -432,9 +448,33 @@ func (s *Server) humaGetChildSessions(
 	return &jsonOutput[[]db.Session]{Body: children}, nil
 }
 
+func (s *Server) humaMessageChanges(ctx context.Context, in *messageChangesInput) (*jsonOutput[*service.MessageList], error) {
+	out, err := s.humaGetMessages(ctx, &MessageListInput{MessageListParams: in.MessageListParams, IncludeDigests: true})
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(in.Body.Known))
+	for _, digest := range in.Body.Known {
+		known[digest] = true
+	}
+	list := out.Body
+	messages, digests := list.Messages[:0], list.Digests[:0]
+	for i, m := range list.Messages {
+		digest := list.Digests[i]
+		if known[digest] {
+			list.Unchanged = append(list.Unchanged, m.Ordinal)
+			continue
+		}
+		messages = append(messages, m)
+		digests = append(digests, digest)
+	}
+	list.Messages, list.Digests = messages, digests
+	return out, nil
+}
+
 func (s *Server) humaGetMessages(
 	ctx context.Context,
-	in *messageListInput,
+	in *MessageListInput,
 ) (*jsonOutput[*service.MessageList], error) {
 	if s.ingestionFreshness != nil {
 		s.ingestionFreshness.RefreshSessionDuringStartupCatchup(ctx, in.ID)
@@ -475,6 +515,17 @@ func (s *Server) humaGetMessages(
 			return nil, apiError(http.StatusBadRequest, err.Error())
 		}
 		return nil, serverError(err)
+	}
+	if in.IncludeDigests {
+		list.Digests = make([]string, 0, len(list.Messages))
+		for i := range list.Messages {
+			data, err := json.Marshal(&list.Messages[i], json.Deterministic(true))
+			if err != nil {
+				return nil, serverError(err)
+			}
+			sum := sha256.Sum256(data)
+			list.Digests = append(list.Digests, base64.RawStdEncoding.EncodeToString(sum[:8]))
+		}
 	}
 	if in.IncludeDialogue {
 		list.DialogueText = make(map[int]string)
@@ -1452,8 +1503,16 @@ func requireLocalReveal(ctx context.Context, reveal bool) error {
 }
 
 // exportMessages masks detected secrets in messages that leave the archive
-// through a session export, unless the caller asked to reveal them.
+// through a session export, unless the caller asked to reveal them. It also
+// drops a result summary that repeats its sole result event.
 func exportMessages(msgs []db.Message, reveal bool) []db.Message {
+	// The caller owns msgs; compare before secrets are masked.
+	for i := range msgs {
+		for j := range msgs[i].ToolCalls {
+			tc := &msgs[i].ToolCalls[j]
+			tc.ResultContent = db.DedupToolCallResultSummary(tc.ResultContent, tc.ResultEvents)
+		}
+	}
 	if reveal {
 		return msgs
 	}
@@ -1877,6 +1936,9 @@ func (s *Server) humaResumeSession(
 	host, rawID := parser.StripHostPrefix(in.ID)
 	if host != "" && (!req.CommandOnly || req.FromOrdinal != nil) {
 		return nil, apiError(http.StatusBadRequest, "cannot resume remote session")
+	}
+	if session.Agent == "gemini" && session.RelationshipType == "subagent" {
+		return nil, apiError(http.StatusBadRequest, "Gemini subagents cannot be resumed")
 	}
 	tmpl, ok := resumeAgents[session.Agent]
 	if !ok {

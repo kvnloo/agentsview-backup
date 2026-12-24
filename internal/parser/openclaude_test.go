@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenClaudeDiscoverParseAndFindSource(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "my-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -135,6 +136,7 @@ func TestOpenClaudeDiscoverParseAndFindSource(t *testing.T) {
 }
 
 func TestOpenClaudeTerminationUsesSystemToolResults(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "tool-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -185,6 +187,7 @@ func TestOpenClaudeTerminationUsesSystemToolResults(t *testing.T) {
 }
 
 func TestOpenClaudeTerminationCompactBoundaryDoesNotResolveToolCall(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "compact-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -234,6 +237,7 @@ func TestOpenClaudeTerminationCompactBoundaryDoesNotResolveToolCall(t *testing.T
 }
 
 func TestOpenClaudeQueuedCommandAttachment(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "queue-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -342,6 +346,7 @@ func TestOpenClaudeQueuedCommandAttachment(t *testing.T) {
 }
 
 func TestOpenClaudeSkipsMetaUserMessages(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "meta-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -418,6 +423,7 @@ func TestOpenClaudeSkipsMetaUserMessages(t *testing.T) {
 }
 
 func TestOpenClaudeDiscoverParseSubagentRelationship(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(
 		root,
@@ -496,6 +502,7 @@ func openClaudeDiscoverEach(t *testing.T, root string) ([]string, error) {
 // reconciliation treats a clean DiscoverEach as authoritative, and skipping a
 // symlinked project would tombstone every session beneath it.
 func TestOpenClaudeDiscoverEachFollowsSymlinkedProjectDirectory(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	targetRoot := t.TempDir()
 	projectDir := "-Users-dev-code-demo"

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -79,10 +80,13 @@ type codexSessionBuilder struct {
 	// sink receives every normalized operation; the collecting
 	// implementation keeps the slice-based behavior, the streaming one
 	// batches into a scratch store.
-	sink                        CodexSessionSink
-	resolveParentTurns          codexParentTurnResolver
-	parentTurnIDs               map[string]struct{}
-	firstMessage                string
+	sink               CodexSessionSink
+	resolveParentTurns codexParentTurnResolver
+	parentTurnIDs      map[string]struct{}
+	firstMessage       string
+	previewOrdinal     int
+	turnStarts         []int
+
 	startedAt                   time.Time
 	endedAt                     time.Time
 	sessionID                   string
@@ -584,6 +588,7 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		b.handleFunctionCallOutput(ctx, payload, ts)
 		return
 	case "agent_message":
+		b.turnStarts = append(b.turnStarts, b.sink.NextOrdinal())
 		b.handleAgentMessage(payload, ts)
 		return
 	case "image_generation_call":
@@ -605,6 +610,9 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 	}
 
 	textBlocks := extractCodexTextBlocks(payload)
+	if msgRole == RoleUser && !isCodexContextualUserMessage(payload) {
+		b.turnStarts = append(b.turnStarts, b.sink.NextOrdinal())
+	}
 	content := strings.Join(textBlocks, "\n")
 	if msgRole == RoleUser && (isCodexInjectedImage(payload) || b.handleSubagentNotification(ctx, content, ts)) {
 		return
@@ -636,16 +644,27 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		Model:         b.model,
 	}
 	images.appendTo(&msg)
+	var shellRecord string
 	if msgRole == RoleUser {
-		if b.observeUserPrompt(msg.Content) {
-			// Codex can re-emit the initial prompt verbatim after a
-			// turn_aborted continuation signal. Drop only that positively
-			// identified replay; otherwise an identical second prompt is
-			// real transcript content. The digest covers the full content,
-			// not the truncated first-message preview.
-			return
+		_, msg.IsSystem = wrappedText(content, "user_action")
+		if command, ok := CodexShellPrompt(content); ok {
+			shellRecord = content
+			content = command
+			msg.Content = content
+			msg.ContentLength = len(msg.Content)
+			msg.DialogueText = new(msg.Content)
 		}
-		b.observeFirstMessage(content)
+		if !msg.IsSystem {
+			if b.observeUserPrompt(msg.Content) {
+				// Codex can re-emit the initial prompt verbatim after a
+				// turn_aborted continuation signal. Drop only that positively
+				// identified replay; otherwise an identical second prompt is
+				// real transcript content. The digest covers the full content,
+				// not the truncated first-message preview.
+				return
+			}
+			b.observeFirstMessage(content)
+		}
 		b.committedUsageTarget = nil
 		b.committedReasoningTarget = nil
 		b.committedUsageBlockedByUser = true
@@ -659,6 +678,11 @@ func (b *codexSessionBuilder) handleResponseItem(ctx context.Context,
 		msg.ProviderID = b.serviceTierProviderID
 	}
 	b.sink.AppendMessage(msg)
+	if shellRecord != "" {
+		output := attachedText(msg, shellRecord)
+		output.CodexOrigin, output.CodexImported = msg.CodexOrigin, msg.CodexImported
+		b.sink.AppendMessage(output)
+	}
 }
 
 func isCodexInjectedImage(payload gjson.Result) bool {
@@ -786,8 +810,60 @@ func (b *codexSessionBuilder) observeFirstMessage(content string) {
 	}
 	preview := codexPreviewText(content, b.importedTurn)
 	if preview != "" {
+		b.previewOrdinal = b.sink.NextOrdinal()
 		b.firstMessage = truncate(strings.ReplaceAll(preview, "\n", " "), 300)
 	}
+}
+
+// Codex checks each input fragment before any transcript filtering.
+func isCodexContextualUserMessage(payload gjson.Result) bool {
+	for _, part := range payload.Get("content").Array() {
+		if part.Get("type").Str == "input_text" && isCodexContextualFragment(strings.TrimSpace(part.Get("text").Str)) {
+			return true
+		}
+	}
+	return false
+}
+
+var codexInternalContext = regexp.MustCompile(`^<codex_internal_context source="[a-z][a-z0-9_]*">`)
+
+func isCodexContextualFragment(text string) bool {
+	if strings.HasPrefix(text, "Warning: The maximum number of unified exec processes you can keep open is") ||
+		strings.HasPrefix(text, "Warning: Your account was flagged for potentially high-risk cyber activity") ||
+		strings.HasPrefix(text, "Warning: apply_patch was requested via ") && strings.HasSuffix(text, "Use the apply_patch tool instead of exec_command.") {
+		return true
+	}
+	if strings.HasPrefix(text, "<hook_prompt") {
+		var hook struct {
+			XMLName xml.Name `xml:"hook_prompt"`
+			RunID   string   `xml:"hook_run_id,attr"`
+		}
+		return strings.HasSuffix(text, "</hook_prompt>") && xml.Unmarshal([]byte(text), &hook) == nil && strings.TrimSpace(hook.RunID) != ""
+	}
+	if rest, ok := strings.CutPrefix(text, "<external_"); ok {
+		key, body, found := strings.Cut(rest, ">")
+		return found && strings.HasSuffix(body, "</external_"+key+">")
+	}
+	if codexInternalContext.MatchString(text) && strings.HasSuffix(text, "</codex_internal_context>") ||
+		strings.HasPrefix(text, "<goal_context>") && strings.HasSuffix(text, "</goal_context>") {
+		return true
+	}
+	for _, pair := range [][2]string{
+		{"# AGENTS.md instructions", "</INSTRUCTIONS>"},
+		{"<environment_context>", "</environment_context>"},
+		{"<agent_message_board_notification>", "</agent_message_board_notification>"},
+		{"<skill>", "</skill>"},
+		{"<user_shell_command>", "</user_shell_command>"},
+		{"<turn_aborted>", "</turn_aborted>"},
+		{"<subagent_notification>", "</subagent_notification>"},
+		{"<recommended_plugins>", "</recommended_plugins>"},
+	} {
+		start, end := pair[0], pair[1]
+		if len(text) >= max(len(start), len(end)) && strings.EqualFold(text[:len(start)], start) && strings.EqualFold(text[len(text)-len(end):], end) {
+			return true
+		}
+	}
+	return false
 }
 
 // handleReasoning keeps a reasoning item's readable text as a thinking row.
@@ -842,12 +918,30 @@ func (b *codexSessionBuilder) applyThreadSettings(payload gjson.Result) {
 func (b *codexSessionBuilder) handleEventMsg(ctx context.Context, payload gjson.Result) {
 	eventType := payload.Get("type").Str
 	switch eventType {
+	case "thread_rolled_back":
+		n, err := strconv.Atoi(payload.Get("num_turns").Raw)
+		if err != nil || n <= 0 || len(b.turnStarts) == 0 {
+			return
+		}
+		if err := b.flushPendingAgentResultsContext(ctx); err != nil {
+			return
+		}
+		cut := max(0, len(b.turnStarts)-n)
+		start := b.turnStarts[cut]
+		b.turnStarts = b.turnStarts[:cut]
+		b.sink.WithdrawFrom(start)
+		if b.previewOrdinal >= start {
+			b.firstMessage = ""
+			b.firstUserSeen = false
+			b.sawUserTurnAfterFirst = false
+			b.mayReplayFirstUserPrompt = false
+		}
 	case "task_started", "task_complete", "turn_aborted":
 		b.importedTurn = eventType == "task_started" && strings.HasPrefix(payload.Get("turn_id").Str, "external-import-turn-")
 		b.observeTaskEvent(eventType)
 	case "token_count":
 		b.handleTokenCountEvent(payload)
-	case "item_completed", "patch_apply_end":
+	case "patch_apply_end", "item_completed":
 		b.handleCompletedPatch(ctx, payload)
 	case "collab_agent_spawn_end":
 		b.handleCollabAgentSpawnEnd(payload)
@@ -1768,7 +1862,7 @@ func formatCodexApplyPatchCall(
 }
 
 // codexApplyPatchFiles returns the files an apply_patch call names, in
-// patch order. Codex carries the patch either as a JSON "patch" argument
+// patch order. Codex carries the patch either as a JSON "patch" or "input" argument
 // or, for custom_tool_call items, as raw patch text in "input"; the paths
 // appear only inside the patch body.
 func codexApplyPatchFiles(payload gjson.Result) []string {
@@ -1781,6 +1875,9 @@ func codexApplyPatchFiles(payload gjson.Result) []string {
 // itself patch text.
 func codexApplyPatchText(args gjson.Result, rawArgs string) string {
 	patch := codexArgString(args, "patch")
+	if patch == "" {
+		patch = args.Get("input").Str
+	}
 	if patch == "" && strings.Contains(rawArgs, "*** Begin Patch") {
 		patch = rawArgs
 	}
@@ -1859,6 +1956,30 @@ func forEachPatchHeader(lines []string, visit func(index int, section bool, file
 			break
 		}
 	}
+}
+
+// PatchSection returns the sections of a patch that name path.
+func PatchSection(patch, path string) string {
+	var sections []string
+	var section []string
+	flush := func() {
+		if len(section) == 0 {
+			return
+		}
+		text := strings.Join(section, "\n")
+		if slices.Contains(extractPatchedFiles(text), path) {
+			sections = append(sections, text)
+		}
+	}
+	for line := range strings.SplitSeq(patch, "\n") {
+		if strings.HasPrefix(line, "*** Add File: ") || strings.HasPrefix(line, "*** Update File: ") || strings.HasPrefix(line, "*** Delete File: ") {
+			flush()
+			section = nil
+		}
+		section = append(section, line)
+	}
+	flush()
+	return strings.Join(sections, "\n")
 }
 
 func summarizePatchedFiles(files []string) string {
@@ -2149,6 +2270,18 @@ func isCodexSubagentFunctionOutput(output gjson.Result) bool {
 
 func isCodexImageOpening(text string) bool {
 	return text == "<image>" || strings.HasPrefix(text, "<image ") && strings.HasSuffix(text, ">")
+}
+
+// CodexShellPrompt returns the typed shortcut from a shell command record.
+func CodexShellPrompt(content string) (string, bool) {
+	if body, ok := wrappedText(content, "user_shell_command"); ok {
+		command, rest, closed := strings.Cut(body, "</command>")
+		command, opened := strings.CutPrefix(command, "<command>")
+		if _, result := wrappedText(rest, "result"); opened && closed && result {
+			return "!" + strings.TrimSpace(command), true
+		}
+	}
+	return "", false
 }
 
 // StripLegacyCodexImageWrappers removes adjacent marker lines left by older
@@ -2702,7 +2835,7 @@ func (p *codexProvider) parseCodexSessionSnapshotStreaming(
 		if err := contextErrEvery(ctx, i); err != nil {
 			return nil, nil, codexCursorState{}, false, nil, "", "", err
 		}
-		if m.Role == RoleUser && m.SourceSubtype != SourceSubtypeToolResult && m.Content != "" {
+		if m.Role == RoleUser && !m.IsSystem && m.SourceSubtype != SourceSubtypeToolResult && m.Content != "" {
 			userCount++
 		}
 	}
@@ -3646,7 +3779,7 @@ func (b *codexSessionBuilder) codexIncrementalNeedsFullParse(
 	case codexTypeEventMsg:
 		payload := gjson.Get(line, "payload")
 		switch payload.Get("type").Str {
-		case "collab_agent_spawn_end":
+		case "collab_agent_spawn_end", "thread_rolled_back":
 			return true
 		case "sub_agent_activity":
 			return payload.Get("kind").Str == "started"

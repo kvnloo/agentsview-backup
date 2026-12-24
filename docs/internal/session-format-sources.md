@@ -2335,7 +2335,7 @@ fixtures retain this field; missing identities remain source-local.
 
 - **Resumed charges:** `data.totalNanoAiu` on `session.shutdown` is cumulative
   and covers work up to that event's position in the file. Without store rows or
-  receipts, and when the latest charged shutdown has model rows, a parent reply
+  receipts, and when the latest charge has model rows, a parent reply
   with output or an uncharged shutdown's token rows after it turn the single
   `copilot-reported` cost into one `exact` cost per covered token row, with
   source `copilot-settled`. Each charged shutdown's rows get the increase over
@@ -2344,8 +2344,9 @@ fixtures retain this field; missing identities remain source-local.
   determines its share of the increase. If any row can't be priced,
   AgentsView weights all rows by input, output, cache-read, and cache-write token
   counts. If all weights are zero, it splits the increase evenly.
-  Later replies and later uncharged shutdowns keep catalog estimates. If the
-  latest charged shutdown has no usable model rows, its total stays as the
+  Later replies and later uncharged shutdowns keep catalog estimates. A shutdown
+  that repeats the previous charge without model rows keeps its breakdown.
+  If the latest charge has no usable model rows, its total stays as the
   single `copilot-reported` cost, which suppresses catalog estimates for the
   whole session, later usage included. A later subagent reply alone leaves the
   parent's `copilot-reported` cost in place. With store rows or receipts, later

@@ -209,6 +209,8 @@ func TestScopedDataVersionProviders(t *testing.T) {
 	assert.Equal(t, []parser.AgentType{parser.AgentCline}, ScopedDataVersionProviders(259, 260))
 	assert.ElementsMatch(t, []parser.AgentType{parser.AgentClaude, parser.AgentKimi, parser.AgentKimiWork, parser.AgentCline}, ScopedDataVersionProviders(257, 260))
 	assert.Equal(t, []parser.AgentType{parser.AgentGptme}, ScopedDataVersionProviders(261, 262))
+	assert.ElementsMatch(t, []parser.AgentType{parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate}, ScopedDataVersionProviders(289, 290))
+	assert.Empty(t, ScopedDataVersionProviders(290, 291))
 	t.Cleanup(InstallDataVersionScopesForTest(map[int][]parser.AgentType{
 		131: {parser.AgentHermes},
 		132: {parser.AgentAugureDesktop},

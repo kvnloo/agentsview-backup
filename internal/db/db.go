@@ -851,6 +851,7 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 //
 //	price Qwen requests individually within a turn;
 //	price resumed Copilot replies and count shutdown output.)
+//
 // (263: count separately reported Qwen thinking tokens as output.)
 const (
 	codexUsageClassificationDataVersion = 204

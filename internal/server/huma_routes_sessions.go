@@ -23,8 +23,10 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/ingest"
+	"go.kenn.io/agentsview/internal/launch"
 	"go.kenn.io/agentsview/internal/money"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/pathutil"
 	"go.kenn.io/agentsview/internal/secrets"
 	"go.kenn.io/agentsview/internal/service"
 	"go.kenn.io/agentsview/internal/sessionwatch"
@@ -1039,7 +1041,7 @@ type sessionDirectoryResponse struct {
 
 type openSessionInput struct {
 	ID   string `path:"id" required:"true" doc:"Session ID"`
-	Body openRequest
+	Body launch.OpenRequest
 }
 
 type openSessionResponse struct {
@@ -1104,7 +1106,7 @@ func (s *Server) sessionDirectoryOutput(
 		return &jsonOutput[sessionDirectoryResponse]{}, err
 	}
 	return &jsonOutput[sessionDirectoryResponse]{
-		Body: sessionDirectoryResponse{Path: resolveSessionPath(session, filepath.IsAbs)},
+		Body: sessionDirectoryResponse{Path: launch.ResolveSessionPath(session, filepath.IsAbs)},
 	}, nil
 }
 
@@ -1166,12 +1168,12 @@ func (s *Server) humaOpenSession(
 	if session == nil || session.DeletedAt != nil {
 		return nil, apiError(http.StatusNotFound, "session not found")
 	}
-	projectDir := resolveSessionDir(session)
+	projectDir := launch.ResolveSessionDir(session)
 	if projectDir == "" {
 		return nil, apiError(http.StatusBadRequest, "session has no project directory")
 	}
-	openers := detectOpeners()
-	var opener *Opener
+	openers := s.detectOpeners()
+	var opener *launch.Opener
 	for i := range openers {
 		if openers[i].ID == in.Body.OpenerID {
 			opener = &openers[i]
@@ -1182,7 +1184,7 @@ func (s *Server) humaOpenSession(
 		return nil, apiError(http.StatusBadRequest,
 			fmt.Sprintf("opener %q not found", in.Body.OpenerID))
 	}
-	if err := launchOpener(ctx, *opener, projectDir); err != nil {
+	if err := launch.Open(ctx, *opener, projectDir); err != nil {
 		return nil, apiError(http.StatusInternalServerError, "failed to launch")
 	}
 	return &jsonOutput[openSessionResponse]{
@@ -1535,7 +1537,7 @@ func (s *Server) humaExportSession(
 		return nil, err
 	}
 	htmlContent := generateExportHTML(session, msgs)
-	filename := sanitizeFilename(session.Project + "-" + formatDateShort(session.StartedAt) + ".html")
+	filename := pathutil.SanitizeFilename(session.Project + "-" + formatDateShort(session.StartedAt) + ".html")
 	return &bytesOutput{
 		ContentType:        "text/html; charset=utf-8",
 		ContentDisposition: fmt.Sprintf(`attachment; filename="%s"`, filename),
@@ -1563,7 +1565,7 @@ func (s *Server) humaMarkdownSession(
 		hide[string(block)] = true
 	}
 	md := generateExportMarkdownTree(tree, exportMarkdownOptions{Depth: depth, Hide: hide, Visible: in.Visible})
-	filename := sanitizeFilename(tree.Session.Project + "-" + formatDateShort(tree.Session.StartedAt) + ".md")
+	filename := pathutil.SanitizeFilename(tree.Session.Project + "-" + formatDateShort(tree.Session.StartedAt) + ".md")
 	return &bytesOutput{
 		ContentType:        "text/markdown; charset=utf-8",
 		ContentDisposition: fmt.Sprintf(`inline; filename="%s"`, filename),
@@ -1914,13 +1916,13 @@ func (s *Server) humaUploadSession(
 
 type resumeSessionInput struct {
 	ID   string `path:"id" required:"true" doc:"Session ID"`
-	Body resumeRequest
+	Body launch.ResumeRequest
 }
 
 func (s *Server) humaResumeSession(
 	ctx context.Context,
 	in *resumeSessionInput,
-) (*jsonOutput[resumeResponse], error) {
+) (*jsonOutput[launch.ResumeResponse], error) {
 	session, err := s.resumeSession(ctx, in.ID)
 	if err != nil {
 		return nil, err
@@ -1933,7 +1935,7 @@ func (s *Server) humaResumeSession(
 	if session.Agent == "gemini" && session.RelationshipType == "subagent" {
 		return nil, apiError(http.StatusBadRequest, "Gemini subagents cannot be resumed")
 	}
-	tmpl, ok := resumeAgents[session.Agent]
+	tmpl, ok := launch.ResumeAgents[session.Agent]
 	if !ok {
 		return nil, apiError(http.StatusBadRequest,
 			fmt.Sprintf("agent %q does not support resume", session.Agent))
@@ -1973,22 +1975,22 @@ func (s *Server) humaResumeSession(
 			return nil, apiError(http.StatusNotImplemented,
 				"session launch not available in remote mode")
 		}
-		promptPath, err := writeClaudeMessagePointPrompt(
+		promptPath, err := launch.WriteClaudeMessagePointPrompt(
 			session, msgs[:messageIdx+1], *req.FromOrdinal,
 		)
 		if err != nil {
 			return nil, internalError("resume: prompt render failed", err)
 		}
-		launchDir, _ := resolveResumePaths(session)
-		launchCmd := claudeMessagePointLaunchCommand(
+		launchDir, _ := launch.ResolveResumePaths(session)
+		launchCmd := launch.ClaudeMessagePointLaunchCommand(
 			promptPath, req.SkipPermissions,
 		)
-		responseCmd := claudeMessagePointResponseCommand(
+		responseCmd := launch.ClaudeMessagePointResponseCommand(
 			promptPath, req.SkipPermissions, launchDir, runtime.GOOS,
 		)
 		if req.CommandOnly {
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -1999,8 +2001,8 @@ func (s *Server) humaResumeSession(
 		termCfg := s.cfg.Terminal
 		s.mu.RUnlock()
 		if termCfg.Mode == string(terminalModeClipboard) {
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -2009,23 +2011,23 @@ func (s *Server) humaResumeSession(
 		}
 		detectCwd := launchDir
 		if termCfg.Mode == string(terminalModeAuto) {
-			detectCwd = resumeLaunchCwd(
+			detectCwd = launch.ResumeLaunchCwd(
 				session.Agent, "auto", runtime.GOOS, launchDir,
 			)
 		}
 		termCmd := launchCmd
-		if windowsDefaultTerminal(runtime.GOOS, termCfg) {
-			termCmd = claudeMessagePointWindowsScript(
+		if launch.WindowsDefaultTerminal(runtime.GOOS, termCfg) {
+			termCmd = launch.ClaudeMessagePointWindowsScript(
 				promptPath, req.SkipPermissions, launchDir,
 			)
 		}
-		termBin, termArgs, termName, termErr := detectTerminal(
+		termBin, termArgs, termName, termErr := launch.DetectTerminal(
 			termCmd, detectCwd, termCfg,
 		)
 		if termErr != nil {
 			log.Printf("resume: terminal detection failed: %v", termErr)
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -2046,8 +2048,8 @@ func (s *Server) humaResumeSession(
 		}
 		if err := proc.Start(); err != nil {
 			log.Printf("resume: launch failed via %s: %v", termName, err)
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -2056,8 +2058,8 @@ func (s *Server) humaResumeSession(
 			}, nil
 		}
 		go func() { _ = proc.Wait() }()
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: true,
 				Terminal: termName,
 				Command:  responseCmd,
@@ -2085,12 +2087,12 @@ func (s *Server) humaResumeSession(
 			"transcript_missing", "original transcript is gone")
 	}
 	model := ""
-	if resumeAgentNeedsModel(session.Agent) {
+	if launch.ResumeAgentNeedsModel(session.Agent) {
 		counts, err := s.db.GetResumeModelCounts(ctx, session.ID)
 		if err != nil {
 			return nil, internalError("resume: model lookup failed", err)
 		}
-		model = primaryResumeModel(counts)
+		model = launch.PrimaryResumeModel(counts)
 	}
 	resumeTarget := rawID
 	if session.Agent == string(parser.AgentPi) && session.FilePath != nil &&
@@ -2104,10 +2106,10 @@ func (s *Server) humaResumeSession(
 	if host != "" || (session.Agent == "gemini" && s.db.ReadOnly()) {
 		launchDir = session.Cwd
 	} else {
-		launchDir, workspaceDir = resolveResumePaths(session)
+		launchDir, workspaceDir = launch.ResolveResumePaths(session)
 	}
 	buildCmd := func(quote func(string) string) string {
-		cmd := resumeCommandQuoted(session.Agent, tmpl, resumeTarget, model, quote)
+		cmd := launch.ResumeCommandQuoted(session.Agent, tmpl, resumeTarget, model, quote)
 		if session.Agent == "claude" {
 			if req.SkipPermissions {
 				cmd += " --dangerously-skip-permissions"
@@ -2121,29 +2123,29 @@ func (s *Server) humaResumeSession(
 		}
 		return cmd
 	}
-	cmd := buildCmd(shellQuote)
+	cmd := buildCmd(launch.ShellQuote)
 	// Users paste the copied command on the recording machine, so it uses that machine's shell.
 	responseCmd := cmd
 	sourcePath := ""
 	if session.FilePath != nil {
 		sourcePath = strings.TrimPrefix(*session.FilePath, host+":")
 	}
-	if windowsPath(launchDir) || windowsPath(sourcePath) {
-		responseCmd = buildCmd(powerShellArg)
+	if launch.WindowsPath(launchDir) || launch.WindowsPath(sourcePath) {
+		responseCmd = buildCmd(launch.PowerShellArg)
 	}
 	switch session.Agent {
 	case "antigravity-cli", "gemini":
-		responseCmd = commandWithDir(responseCmd, launchDir)
+		responseCmd = launch.CommandWithDir(responseCmd, launchDir)
 	case "claude", "kiro", "pi":
 		if host != "" {
-			responseCmd = commandWithDir(responseCmd, launchDir)
+			responseCmd = launch.CommandWithDir(responseCmd, launchDir)
 		} else {
-			responseCmd = commandWithCwd(responseCmd, launchDir)
+			responseCmd = launch.CommandWithCwd(responseCmd, launchDir)
 		}
 	}
 	if req.CommandOnly {
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2157,8 +2159,8 @@ func (s *Server) humaResumeSession(
 	termCfg := s.cfg.Terminal
 	s.mu.RUnlock()
 	if termCfg.Mode == string(terminalModeClipboard) {
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2167,19 +2169,19 @@ func (s *Server) humaResumeSession(
 	}
 	detectCwd := launchDir
 	if termCfg.Mode == string(terminalModeAuto) {
-		detectCwd = resumeLaunchCwd(
+		detectCwd = launch.ResumeLaunchCwd(
 			session.Agent, "auto", runtime.GOOS, launchDir,
 		)
 	}
 	termCmd := cmd
-	if windowsDefaultTerminal(runtime.GOOS, termCfg) {
+	if launch.WindowsDefaultTerminal(runtime.GOOS, termCfg) {
 		termCmd = buildCmd(shellquote.PowerShell)
 	}
-	termBin, termArgs, termName, termErr := detectTerminal(termCmd, detectCwd, termCfg)
+	termBin, termArgs, termName, termErr := launch.DetectTerminal(termCmd, detectCwd, termCfg)
 	if termErr != nil {
 		log.Printf("resume: terminal detection failed: %v", termErr)
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2200,8 +2202,8 @@ func (s *Server) humaResumeSession(
 	}
 	if err := proc.Start(); err != nil {
 		log.Printf("resume: terminal start failed: %v", err)
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2210,8 +2212,8 @@ func (s *Server) humaResumeSession(
 		}, nil
 	}
 	go func() { _ = proc.Wait() }()
-	return &jsonOutput[resumeResponse]{
-		Body: resumeResponse{
+	return &jsonOutput[launch.ResumeResponse]{
+		Body: launch.ResumeResponse{
 			Launched: true,
 			Terminal: termName,
 			Command:  responseCmd,
@@ -2247,7 +2249,7 @@ func antigravityResumeError(session *db.Session, host, rawID string, mirrorCopy 
 	if parser.IsAntigravityCLIImplicitID(rawID) {
 		return apiError(http.StatusBadRequest, "implicit Antigravity CLI sessions do not support resume")
 	}
-	if session.Cwd == "" || (host == "" && !mirrorCopy && !isDir(session.Cwd)) {
+	if session.Cwd == "" || (host == "" && !mirrorCopy && !launch.IsDir(session.Cwd)) {
 		return apiError(http.StatusConflict, "session workspace is unavailable")
 	}
 	if session.FilePath != nil && *session.FilePath != "" {
@@ -2266,11 +2268,11 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 	cmd string,
 	responseCmd string,
 	launchDir string,
-	req resumeRequest,
-) (*jsonOutput[resumeResponse], error) {
+	req launch.ResumeRequest,
+) (*jsonOutput[launch.ResumeResponse], error) {
 	openerID := req.OpenerID
-	openers := detectOpeners()
-	var opener *Opener
+	openers := s.detectOpeners()
+	var opener *launch.Opener
 	for i := range openers {
 		if openers[i].ID == openerID {
 			opener = &openers[i]
@@ -2289,11 +2291,11 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		proc := launchClaudeDesktop(context.WithoutCancel(ctx), rawID, launchDir)
+		proc := launch.ClaudeDesktop(context.WithoutCancel(ctx), rawID, launchDir)
 		if err := proc.Start(); err != nil {
 			log.Printf("resume: Claude Desktop launch failed: %v", err)
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -2302,8 +2304,8 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 			}, nil
 		}
 		go func() { _ = proc.Wait() }()
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: true,
 				Terminal: opener.Name,
 				Command:  responseCmd,
@@ -2311,20 +2313,20 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 			},
 		}, nil
 	}
-	openerCwd := resumeLaunchCwd(
+	openerCwd := launch.ResumeLaunchCwd(
 		session.Agent, opener.ID, runtime.GOOS, launchDir,
 	)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opener.ID == rexOpenerID {
+	if opener.ID == launch.RexOpenerID {
 		// The Rex server owns the window, so no process outlives this request.
-		err := resumeInRex(ctx, runCommand, opener.Bin,
-			resumeCLISessionID(session.Agent, rawID), cmd, openerCwd, req.ForkSession)
+		err := launch.ResumeInRex(ctx, launch.RunCommand, opener.Bin,
+			launch.ResumeCLISessionID(session.Agent, rawID), cmd, openerCwd, req.ForkSession)
 		if err != nil {
 			log.Printf("resume: Rex launch failed: %v", err)
-			return &jsonOutput[resumeResponse]{
-				Body: resumeResponse{
+			return &jsonOutput[launch.ResumeResponse]{
+				Body: launch.ResumeResponse{
 					Launched: false,
 					Command:  responseCmd,
 					Cwd:      launchDir,
@@ -2332,8 +2334,8 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 				},
 			}, nil
 		}
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: true,
 				Terminal: opener.Name,
 				Command:  responseCmd,
@@ -2341,10 +2343,10 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 			},
 		}, nil
 	}
-	proc := launchResumeInOpener(context.WithoutCancel(ctx), *opener, session.Agent, cmd, openerCwd)
+	proc := launch.ResumeInOpener(context.WithoutCancel(ctx), *opener, session.Agent, cmd, openerCwd)
 	if proc == nil {
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2354,8 +2356,8 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 	}
 	if err := proc.Start(); err != nil {
 		log.Printf("resume: opener start failed: %v", err)
-		return &jsonOutput[resumeResponse]{
-			Body: resumeResponse{
+		return &jsonOutput[launch.ResumeResponse]{
+			Body: launch.ResumeResponse{
 				Launched: false,
 				Command:  responseCmd,
 				Cwd:      launchDir,
@@ -2364,8 +2366,8 @@ func (s *Server) humaResumeWithOpener(ctx context.Context,
 		}, nil
 	}
 	go func() { _ = proc.Wait() }()
-	return &jsonOutput[resumeResponse]{
-		Body: resumeResponse{
+	return &jsonOutput[launch.ResumeResponse]{
+		Body: launch.ResumeResponse{
 			Launched: true,
 			Terminal: opener.Name,
 			Command:  responseCmd,

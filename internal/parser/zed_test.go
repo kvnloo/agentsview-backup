@@ -48,6 +48,7 @@ func parseZedAll(dbPath, machine string) ([]ParseResult, error) {
 }
 
 func TestParseZedSessions_JSON(t *testing.T) {
+	t.Parallel()
 	dbPath := createZedThreadsDB(t, []zedTestThread{{
 		id:          "10431c84-c47b-4e6c-b2df-f9f3b9ad025b",
 		summary:     "WP Record Scaffold Generation",
@@ -209,6 +210,7 @@ func TestExtractZedDocMeta(t *testing.T) {
 }
 
 func TestParseZedSessions_ZstdAndFiltersChildren(t *testing.T) {
+	t.Parallel()
 	encoder, err := zstd.NewWriter(nil)
 	if err != nil {
 		require.FailNow(t, fmt.Sprint(err))
@@ -249,6 +251,7 @@ func TestParseZedSessions_ZstdAndFiltersChildren(t *testing.T) {
 }
 
 func TestParseZedSessions_LegacyFiveColumnSchema(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "threads.db")
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(t, err)
@@ -274,6 +277,7 @@ func TestParseZedSessions_LegacyFiveColumnSchema(t *testing.T) {
 }
 
 func TestZedLegacyCompatibilityRequiresCoreColumns(t *testing.T) {
+	t.Parallel()
 	dbPath := createZedThreadsDB(t, nil)
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(t, err)
@@ -288,6 +292,7 @@ func TestZedLegacyCompatibilityRequiresCoreColumns(t *testing.T) {
 }
 
 func TestParseZedSessions_SkipsUnsupportedDataType(t *testing.T) {
+	t.Parallel()
 	dbPath := createZedThreadsDB(t, []zedTestThread{{
 		id:       "bad",
 		dataType: "brotli",
@@ -303,6 +308,7 @@ func TestParseZedSessions_SkipsUnsupportedDataType(t *testing.T) {
 }
 
 func TestParseZedVirtualPath(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join("/tmp", "with#hash", "threads.db")
 	virtual := ZedSQLiteVirtualPath(dbPath, "sess-1")
 	gotDB, gotID, ok := parseZedVirtualPath(virtual)

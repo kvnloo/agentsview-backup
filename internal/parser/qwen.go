@@ -202,7 +202,7 @@ func parseQwenSession(
 			hasThinking := qwenHasThought(parts)
 			toolCalls := qwenExtractToolCalls(parts)
 			if strings.TrimSpace(content) == "" && !hasThinking &&
-				len(toolCalls) == 0 {
+				len(toolCalls) == 0 && (!root.Get("usageMetadata").Exists() || !isQwenChild("", path)) {
 				continue
 			}
 
@@ -576,5 +576,11 @@ func (b *qwenAssistantBuffer) flush(ordinal int) (ParsedMessage, []ParsedUsageEv
 		events[i].MessageOrdinal = &ordinal
 	}
 	*b = qwenAssistantBuffer{}
+	if msg.Content == "" && !msg.HasThinking && !msg.HasToolUse && len(msg.ToolResults) == 0 {
+		if msg.ContextTokens <= 0 && msg.OutputTokens <= 0 {
+			return ParsedMessage{}, nil, false
+		}
+		msg.IsSystem = true
+	}
 	return msg, events, true
 }
